@@ -1,5 +1,13 @@
 import SwiftUI
 
+struct MuzzaCollectionTitleFramePreferenceKey: PreferenceKey {
+    static var defaultValue: CGRect = .null
+
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        value = nextValue()
+    }
+}
+
 private enum MuzzaLibraryCategory: String, CaseIterable {
     case playlists = "Playlists"
     case songs = "Songs"
@@ -230,10 +238,8 @@ struct MuzzaLibraryView: View {
             .refreshable {
                 await playback.refreshLibrary()
             }
-            .sheet(item: $navigationDestination) { destination in
-                NavigationStack {
-                    MuzzaCollectionView(item: destination, playback: playback)
-                }
+            .fullScreenCover(item: $navigationDestination) { destination in
+                MuzzaCollectionScreenCover(item: destination, playback: playback)
             }
         }
         .sheet(isPresented: $showPlaylistDialog) {
@@ -663,10 +669,8 @@ private struct MuzzaSavedGrid: View {
                     }
                 }
             }
-            .sheet(item: $navigationDestination) { destination in
-                NavigationStack {
-                    MuzzaCollectionView(item: destination, playback: playback)
-                }
+            .fullScreenCover(item: $navigationDestination) { destination in
+                MuzzaCollectionScreenCover(item: destination, playback: playback)
             }
         }
     }
@@ -679,7 +683,7 @@ struct MuzzaCollectionView: View {
     @State private var songs: [MuzzaLiveItem] = []
     @State private var sections: [MuzzaLiveSection] = []
     @State private var resolvedCollection: MuzzaLiveItem?
-    @State private var navigationDestination: MuzzaLiveItem?
+    @State private var headerTitleVisible = true
     @State private var continuation: String?
     @State private var isLoading = true
     @State private var loadError: String?
@@ -719,10 +723,17 @@ struct MuzzaCollectionView: View {
                             }
                             .padding(.top, 8)
                         }
-                        Text(item.title).font(.largeTitle.bold())
-                        if !item.subtitle.isEmpty {
-                            Text(item.subtitle).foregroundStyle(.secondary)
-                        }
+                        Text(item.title)
+                            .font(.largeTitle.bold())
+                            .background {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(
+                                        key: MuzzaCollectionTitleFramePreferenceKey.self,
+                                        value: geometry.frame(in: .named("muzzaCollectionScroll"))
+                                    )
+                                }
+                            }
+                        collectionSubtitle
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 if let first = songs.first {
@@ -756,26 +767,6 @@ struct MuzzaCollectionView: View {
                                     }
                                     .buttonStyle(.bordered)
                                     .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-                                }
-                                if ["album", "playlist"].contains(item.kind),
-                                   (collectionNavigationItem.artists ?? []).contains(where: { $0.id != nil }) {
-                                    let navigationTargets = muzzaNavigationTargets(for: collectionNavigationItem)
-                                    Menu {
-                                        Section("Navigate") {
-                                            ForEach(navigationTargets) { target in
-                                                Button {
-                                                    navigationDestination = target.item
-                                                } label: {
-                                                    Label(target.title, systemImage: target.systemImage)
-                                                }
-                                            }
-                                        }
-                                    } label: {
-                                        Image(systemName: "ellipsis")
-                                            .frame(minWidth: 32, minHeight: 32)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .accessibilityLabel("Collection navigation")
                                 }
                                 if item.kind == "localPlaylist" && !songs.isEmpty {
                                     Button { showPlaylistEditor = true } label: {
@@ -818,7 +809,6 @@ struct MuzzaCollectionView: View {
                         mediaAspectRatio: item.kind == "genre" && item.id == "FEmusic_new_releases_videos"
                             ? 16.0 / 9.0 : 1,
                         showsTitle: !isBrowsePage
-                            || section.title.caseInsensitiveCompare(item.title) != .orderedSame
                     )
                 }
                 if isLoading {
@@ -839,16 +829,21 @@ struct MuzzaCollectionView: View {
             .padding(.horizontal, (usesVerticalGrid || item.kind == "artist") ? 8 : 16)
             .padding(.bottom, 100)
         }
-        .modifier(MuzzaPageBackground())
-        .sheet(item: $navigationDestination) { destination in
-            NavigationStack {
-                MuzzaCollectionView(item: destination, playback: playback)
+        .coordinateSpace(name: "muzzaCollectionScroll")
+        .onPreferenceChange(MuzzaCollectionTitleFramePreferenceKey.self) { frame in
+            let visible = frame != .null && frame.maxY > 0
+            if headerTitleVisible != visible {
+                headerTitleVisible = visible
             }
         }
-        .navigationTitle(item.title)
+        .modifier(MuzzaPageBackground())
+        .navigationTitle(isBrowsePage || !headerTitleVisible ? item.title : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .task(id: "\(item.kind)-\(item.id)-\(hideExplicit)") { await reload() }
+        .task(id: "\(item.kind)-\(item.id)-\(hideExplicit)") {
+            headerTitleVisible = true
+            await reload()
+        }
         .refreshable { await reload() }
         .sheet(isPresented: $showPlaylistEditor) {
             MuzzaPlaylistEditorView(playlist: item, playback: playback, items: songs) {
@@ -859,6 +854,51 @@ struct MuzzaCollectionView: View {
 
     private func visible(_ items: [MuzzaLiveItem]) -> [MuzzaLiveItem] {
         items.filter { !hideExplicit || !($0.explicit ?? false) }
+    }
+
+    @ViewBuilder
+    private var collectionSubtitle: some View {
+        let artists = collectionNavigationItem.artists ?? []
+        if ["album", "playlist"].contains(item.kind), !artists.isEmpty {
+            HStack(spacing: 4) {
+                ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
+                    if let id = artist.id {
+                        NavigationLink(
+                            value: muzzaCollectionItem(
+                                id: id,
+                                title: artist.name,
+                                subtitle: "Artist",
+                                thumbnail: artist.thumbnail ?? "",
+                                kind: "artist"
+                            )
+                        ) {
+                            Text(artist.name).foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(artist.name)
+                    }
+                    if index < artists.count - 1 {
+                        Text(",")
+                    }
+                }
+                if !collectionSubtitleDetails.isEmpty {
+                    Text("• \(collectionSubtitleDetails)")
+                }
+            }
+            .foregroundStyle(.secondary)
+        } else if !item.subtitle.isEmpty {
+            Text(item.subtitle).foregroundStyle(.secondary)
+        }
+    }
+
+    private var collectionSubtitleDetails: String {
+        let artistNames = collectionNavigationItem.artists?.map(\.name) ?? []
+        let combinedArtists = artistNames.joined(separator: ", ")
+        return item.subtitle
+            .components(separatedBy: " • ")
+            .filter { $0 != combinedArtists && !artistNames.contains($0) }
+            .joined(separator: " • ")
     }
 
     private func reload() async {

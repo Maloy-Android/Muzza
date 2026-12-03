@@ -442,10 +442,8 @@ private struct MuzzaPlayerActionsView: View {
                     }
                 }
             }
-            .sheet(item: $navigationDestination) { destination in
-                NavigationStack {
-                    MuzzaCollectionView(item: destination, playback: playback)
-                }
+            .fullScreenCover(item: $navigationDestination) { destination in
+                MuzzaCollectionScreenCover(item: destination, playback: playback)
             }
             .navigationTitle("Player menu")
             .navigationBarTitleDisplayMode(.inline)

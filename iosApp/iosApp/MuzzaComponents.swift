@@ -334,10 +334,8 @@ struct MuzzaMediaSectionView: View {
                 }
             }
         }
-        .sheet(item: $navigationDestination) { destination in
-            NavigationStack {
-                MuzzaCollectionView(item: destination, playback: playback)
-            }
+        .fullScreenCover(item: $navigationDestination) { destination in
+            MuzzaCollectionScreenCover(item: destination, playback: playback)
         }
     }
 
@@ -352,52 +350,45 @@ struct MuzzaMediaSectionView: View {
     @ViewBuilder
     private func mediaItemView(_ item: MuzzaLiveItem) -> some View {
         let isVideo = item.isVideoSong == true
-        let size: CGFloat = layout == .grid ? (isVideo ? 174 : 160) : (isVideo ? 200 : 164)
+        let size: CGFloat = layout == .grid ? 160 : (isVideo ? 200 : 164)
         let aspectRatio = layout == .grid
             ? mediaAspectRatio
             : (mediaAspectRatio == 1 && isVideo ? 16.0 / 9.0 : mediaAspectRatio)
         if item.kind == "song" {
-            VStack(alignment: .leading, spacing: 0) {
-                Button { playback.play(item, in: section.items, queueTitle: section.title) } label: {
-                    MuzzaMediaCard(
-                        item: item,
-                        size: size,
-                        aspectRatio: aspectRatio,
-                        fillsWidth: layout == .grid,
-                        isNowPlaying: playback.current?.id == item.id && playback.isPlaying
-                    )
-                }
-                .buttonStyle(.plain)
-                .frame(maxWidth: layout == .grid ? .infinity : nil, alignment: .leading)
-                let navigationTargets = muzzaNavigationTargets(for: item)
-                if !navigationTargets.isEmpty {
-                    HStack {
-                        Spacer()
-                        Menu {
-                            Section("Navigate") {
-                                ForEach(navigationTargets) { target in
-                                    Button {
-                                        navigationDestination = target.item
-                                    } label: {
-                                        Label(target.title, systemImage: target.systemImage)
-                                    }
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .frame(width: 36, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("Track navigation")
-                    }
-                }
+            Button { playback.play(item, in: section.items, queueTitle: section.title) } label: {
+                MuzzaMediaCard(
+                    item: item,
+                    size: size,
+                    aspectRatio: aspectRatio,
+                    fillsWidth: layout == .grid,
+                    isNowPlaying: playback.current?.id == item.id && playback.isPlaying
+                )
             }
+            .buttonStyle(.plain)
+            .frame(maxWidth: layout == .grid ? .infinity : nil, alignment: .leading)
             .contextMenu {
-                Button("Start radio") { playback.startRadio(item) }
-                Button("Play next") { playback.enqueue(item, playNext: true) }
-                Button("Add to queue") { playback.enqueue(item, playNext: false) }
-                Button(playback.isLiked(item) ? "Remove like" : "Like") {
+                Button {
+                    playback.startRadio(item)
+                } label: {
+                    Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+                }
+                Button {
+                    playback.enqueue(item, playNext: true)
+                } label: {
+                    Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+                Button {
+                    playback.enqueue(item, playNext: false)
+                } label: {
+                    Label("Add to queue", systemImage: "text.badge.plus")
+                }
+                Button {
                     playback.toggleLike(item)
+                } label: {
+                    Label(
+                        playback.isLiked(item) ? "Remove like" : "Like",
+                        systemImage: playback.isLiked(item) ? "heart.slash" : "heart"
+                    )
                 }
                 .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
                 if playback.isDownloaded(item) {
@@ -407,7 +398,11 @@ struct MuzzaMediaSectionView: View {
                         Label("Remove download", systemImage: "arrow.down.circle")
                     }
                 } else {
-                    Button("Download") { playback.download(item) }
+                    Button {
+                        playback.download(item)
+                    } label: {
+                        Label("Download", systemImage: "arrow.down.circle")
+                    }
                 }
                 let navigationTargets = muzzaNavigationTargets(for: item)
                 if !navigationTargets.isEmpty {
@@ -423,53 +418,22 @@ struct MuzzaMediaSectionView: View {
                 }
             }
         } else {
-            VStack(alignment: .leading, spacing: 0) {
-                NavigationLink(value: item) {
-                    MuzzaMediaCard(
-                        item: item,
-                        size: size,
-                        aspectRatio: aspectRatio,
-                        fillsWidth: layout == .grid
-                    )
-                }
-                .buttonStyle(.plain)
-                .frame(maxWidth: layout == .grid ? .infinity : nil, alignment: .leading)
-                let navigationTargets = muzzaNavigationTargets(for: item)
-                if !navigationTargets.isEmpty || ["album", "artist", "playlist"].contains(item.kind) {
-                    HStack {
-                        Spacer()
-                        Menu {
-                            if ["album", "artist", "playlist"].contains(item.kind) {
-                                MuzzaCollectionPlaybackActions(item: item, playback: playback)
-                            }
-                            if !navigationTargets.isEmpty {
-                                Section("Navigate") {
-                                    ForEach(navigationTargets) { target in
-                                        Button {
-                                            navigationDestination = target.item
-                                        } label: {
-                                            Label(target.title, systemImage: target.systemImage)
-                                        }
-                                    }
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .frame(width: 36, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("Collection actions")
-                    }
-                }
+            NavigationLink(value: item) {
+                MuzzaMediaCard(
+                    item: item,
+                    size: size,
+                    aspectRatio: aspectRatio,
+                    fillsWidth: layout == .grid
+                )
             }
+            .buttonStyle(.plain)
+            .frame(maxWidth: layout == .grid ? .infinity : nil, alignment: .leading)
             .contextMenu {
                 if ["album", "artist", "playlist"].contains(item.kind) {
                     MuzzaCollectionPlaybackActions(item: item, playback: playback)
                     Button { playback.toggleSaved(item) } label: {
-                        Label(
-                            playback.isSaved(item) ? "Remove from library" : "Save",
-                            systemImage: playback.isSaved(item) ? "bookmark.slash" : "bookmark"
-                        )
+                        Label(playback.isSaved(item) ? "Remove from library" : "Save",
+                              systemImage: playback.isSaved(item) ? "bookmark.slash" : "bookmark")
                     }
                     .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
                     let navigationTargets = muzzaNavigationTargets(for: item)
@@ -495,12 +459,49 @@ struct MuzzaCollectionPlaybackActions: View {
     @ObservedObject var playback: MuzzaPlayback
 
     var body: some View {
-        Button("Play") { playback.playCollection(item) }
+        Button {
+            playback.playCollection(item)
+        } label: {
+            Label("Play", systemImage: "play.fill")
+        }
             .disabled(playback.isLoadingCollection)
-        Button("Shuffle") { playback.playCollection(item, shuffled: true) }
+        Button {
+            playback.playCollection(item, shuffled: true)
+        } label: {
+            Label("Shuffle", systemImage: "shuffle")
+        }
             .disabled(playback.isLoadingCollection)
-        Button("Start radio") { playback.playCollection(item, radio: true) }
+        Button {
+            playback.playCollection(item, radio: true)
+        } label: {
+            Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+        }
             .disabled(playback.isLoadingCollection)
+    }
+}
+
+struct MuzzaCollectionScreenCover: View {
+    let item: MuzzaLiveItem
+    @ObservedObject var playback: MuzzaPlayback
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            MuzzaCollectionView(item: item, playback: playback)
+                .navigationDestination(for: MuzzaLiveItem.self) {
+                    MuzzaCollectionView(item: $0, playback: playback)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button {
+                            dismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .accessibilityLabel("Close")
+                    }
+                }
+        }
     }
 }
 
@@ -605,8 +606,9 @@ struct MuzzaMediaCard: View {
         if fillsWidth {
             GeometryReader { geometry in
                 artworkContent(size: geometry.size.width)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .aspectRatio(aspectRatio, contentMode: .fit)
+            .aspectRatio(1, contentMode: .fit)
         } else {
             artworkContent(size: size)
         }
@@ -684,8 +686,8 @@ struct MuzzaSongRow: View {
                 HStack(spacing: 12) {
                     MuzzaArtwork(
                         item: item,
-                        size: item.isVideoSong == true ? 72 : 54,
-                        aspectRatio: item.isVideoSong == true ? 16.0 / 9.0 : 1
+                        size: 54,
+                        aspectRatio: 1
                     )
                         .overlay {
                             if playback.current?.id == item.id && playback.isPlaying {
@@ -707,86 +709,7 @@ struct MuzzaSongRow: View {
             .buttonStyle(.plain)
 
             Menu {
-                Button {
-                    playback.startRadio(item)
-                } label: {
-                    Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
-                }
-                Button {
-                    playback.enqueue(item, playNext: true)
-                } label: {
-                    Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
-                }
-                Button {
-                    playback.enqueue(item, playNext: false)
-                } label: {
-                    Label("Add to queue", systemImage: "text.badge.plus")
-                }
-                Button {
-                    playback.toggleLike(item)
-                } label: {
-                    Label {
-                        Text(LocalizedStringKey(playback.isLiked(item) ? "Remove like" : "Like"))
-                    } icon: {
-                        Image(systemName: playback.isLiked(item) ? "heart.slash" : "heart")
-                    }
-                }
-                .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-
-                if !navigationTargets.isEmpty {
-                    Section("Navigate") {
-                        ForEach(navigationTargets) { target in
-                            Button {
-                                navigationDestination = target.item
-                            } label: {
-                                Label(target.title, systemImage: target.systemImage)
-                            }
-                        }
-                    }
-                }
-
-                let addablePlaylists = playback.playlists.filter {
-                    $0.kind == "localPlaylist" ||
-                        ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-                }
-                if !addablePlaylists.isEmpty {
-                    Menu("Add to playlist") {
-                        ForEach(addablePlaylists) { target in
-                            Button(target.title) { add(to: target, allowDuplicate: false) }
-                        }
-                    }
-                    .disabled(playback.isLibraryBusy)
-                }
-                if playback.isDownloaded(item) {
-                    Button(role: .destructive) {
-                        Task { _ = await playback.removeDownload(item) }
-                    } label: {
-                        Label("Remove download", systemImage: "arrow.down.circle")
-                    }
-                    .disabled(playback.isLibraryBusy)
-                } else {
-                    Button {
-                        playback.download(item)
-                    } label: {
-                        Label("Download", systemImage: "arrow.down.circle")
-                    }
-                    .disabled(!playback.libraryLoaded || playback.isLibraryBusy || playback.downloading.contains(item.id))
-                }
-                if let playlist {
-                    Button(role: .destructive) {
-                        Task {
-                            do {
-                                let updated = try await playback.remove(item, from: playlist)
-                                onPlaylistChange?(updated)
-                            } catch {
-                                playback.message = error.localizedDescription
-                            }
-                        }
-                    } label: {
-                        Label("Remove from playlist", systemImage: "minus.circle")
-                    }
-                    .disabled(playback.isLibraryBusy)
-                }
+                songMenuActions
             } label: {
                 if playback.downloading.contains(item.id) {
                     ProgressView().frame(width: 36, height: 44)
@@ -797,60 +720,7 @@ struct MuzzaSongRow: View {
             .accessibilityLabel("Song actions")
         }
         .contextMenu {
-            Button("Start radio") { playback.startRadio(item) }
-            Button("Play next") { playback.enqueue(item, playNext: true) }
-            Button("Add to queue") { playback.enqueue(item, playNext: false) }
-            Button(playback.isLiked(item) ? "Remove like" : "Like") {
-                playback.toggleLike(item)
-            }
-            .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-            let addablePlaylists = playback.playlists.filter {
-                $0.kind == "localPlaylist" ||
-                    ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-            }
-            if !addablePlaylists.isEmpty {
-                Menu("Add to playlist") {
-                    ForEach(addablePlaylists) { target in
-                        Button(target.title) { add(to: target, allowDuplicate: false) }
-                    }
-                }
-                .disabled(playback.isLibraryBusy)
-            }
-            if playback.isDownloaded(item) {
-                Button(role: .destructive) {
-                    Task { _ = await playback.removeDownload(item) }
-                } label: {
-                    Label("Remove download", systemImage: "arrow.down.circle")
-                }
-            } else {
-                Button("Download") { playback.download(item) }
-            }
-            if !navigationTargets.isEmpty {
-                Section("Navigate") {
-                    ForEach(navigationTargets) { target in
-                        Button {
-                            navigationDestination = target.item
-                        } label: {
-                            Label(target.title, systemImage: target.systemImage)
-                        }
-                    }
-                }
-            }
-            if let playlist {
-                Button(role: .destructive) {
-                    Task {
-                        do {
-                            let updated = try await playback.remove(item, from: playlist)
-                            onPlaylistChange?(updated)
-                        } catch {
-                            playback.message = error.localizedDescription
-                        }
-                    }
-                } label: {
-                    Label("Remove from playlist", systemImage: "minus.circle")
-                }
-                .disabled(playback.isLibraryBusy)
-            }
+            songMenuActions
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button {
@@ -874,10 +744,97 @@ struct MuzzaSongRow: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .sheet(item: $navigationDestination) { destination in
-            NavigationStack {
-                MuzzaCollectionView(item: destination, playback: playback)
+        .fullScreenCover(item: $navigationDestination) { destination in
+            MuzzaCollectionScreenCover(item: destination, playback: playback)
+        }
+    }
+
+    @ViewBuilder
+    private var songMenuActions: some View {
+        Button {
+            playback.startRadio(item)
+        } label: {
+            Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+        }
+        Button {
+            playback.enqueue(item, playNext: true)
+        } label: {
+            Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
+        }
+        Button {
+            playback.enqueue(item, playNext: false)
+        } label: {
+            Label("Add to queue", systemImage: "text.badge.plus")
+        }
+        Button {
+            playback.toggleLike(item)
+        } label: {
+            Label(
+                playback.isLiked(item) ? "Remove like" : "Like",
+                systemImage: playback.isLiked(item) ? "heart.slash" : "heart"
+            )
+        }
+        .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
+
+        if !navigationTargets.isEmpty {
+            Section("Navigate") {
+                ForEach(navigationTargets) { target in
+                    Button {
+                        navigationDestination = target.item
+                    } label: {
+                        Label(target.title, systemImage: target.systemImage)
+                    }
+                }
             }
+        }
+
+        let addablePlaylists = playback.playlists.filter {
+            $0.kind == "localPlaylist" ||
+                ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
+        }
+        if !addablePlaylists.isEmpty {
+            Menu {
+                ForEach(addablePlaylists) { target in
+                    Button {
+                        add(to: target, allowDuplicate: false)
+                    } label: {
+                        Label(target.title, systemImage: "music.note.list")
+                    }
+                }
+            } label: {
+                Label("Add to playlist", systemImage: "text.badge.plus")
+            }
+            .disabled(playback.isLibraryBusy)
+        }
+        if playback.isDownloaded(item) {
+            Button(role: .destructive) {
+                Task { _ = await playback.removeDownload(item) }
+            } label: {
+                Label("Remove download", systemImage: "arrow.down.circle")
+            }
+            .disabled(playback.isLibraryBusy)
+        } else {
+            Button {
+                playback.download(item)
+            } label: {
+                Label("Download", systemImage: "arrow.down.circle")
+            }
+            .disabled(!playback.libraryLoaded || playback.isLibraryBusy || playback.downloading.contains(item.id))
+        }
+        if let playlist {
+            Button(role: .destructive) {
+                Task {
+                    do {
+                        let updated = try await playback.remove(item, from: playlist)
+                        onPlaylistChange?(updated)
+                    } catch {
+                        playback.message = error.localizedDescription
+                    }
+                }
+            } label: {
+                Label("Remove from playlist", systemImage: "minus.circle")
+            }
+            .disabled(playback.isLibraryBusy)
         }
     }
 

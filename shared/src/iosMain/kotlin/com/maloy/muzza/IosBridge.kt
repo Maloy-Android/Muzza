@@ -45,6 +45,10 @@ data class IosArtistMetadata(
 data class IosAlbumMetadata(
     val id: String,
     val title: String,
+    val thumbnail: String? = null,
+    val year: Int? = null,
+    val releaseDate: String? = null,
+    val artists: List<IosArtistMetadata> = emptyList(),
 )
 
 @Serializable
@@ -77,6 +81,14 @@ data class IosMediaItem(
     val isVideoSong: Boolean = false,
     val stripeColor: Long? = null,
     val radioEndpoint: IosPlayableRadioEndpoint? = null,
+    val year: Int? = null,
+    val releaseDate: String? = null,
+    val description: String? = null,
+    val songCountText: String? = null,
+    val authorAvatarUrl: String? = null,
+    val subscriberCountText: String? = null,
+    val monthlyListenerCount: String? = null,
+    val banner: String? = null,
 )
 
 @Serializable
@@ -112,6 +124,7 @@ data class IosBridgeResponse(
     val recent: List<IosMediaItem> = emptyList(),
     val chips: List<IosHomeChip> = emptyList(),
     val continuation: String? = null,
+    val relatedContinuation: String? = null,
     val audioUrl: String? = null,
     val headers: Map<String, String> = emptyMap(),
     val contentLength: Long? = null,
@@ -194,6 +207,8 @@ internal fun YTItem.toIosMediaItem(): IosMediaItem {
         is ArtistItem -> "artist"
     }
     val song = this as? SongItem
+    val album = this as? AlbumItem
+    val playlist = this as? PlaylistItem
     return IosMediaItem(
         id = id,
         title = title,
@@ -209,7 +224,16 @@ internal fun YTItem.toIosMediaItem(): IosMediaItem {
             is ArtistItem -> listOf(IosArtistMetadata(id, title, thumbnail.toIosArtworkUrl(), isProfile))
         },
         album = song?.album?.let { IosAlbumMetadata(it.id, it.name) }
-            ?: (this as? AlbumItem)?.let { IosAlbumMetadata(it.id, it.title) },
+            ?: album?.let {
+                IosAlbumMetadata(
+                    id = it.id,
+                    title = it.title,
+                    thumbnail = it.thumbnail.toIosArtworkUrl(),
+                    year = it.year,
+                    releaseDate = it.releaseDate,
+                    artists = it.artists.orEmpty().map { artist -> artist.toIosArtistMetadata() },
+                )
+            },
         playlistId = when (this) {
             is AlbumItem -> playlistId
             is PlaylistItem -> id
@@ -224,6 +248,11 @@ internal fun YTItem.toIosMediaItem(): IosMediaItem {
             is ArtistItem -> radioEndpoint?.toIosPlayableEndpoint()
             else -> null
         },
+        year = album?.year,
+        releaseDate = album?.releaseDate,
+        description = playlist?.description,
+        songCountText = playlist?.songCountText,
+        authorAvatarUrl = playlist?.authorAvatarUrl?.toIosArtworkUrl(),
     )
 }
 
@@ -433,9 +462,9 @@ private fun MusicResponsiveListItemRenderer.toIosMediaItemOrNull(): IosMediaItem
             it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"
         } == true,
         artists = artistMetadata,
-        album = albumRun?.navigationEndpoint?.browseEndpoint?.browseId?.let { albumId ->
+        album = menuAlbum ?: albumRun?.navigationEndpoint?.browseEndpoint?.browseId?.let { albumId ->
             IosAlbumMetadata(albumId, albumRun.text)
-        } ?: menuAlbum,
+        },
         isVideoSong = kind == "song" && musicVideoType != null && musicVideoType != MUSIC_VIDEO_TYPE_ATV,
     )
 }
@@ -957,33 +986,53 @@ fun fetchIosCollection(
     params: String?,
     hideExplicit: Boolean,
     continuation: String?,
+    playlistId: String?,
     completion: (String) -> Unit,
 ) = iosRequest(completion) {
     require(id.isNotBlank()) { "Missing collection identifier." }
     val useLogin = !YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse
     when {
+        kind == "playlistRelated" && continuation != null -> {
+            val page = YouTube.playlistContinuation(continuation, setLogin = useLogin).getOrThrow()
+            IosBridgeResponse(
+                sections = page.similarPlaylists.iosItems(hideExplicit).takeIf { it.isNotEmpty() }?.let {
+                    listOf(IosMediaSection("Similar playlists", it))
+                }.orEmpty(),
+                relatedContinuation = page.continuation,
+            )
+        }
         kind == "playlist" -> {
-            val playlistId = id.removePrefix("VL")
-            val collection = if (continuation == null) {
-                YouTube.playlist(playlistId, setLogin = useLogin).getOrThrow()
-                    .playlist.toIosMediaItem()
+            val normalizedPlaylistId = id.removePrefix("VL")
+            if (continuation == null) {
+                val page = YouTube.playlist(normalizedPlaylistId, setLogin = useLogin).getOrThrow()
+                IosBridgeResponse(
+                    items = page.songs.iosItems(hideExplicit).map { it.copy(playlistId = normalizedPlaylistId) },
+                    collection = page.playlist.toIosMediaItem(),
+                    continuation = page.songsContinuation,
+                    relatedContinuation = page.continuation,
+                )
             } else {
-                null
-            }
-            fetchIosPlaylistSongs(playlistId, continuation, useLogin, hideExplicit).let { result ->
-                result.copy(
-                    items = result.items.map { song ->
-                        song.copy(playlistId = id.removePrefix("VL"))
-                    },
-                    collection = collection,
+                val page = YouTube.playlistContinuation(continuation, setLogin = useLogin).getOrThrow()
+                IosBridgeResponse(
+                    items = page.songs.iosItems(hideExplicit).map { it.copy(playlistId = normalizedPlaylistId) },
+                    sections = page.similarPlaylists.iosItems(hideExplicit).takeIf { it.isNotEmpty() }?.let {
+                        listOf(IosMediaSection("Similar playlists", it))
+                    }.orEmpty(),
+                    continuation = page.continuation,
                 )
             }
         }
         kind == "album" -> {
-            val page = YouTube.album(id, withSongs = false)?.getOrThrow()
-                ?: throw IllegalStateException("Album details are unavailable.")
+            val page = if (continuation == null || playlistId.isNullOrBlank()) {
+                YouTube.album(id, withSongs = false)?.getOrThrow()
+                    ?: throw IllegalStateException("Album details are unavailable.")
+            } else {
+                null
+            }
+            val resolvedPlaylistId = page?.album?.playlistId ?: playlistId
+                ?: throw IllegalStateException("Album playlist identifier is unavailable.")
             fetchIosPlaylistSongs(
-                page.album.playlistId,
+                resolvedPlaylistId,
                 continuation,
                 setLogin = false,
                 hideExplicit = hideExplicit,
@@ -991,18 +1040,30 @@ fun fetchIosCollection(
                 result.copy(
                     items = result.items.map { song ->
                         song.copy(
-                            album = IosAlbumMetadata(page.album.id, page.album.title),
+                            album = page?.album?.toIosMediaItem()?.album ?: song.album,
                             artists = song.artists.ifEmpty {
-                                page.album.artists.orEmpty().map { it.toIosArtistMetadata() }
+                                page?.album?.artists.orEmpty().map { it.toIosArtistMetadata() }
                             },
                         )
                     },
-                    collection = page.album.toIosMediaItem(),
+                    collection = page?.album?.toIosMediaItem(),
+                    sections = page?.otherVersions?.iosItems(hideExplicit)?.takeIf { it.isNotEmpty() }?.let {
+                        listOf(IosMediaSection("Other versions", it))
+                    }.orEmpty(),
                 )
             }
         }
         kind == "artist" -> {
             val page = YouTube.artist(id).getOrThrow()
+            val artist = page.artist.toIosMediaItem().copy(
+                subtitle = listOfNotNull(page.monthlyListenerCount, page.subscriberCountText)
+                    .joinToString(" • ")
+                    .ifBlank { "Artist" },
+                description = page.description,
+                subscriberCountText = page.subscriberCountText,
+                monthlyListenerCount = page.monthlyListenerCount,
+                banner = page.banner?.toIosArtworkUrl(),
+            )
             IosBridgeResponse(sections = page.sections.mapNotNull { section ->
                 val items = section.items.iosItems(hideExplicit)
                 items.takeIf { it.isNotEmpty() }?.let {
@@ -1012,7 +1073,7 @@ fun fetchIosCollection(
                         section.moreEndpoint?.toIosBrowseItem(section.title, kind = "artistItems"),
                     )
                 }
-            }, collection = page.artist.toIosMediaItem())
+            }, collection = artist)
         }
         kind == "artistItems" && continuation != null -> {
             val page = YouTube.artistItemsContinuation(continuation).getOrThrow()

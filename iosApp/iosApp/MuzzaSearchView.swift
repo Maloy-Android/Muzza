@@ -96,7 +96,7 @@ struct MuzzaSearchView: View {
                     Button("Close") { dismiss() }
                 }
             }
-            .navigationDestination(for: MuzzaLiveItem.self) { MuzzaCollectionView(item: $0, playback: playback) }
+            .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
             .task(id: "\(category.rawValue)-\(hideExplicit)") { await search() }
         }
     }
@@ -110,7 +110,7 @@ struct MuzzaSearchView: View {
                     queueIndex: index, queueTitle: "\(category.title) search"
                 )
             } else {
-                NavigationLink(value: item) {
+                NavigationLink(value: MuzzaCollectionRoute(item: item)) {
                     HStack(spacing: 12) {
                         MuzzaArtwork(item: item, size: 54)
                         VStack(alignment: .leading, spacing: 3) {

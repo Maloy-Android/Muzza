@@ -294,7 +294,7 @@ private struct MuzzaHomeView: View {
             }
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: MuzzaLiveItem.self) { MuzzaCollectionView(item: $0, playback: playback) }
+            .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
             .task(id: "\(hideExplicit)-\(selectedParams ?? "")-\(account.revision)") { await reload() }
             .refreshable { await reload() }
         }
@@ -393,7 +393,7 @@ private struct MuzzaExploreView: View {
             }
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: MuzzaLiveItem.self) { MuzzaCollectionView(item: $0, playback: playback) }
+            .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
             .task(id: "\(hideExplicit)-\(account.revision)") { await reload() }
             .refreshable { await reload() }
         }

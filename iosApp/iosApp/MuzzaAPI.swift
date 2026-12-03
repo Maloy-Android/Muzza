@@ -21,6 +21,34 @@ struct MuzzaLiveItem: Codable, Identifiable, Hashable {
     var isVideoSong: Bool? = nil
     var stripeColor: Int64? = nil
     var radioEndpoint: MuzzaRadioEndpoint? = nil
+    var year: Int? = nil
+    var releaseDate: String? = nil
+    var description: String? = nil
+    var songCountText: String? = nil
+    var authorAvatarUrl: String? = nil
+    var subscriberCountText: String? = nil
+    var monthlyListenerCount: String? = nil
+    var banner: String? = nil
+}
+
+struct MuzzaCollectionRoute: Identifiable, Hashable {
+    let resourceID: String
+    let kind: String
+    let params: String?
+
+    var id: String { "\(kind):\(resourceID):\(params ?? "")" }
+
+    init(item: MuzzaLiveItem) {
+        resourceID = item.id
+        kind = item.kind
+        params = item.params
+    }
+
+    init(id: String, kind: String, params: String? = nil) {
+        resourceID = id
+        self.kind = kind
+        self.params = params
+    }
 }
 
 struct MuzzaArtistMetadata: Codable, Hashable {
@@ -33,6 +61,10 @@ struct MuzzaArtistMetadata: Codable, Hashable {
 struct MuzzaAlbumMetadata: Codable, Hashable {
     let id: String
     let title: String
+    let thumbnail: String? = nil
+    let year: Int? = nil
+    let releaseDate: String? = nil
+    let artists: [MuzzaArtistMetadata]? = nil
 }
 
 struct MuzzaLiveSection: Codable {
@@ -73,6 +105,7 @@ struct MuzzaLiveResponse: Decodable {
     let recent: [MuzzaLiveItem]
     let chips: [MuzzaHomeChip]
     let continuation: String?
+    let relatedContinuation: String?
     let audioUrl: String?
     let headers: [String: String]
     let contentLength: Int64?
@@ -160,18 +193,21 @@ enum MuzzaAPI {
     }
 
     static func collection(
-        _ item: MuzzaLiveItem, hideExplicit: Bool, continuation: String? = nil
+        _ route: MuzzaCollectionRoute,
+        hideExplicit: Bool,
+        continuation: String? = nil,
+        playlistId: String? = nil
     ) async throws -> MuzzaLiveResponse {
-        if item.kind == "likedPlaylist" {
+        if route.kind == "likedPlaylist" {
             return try await request { IosLibraryKt.fetchIosLikedPlaylist(completion: $0) }
         }
-        if item.kind == "localPlaylist" {
-            return try await request { IosLibraryKt.fetchIosLocalPlaylist(id: item.id, completion: $0) }
+        if route.kind == "localPlaylist" {
+            return try await request { IosLibraryKt.fetchIosLocalPlaylist(id: route.resourceID, completion: $0) }
         }
         return try await request {
             IosBridgeKt.fetchIosCollection(
-                kind: item.kind, id: item.id, params: item.params, hideExplicit: hideExplicit,
-                continuation: continuation, completion: $0
+                kind: route.kind, id: route.resourceID, params: route.params, hideExplicit: hideExplicit,
+                continuation: continuation, playlistId: playlistId, completion: $0
             )
         }
     }

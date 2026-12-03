@@ -376,6 +376,9 @@ object YouTube {
             val base =
                 response.contents?.twoColumnBrowseResultsRenderer?.tabs?.firstOrNull()?.tabRenderer?.content?.sectionListRenderer?.contents?.firstOrNull()
             val header = base?.musicResponsiveHeaderRenderer
+            val releaseDate = header?.subtitle?.runs?.lastOrNull()?.text
+                ?.trim()
+                ?.takeIf(String::isNotBlank)
             AlbumPage(
                 album = AlbumItem(
                     browseId = browseId,
@@ -390,7 +393,7 @@ object YouTube {
                                 id = it.navigationEndpoint?.browseEndpoint?.browseId
                             )
                         }.orEmpty(),
-                    year = response.contents.twoColumnBrowseResultsRenderer.tabs.firstOrNull()?.tabRenderer?.content?.sectionListRenderer?.contents?.firstOrNull()?.musicResponsiveHeaderRenderer?.subtitle?.runs?.lastOrNull()?.text?.toIntOrNull(),
+                    year = releaseDate?.let { Regex("""\b\d{4}\b""").find(it)?.value?.toIntOrNull() },
                     thumbnail = response.contents.twoColumnBrowseResultsRenderer.tabs.firstOrNull()?.tabRenderer?.content?.sectionListRenderer?.contents?.firstOrNull()?.musicResponsiveHeaderRenderer?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails?.lastOrNull()?.url
                         ?: return null,
                     radioEndpoint =
@@ -401,7 +404,8 @@ object YouTube {
                             ?: response.header?.musicHeaderRenderer?.buttons?.getOrNull(2)
                                 ?.menuRenderer?.items?.find {
                                     it.menuNavigationItemRenderer?.icon?.iconType == "MIX"
-                                }?.menuNavigationItemRenderer?.navigationEndpoint?.watchPlaylistEndpoint
+                                }?.menuNavigationItemRenderer?.navigationEndpoint?.watchPlaylistEndpoint,
+                    releaseDate = releaseDate
                 ),
                 songs = if (withSongs) albumSongs(playlistId).getOrThrow() else emptyList(),
                 otherVersions = response.contents.twoColumnBrowseResultsRenderer.secondaryContents?.sectionListRenderer?.contents?.getOrNull(

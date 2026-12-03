@@ -54,12 +54,15 @@ struct MuzzaArtwork: View {
     let size: CGFloat
     var aspectRatio: CGFloat = 1
     @State private var modelImage: UIImage?
+    @State private var isLoadingImage = false
     private static let imageCache = NSCache<NSURL, UIImage>()
 
     var body: some View {
         Group {
             if let modelImage {
                 Image(uiImage: modelImage).resizable().scaledToFill()
+            } else if isLoadingImage {
+                placeholder.muzzaShimmer()
             } else {
                 placeholder
             }
@@ -68,6 +71,7 @@ struct MuzzaArtwork: View {
         .modifier(MuzzaArtworkClip(kind: item.kind, size: size))
         .task(id: item.thumbnail) {
             modelImage = nil
+            isLoadingImage = false
             let rawURL = item.thumbnail.hasPrefix("//") ? "https:\(item.thumbnail)" : item.thumbnail
             guard var components = URLComponents(string: rawURL),
                   ["https", "http"].contains(components.scheme?.lowercased() ?? "") else { return }
@@ -77,7 +81,9 @@ struct MuzzaArtwork: View {
             if let cached = Self.imageCache.object(forKey: key) {
                 modelImage = cached
             } else {
+                isLoadingImage = true
                 await loadImage(from: url, cacheKey: key)
+                isLoadingImage = false
             }
         }
     }
@@ -121,6 +127,100 @@ private struct MuzzaArtworkClip: ViewModifier {
         } else {
             content.clipShape(RoundedRectangle(cornerRadius: max(8, size * 0.06)))
         }
+    }
+}
+
+private struct MuzzaShimmerEffect: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var phase: CGFloat = -1
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if !reduceMotion {
+                    GeometryReader { geometry in
+                        LinearGradient(
+                            colors: [.clear, Color.white.opacity(0.35), .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: geometry.size.width * 1.4)
+                        .rotationEffect(.degrees(18))
+                        .offset(x: phase * geometry.size.width * 2)
+                    }
+                    .mask(content)
+                    .allowsHitTesting(false)
+                }
+            }
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.linear(duration: 1.35).repeatForever(autoreverses: false)) {
+                    phase = 1
+                }
+            }
+    }
+}
+
+extension View {
+    func muzzaShimmer() -> some View {
+        modifier(MuzzaShimmerEffect())
+    }
+}
+
+struct MuzzaCollectionLoadingSkeleton: View {
+    let kind: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if kind == "artist" {
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color(.tertiarySystemFill))
+                    .frame(height: 140)
+                    .muzzaShimmer()
+            }
+            HStack {
+                Spacer()
+                Group {
+                    if kind == "artist" {
+                        Circle().fill(Color(.tertiarySystemFill))
+                    } else {
+                        RoundedRectangle(cornerRadius: 16).fill(Color(.tertiarySystemFill))
+                    }
+                }
+                .frame(width: 210, height: 210)
+                .muzzaShimmer()
+                Spacer()
+            }
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color(.tertiarySystemFill))
+                .frame(width: 250, height: 28)
+                .muzzaShimmer()
+            RoundedRectangle(cornerRadius: 5)
+                .fill(Color(.tertiarySystemFill))
+                .frame(width: 180, height: 16)
+                .muzzaShimmer()
+            ForEach(0..<4, id: \.self) { _ in
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(Color(.tertiarySystemFill))
+                        .frame(width: 52, height: 52)
+                        .muzzaShimmer()
+                    VStack(alignment: .leading, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color(.tertiarySystemFill))
+                            .frame(width: 190, height: 14)
+                            .muzzaShimmer()
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color(.tertiarySystemFill))
+                            .frame(width: 130, height: 12)
+                            .muzzaShimmer()
+                    }
+                    Spacer()
+                }
+            }
+        }
+        .accessibilityLabel("Loading collection")
+        .accessibilityHidden(true)
     }
 }
 
@@ -224,7 +324,7 @@ struct MuzzaPlayerSlider: View {
 struct MuzzaMediaSectionView: View {
     let section: MuzzaLiveSection
     @ObservedObject var playback: MuzzaPlayback
-    @State private var navigationDestination: MuzzaLiveItem?
+    @State private var navigationDestination: MuzzaCollectionRoute?
     var layout: Layout = .horizontal
     var mediaAspectRatio: CGFloat = 1
     var showsTitle = true
@@ -250,7 +350,7 @@ struct MuzzaMediaSectionView: View {
                             }
                             .buttonStyle(.plain)
                         } else {
-                            NavigationLink(value: moreItem) {
+                            NavigationLink(value: MuzzaCollectionRoute(item: moreItem)) {
                                 seeAllLabel
                             }
                         }
@@ -265,7 +365,7 @@ struct MuzzaMediaSectionView: View {
                         spacing: 8
                     ) {
                         ForEach(section.items) { item in
-                            NavigationLink(value: item) {
+                            NavigationLink(value: MuzzaCollectionRoute(item: item)) {
                                 HStack(spacing: 0) {
                                     Rectangle()
                                         .fill(stripeColor(item.stripeColor))
@@ -293,7 +393,7 @@ struct MuzzaMediaSectionView: View {
                             spacing: 8
                         ) {
                             ForEach(section.items) { item in
-                                NavigationLink(value: item) {
+                                NavigationLink(value: MuzzaCollectionRoute(item: item)) {
                                     HStack(spacing: 0) {
                                         Rectangle()
                                             .fill(stripeColor(item.stripeColor))
@@ -335,7 +435,7 @@ struct MuzzaMediaSectionView: View {
             }
         }
         .fullScreenCover(item: $navigationDestination) { destination in
-            MuzzaCollectionScreenCover(item: destination, playback: playback)
+            MuzzaCollectionScreenCover(route: destination, playback: playback)
         }
     }
 
@@ -409,7 +509,7 @@ struct MuzzaMediaSectionView: View {
                     Section("Navigate") {
                         ForEach(navigationTargets) { target in
                             Button {
-                                navigationDestination = target.item
+                                navigationDestination = MuzzaCollectionRoute(item: target.item)
                             } label: {
                                 Label(target.title, systemImage: target.systemImage)
                             }
@@ -418,7 +518,7 @@ struct MuzzaMediaSectionView: View {
                 }
             }
         } else {
-            NavigationLink(value: item) {
+            NavigationLink(value: MuzzaCollectionRoute(item: item)) {
                 MuzzaMediaCard(
                     item: item,
                     size: size,
@@ -441,7 +541,7 @@ struct MuzzaMediaSectionView: View {
                         Section("Navigate") {
                             ForEach(navigationTargets) { target in
                                 Button {
-                                    navigationDestination = target.item
+                                    navigationDestination = MuzzaCollectionRoute(item: target.item)
                                 } label: {
                                     Label(target.title, systemImage: target.systemImage)
                                 }
@@ -481,15 +581,15 @@ struct MuzzaCollectionPlaybackActions: View {
 }
 
 struct MuzzaCollectionScreenCover: View {
-    let item: MuzzaLiveItem
+    let route: MuzzaCollectionRoute
     @ObservedObject var playback: MuzzaPlayback
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            MuzzaCollectionView(item: item, playback: playback)
-                .navigationDestination(for: MuzzaLiveItem.self) {
-                    MuzzaCollectionView(item: $0, playback: playback)
+            MuzzaCollectionView(route: route, playback: playback)
+                .navigationDestination(for: MuzzaCollectionRoute.self) {
+                    MuzzaCollectionView(route: $0, playback: playback)
                 }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -648,7 +748,7 @@ struct MuzzaSongRow: View {
     var onPlaylistChange: (([MuzzaLiveItem]) -> Void)? = nil
     @State private var duplicatePlaylist: MuzzaLiveItem?
     @State private var showDuplicate = false
-    @State private var navigationDestination: MuzzaLiveItem?
+    @State private var navigationDestination: MuzzaCollectionRoute?
 
     private var navigationTargets: [MuzzaNavigationTarget] {
         muzzaNavigationTargets(for: item)
@@ -745,7 +845,7 @@ struct MuzzaSongRow: View {
             Button("Cancel", role: .cancel) {}
         }
         .fullScreenCover(item: $navigationDestination) { destination in
-            MuzzaCollectionScreenCover(item: destination, playback: playback)
+            MuzzaCollectionScreenCover(route: destination, playback: playback)
         }
     }
 
@@ -780,7 +880,7 @@ struct MuzzaSongRow: View {
             Section("Navigate") {
                 ForEach(navigationTargets) { target in
                     Button {
-                        navigationDestination = target.item
+                        navigationDestination = MuzzaCollectionRoute(item: target.item)
                     } label: {
                         Label(target.title, systemImage: target.systemImage)
                     }

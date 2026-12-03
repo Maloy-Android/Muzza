@@ -26,7 +26,8 @@ object NewReleaseAlbumPage {
             radioEndpoint = null,
             explicit = renderer.subtitleBadges?.find {
                 it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"
-            } != null
+            } != null,
+            releaseDate = renderer.subtitle?.runs?.lastOrNull()?.text,
         )
     }
 }

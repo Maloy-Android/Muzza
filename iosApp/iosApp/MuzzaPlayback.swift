@@ -905,7 +905,7 @@ final class MuzzaPlayback: ObservableObject {
             defer { isLoadingCollection = false }
             do {
                 let response = try await MuzzaAPI.collection(
-                    item,
+                    MuzzaCollectionRoute(item: item),
                     hideExplicit: UserDefaults.standard.bool(forKey: "muzza.hideExplicit")
                 )
                 var seen = Set<String>()

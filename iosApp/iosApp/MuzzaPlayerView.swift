@@ -126,10 +126,10 @@ struct MuzzaPlayerView: View {
                             HStack(alignment: .center) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     if let album = item.album {
-                                        NavigationLink(value: collectionItem(
+                                        NavigationLink(value: MuzzaCollectionRoute(item: collectionItem(
                                             id: album.id, title: album.title, subtitle: item.subtitle,
                                             thumbnail: item.thumbnail, kind: "album"
-                                        )) {
+                                        ))) {
                                             Text(item.title).font(.title2.bold()).lineLimit(2)
                                                 .foregroundStyle(.primary)
                                         }
@@ -242,7 +242,7 @@ struct MuzzaPlayerView: View {
                     )
                 )
             }
-            .navigationDestination(for: MuzzaLiveItem.self) { MuzzaCollectionView(item: $0, playback: playback) }
+            .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
             .toolbar(.hidden, for: .navigationBar)
         }
         .simultaneousGesture(
@@ -277,10 +277,10 @@ struct MuzzaPlayerView: View {
             HStack(spacing: 4) {
                 ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
                     if let id = artist.id {
-                        NavigationLink(value: collectionItem(
+                        NavigationLink(value: MuzzaCollectionRoute(item: collectionItem(
                             id: id, title: artist.name, subtitle: "Artist",
                             thumbnail: artist.thumbnail ?? "", kind: "artist"
-                        )) {
+                        ))) {
                             Text(artist.name).foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
@@ -309,7 +309,7 @@ private struct MuzzaPlayerActionsView: View {
     let item: MuzzaLiveItem
     @ObservedObject var playback: MuzzaPlayback
     @State private var showSleepTimerOptions = false
-    @State private var navigationDestination: MuzzaLiveItem?
+    @State private var navigationDestination: MuzzaCollectionRoute?
 
     var body: some View {
         NavigationStack {
@@ -411,7 +411,7 @@ private struct MuzzaPlayerActionsView: View {
                     Section("Navigate") {
                         ForEach(navigationTargets) { target in
                             Button {
-                                navigationDestination = target.item
+                                navigationDestination = MuzzaCollectionRoute(item: target.item)
                             } label: {
                                 Label(target.title, systemImage: target.systemImage)
                             }
@@ -443,7 +443,7 @@ private struct MuzzaPlayerActionsView: View {
                 }
             }
             .fullScreenCover(item: $navigationDestination) { destination in
-                MuzzaCollectionScreenCover(item: destination, playback: playback)
+                MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
             .navigationTitle("Player menu")
             .navigationBarTitleDisplayMode(.inline)

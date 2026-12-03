@@ -28,7 +28,21 @@ data class ArtistItemsPage(
                     )
                 }
 
-            val album = renderer.flexColumns.lastOrNull()
+            val menuAlbum = renderer.menu?.menuRenderer?.items
+                ?.firstNotNullOfOrNull { item ->
+                    item.menuNavigationItemRenderer
+                        ?.takeIf {
+                            it.navigationEndpoint.browseEndpoint?.browseId?.startsWith("MPREb_") == true
+                        }?.let {
+                            val browseId = it.navigationEndpoint.browseEndpoint?.browseId ?: return@let null
+                            Album(
+                                name = it.text.runs?.firstOrNull()?.text.orEmpty(),
+                                id = browseId,
+                            )
+                        }
+                }
+
+            val album = menuAlbum ?: renderer.flexColumns.lastOrNull()
                 ?.musicResponsiveListItemFlexColumnRenderer?.text?.runs
                 ?.firstOrNull()?.let {
                     if (it.navigationEndpoint?.browseEndpoint?.browseId != null) {
@@ -91,7 +105,19 @@ data class ArtistItemsPage(
                             id = it.navigationEndpoint?.browseEndpoint?.browseId
                         )
                     } ?: return null,
-                    album = null,
+                    album = renderer.menu?.menuRenderer?.items
+                        ?.firstNotNullOfOrNull { item ->
+                            item.menuNavigationItemRenderer
+                                ?.takeIf {
+                                    it.navigationEndpoint.browseEndpoint?.browseId?.startsWith("MPREb_") == true
+                                }?.let {
+                                    val browseId = it.navigationEndpoint.browseEndpoint?.browseId ?: return@let null
+                                    Album(
+                                        name = it.text.runs?.firstOrNull()?.text.orEmpty(),
+                                        id = browseId,
+                                    )
+                                }
+                        },
                     duration = null,
                     musicVideoType = renderer.musicVideoType,
                     thumbnail = renderer.thumbnailRenderer.musicThumbnailRenderer?.getThumbnailUrl()

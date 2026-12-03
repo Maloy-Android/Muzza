@@ -42,7 +42,7 @@ struct MuzzaLibraryView: View {
     @AppStorage("muzza.librarySort") private var sortMode: MuzzaLibrarySort = .recent
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
-    @State private var navigationDestination: MuzzaLiveItem?
+    @State private var navigationDestination: MuzzaCollectionRoute?
 
     init(
         playback: MuzzaPlayback,
@@ -234,12 +234,12 @@ struct MuzzaLibraryView: View {
             }
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: MuzzaLiveItem.self) { MuzzaCollectionView(item: $0, playback: playback) }
+            .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
             .refreshable {
                 await playback.refreshLibrary()
             }
             .fullScreenCover(item: $navigationDestination) { destination in
-                MuzzaCollectionScreenCover(item: destination, playback: playback)
+                MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
         }
         .sheet(isPresented: $showPlaylistDialog) {
@@ -323,7 +323,7 @@ struct MuzzaLibraryView: View {
         switch category {
         case .playlists:
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                NavigationLink(value: likedPlaylist) {
+                NavigationLink(value: MuzzaCollectionRoute(item: likedPlaylist)) {
                     HStack(spacing: 10) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -385,7 +385,7 @@ struct MuzzaLibraryView: View {
             } else {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 12) {
                     ForEach(sortedPlaylists) { playlist in
-                        NavigationLink(value: playlist) {
+                        NavigationLink(value: MuzzaCollectionRoute(item: playlist)) {
                             VStack(alignment: .leading, spacing: 8) {
                                 MuzzaMediaCard(
                                     item: playlist,
@@ -404,7 +404,7 @@ struct MuzzaLibraryView: View {
                                 Section("Navigate") {
                                     ForEach(navigationTargets) { target in
                                         Button {
-                                            navigationDestination = target.item
+                                            navigationDestination = MuzzaCollectionRoute(item: target.item)
                                         } label: {
                                             Label(target.title, systemImage: target.systemImage)
                                         }
@@ -621,7 +621,7 @@ private struct MuzzaSavedGrid: View {
     let playback: MuzzaPlayback
     let symbol: String
     let emptyMessage: String
-    @State private var navigationDestination: MuzzaLiveItem?
+    @State private var navigationDestination: MuzzaCollectionRoute?
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
     init(items: [MuzzaLiveItem], playback: MuzzaPlayback, symbol: String, emptyMessage: String) {
@@ -637,7 +637,7 @@ private struct MuzzaSavedGrid: View {
         } else {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                 ForEach(items) { item in
-                    NavigationLink(value: item) {
+                    NavigationLink(value: MuzzaCollectionRoute(item: item)) {
                         MuzzaMediaCard(item: item, size: 160, aspectRatio: 1, fillsWidth: true)
                     }
                     .buttonStyle(.plain)
@@ -659,7 +659,7 @@ private struct MuzzaSavedGrid: View {
                             Section("Navigate") {
                                 ForEach(navigationTargets) { target in
                                     Button {
-                                        navigationDestination = target.item
+                                        navigationDestination = MuzzaCollectionRoute(item: target.item)
                                     } label: {
                                         Label(target.title, systemImage: target.systemImage)
                                     }
@@ -670,14 +670,14 @@ private struct MuzzaSavedGrid: View {
                 }
             }
             .fullScreenCover(item: $navigationDestination) { destination in
-                MuzzaCollectionScreenCover(item: destination, playback: playback)
+                MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
         }
     }
 }
 
 struct MuzzaCollectionView: View {
-    let item: MuzzaLiveItem
+    let route: MuzzaCollectionRoute
     @ObservedObject var playback: MuzzaPlayback
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @State private var songs: [MuzzaLiveItem] = []
@@ -691,22 +691,25 @@ struct MuzzaCollectionView: View {
     @State private var requestID = UUID()
     @State private var loadedKey: String?
     @State private var loadedContinuations: Set<String> = []
+    @State private var relatedContinuation: String?
+    @State private var isLoadingRelated = false
+    @State private var relatedError: String?
     @State private var showPlaylistEditor = false
 
     private var isBrowsePage: Bool {
-        ["browse", "genre", "moodAndGenres", "newReleases", "artistItems"].contains(item.kind)
+        ["browse", "genre", "moodAndGenres", "newReleases", "artistItems"].contains(route.kind)
     }
 
     private var usesVerticalGrid: Bool {
         isBrowsePage
     }
 
-    private var collectionNavigationItem: MuzzaLiveItem {
-        resolvedCollection ?? item
+    private var collectionTitle: String {
+        resolvedCollection?.title ?? sections.first?.title ?? ""
     }
 
-    init(item: MuzzaLiveItem, playback: MuzzaPlayback) {
-        self.item = item
+    init(route: MuzzaCollectionRoute, playback: MuzzaPlayback) {
+        self.route = route
         _playback = ObservedObject(wrappedValue: playback)
     }
 
@@ -714,90 +717,17 @@ struct MuzzaCollectionView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 if !isBrowsePage {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if !item.thumbnail.isEmpty {
-                            HStack {
-                                Spacer()
-                                MuzzaArtwork(item: item, size: 220)
-                                Spacer()
-                            }
-                            .padding(.top, 8)
-                        }
-                        Text(item.title)
-                            .font(.largeTitle.bold())
-                            .background {
-                                GeometryReader { geometry in
-                                    Color.clear.preference(
-                                        key: MuzzaCollectionTitleFramePreferenceKey.self,
-                                        value: geometry.frame(in: .named("muzzaCollectionScroll"))
-                                    )
-                                }
-                            }
-                        collectionSubtitle
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                if let first = songs.first {
-                                    Button {
-                                        playback.play(first, in: songs, startingAt: 0)
-                                    } label: {
-                                        Label("Play", systemImage: "play.fill")
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    Button {
-                                        playback.playShuffled(songs)
-                                    } label: {
-                                        Label("Shuffle", systemImage: "shuffle")
-                                    }
-                                    .buttonStyle(.bordered)
-                                    Button {
-                                        playback.playCollection(item, radio: true)
-                                    } label: {
-                                        Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .disabled(playback.isLoadingCollection || playback.isLoadingRadio)
-                                }
-                                if ["album", "artist", "playlist"].contains(item.kind) {
-                                    Button { playback.toggleSaved(item) } label: {
-                                        Label {
-                                            Text(LocalizedStringKey(playback.isSaved(item) ? "Saved on device" : "Save on device"))
-                                        } icon: {
-                                            Image(systemName: playback.isSaved(item) ? "bookmark.fill" : "bookmark")
-                                        }
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-                                }
-                                if item.kind == "localPlaylist" && !songs.isEmpty {
-                                    Button { showPlaylistEditor = true } label: {
-                                        Label("Edit playlist", systemImage: "pencil")
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .disabled(playback.isLibraryBusy)
-                                }
-                                if !songs.isEmpty {
-                                    let missingDownloads = songs.filter {
-                                        $0.kind == "song" && !playback.isDownloaded($0)
-                                    }
-                                    if !missingDownloads.isEmpty {
-                                        Button {
-                                            for song in missingDownloads { playback.download(song) }
-                                        } label: {
-                                            Label("Download offline", systemImage: "arrow.down.circle")
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .disabled(!playback.libraryLoaded)
-                                    }
-                                }
-                            }
-                        }
+                    if isLoading && resolvedCollection == nil {
+                        MuzzaCollectionLoadingSkeleton(kind: route.kind)
+                    } else if let collection = resolvedCollection {
+                        collectionHeader(collection)
                     }
                 }
                 ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
                     MuzzaSongRow(
                         item: song, playback: playback, queue: songs, queueIndex: index,
-                        queueTitle: item.title,
-                        playlist: item.kind == "localPlaylist" ? item : nil,
+                        queueTitle: collectionTitle,
+                        playlist: route.kind == "localPlaylist" ? resolvedCollection : nil,
                         onPlaylistChange: { songs = visible($0) }
                     )
                 }
@@ -806,17 +736,31 @@ struct MuzzaCollectionView: View {
                         section: section,
                         playback: playback,
                         layout: usesVerticalGrid ? .grid : .horizontal,
-                        mediaAspectRatio: item.kind == "genre" && item.id == "FEmusic_new_releases_videos"
+                        mediaAspectRatio: route.kind == "genre" && route.resourceID == "FEmusic_new_releases_videos"
                             ? 16.0 / 9.0 : 1,
                         showsTitle: !isBrowsePage
                     )
                 }
-                if isLoading {
+                if isLoading && isBrowsePage && songs.isEmpty && sections.isEmpty {
+                    MuzzaCollectionLoadingSkeleton(kind: route.kind)
+                } else if isLoading {
                     ProgressView().frame(maxWidth: .infinity).padding()
                 } else if let loadError {
                     MuzzaErrorView(message: loadError) { Task { await reload() } }
                 } else if songs.isEmpty && sections.isEmpty {
                     MuzzaEmptyView(symbol: "music.note.list", message: "There are no items here yet.")
+                }
+                if let relatedError {
+                    HStack {
+                        Text(relatedError).font(.footnote).foregroundStyle(.secondary)
+                        if relatedContinuation != nil {
+                            Button("Retry") { Task { await loadRelated() } }
+                        }
+                    }
+                } else if relatedContinuation != nil && !isLoadingRelated {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .onAppear { Task { await loadRelated() } }
                 }
                 if let pageError {
                     MuzzaErrorView(message: pageError) { Task { await loadMore() } }
@@ -826,7 +770,7 @@ struct MuzzaCollectionView: View {
                         .onAppear { Task { await loadMore() } }
                 }
             }
-            .padding(.horizontal, (usesVerticalGrid || item.kind == "artist") ? 8 : 16)
+            .padding(.horizontal, (usesVerticalGrid || route.kind == "artist") ? 8 : 16)
             .padding(.bottom, 100)
         }
         .coordinateSpace(name: "muzzaCollectionScroll")
@@ -837,17 +781,118 @@ struct MuzzaCollectionView: View {
             }
         }
         .modifier(MuzzaPageBackground())
-        .navigationTitle(isBrowsePage || !headerTitleVisible ? item.title : "")
+        .navigationTitle(isBrowsePage || !headerTitleVisible ? collectionTitle : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .task(id: "\(item.kind)-\(item.id)-\(hideExplicit)") {
+        .task(id: "\(route.kind)-\(route.id)-\(route.params ?? "")-\(hideExplicit)") {
             headerTitleVisible = true
             await reload()
         }
         .refreshable { await reload() }
         .sheet(isPresented: $showPlaylistEditor) {
-            MuzzaPlaylistEditorView(playlist: item, playback: playback, items: songs) {
-                songs = visible($0)
+            if let playlist = resolvedCollection {
+                MuzzaPlaylistEditorView(playlist: playlist, playback: playback, items: songs) {
+                    songs = visible($0)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func collectionHeader(_ collection: MuzzaLiveItem) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if route.kind == "artist", let banner = collection.banner, let url = URL(string: banner) {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Rectangle().fill(Color(.secondarySystemFill)).muzzaShimmer()
+                }
+                .frame(height: 150)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+            }
+            if !collection.thumbnail.isEmpty {
+                HStack {
+                    Spacer()
+                    MuzzaArtwork(item: collection, size: 220)
+                    Spacer()
+                }
+                .padding(.top, 8)
+            }
+            Text(collection.title)
+                .font(.largeTitle.bold())
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: MuzzaCollectionTitleFramePreferenceKey.self,
+                            value: geometry.frame(in: .named("muzzaCollectionScroll"))
+                        )
+                    }
+                }
+            collectionSubtitle(collection)
+            if let description = collection.description, !description.isEmpty {
+                Text(description)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .textSelection(.enabled)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if let first = songs.first {
+                        Button {
+                            playback.play(first, in: songs, startingAt: 0)
+                        } label: {
+                            Label("Play", systemImage: "play.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button {
+                            playback.playShuffled(songs)
+                        } label: {
+                            Label("Shuffle", systemImage: "shuffle")
+                        }
+                        .buttonStyle(.bordered)
+                        Button {
+                            playback.playCollection(collection, radio: true)
+                        } label: {
+                            Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(playback.isLoadingCollection || playback.isLoadingRadio)
+                    }
+                    if ["album", "artist", "playlist"].contains(route.kind) {
+                        Button { playback.toggleSaved(collection) } label: {
+                            Label {
+                                Text(LocalizedStringKey(playback.isSaved(collection) ? "Saved on device" : "Save on device"))
+                            } icon: {
+                                Image(systemName: playback.isSaved(collection) ? "bookmark.fill" : "bookmark")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
+                    }
+                    if route.kind == "localPlaylist" && !songs.isEmpty {
+                        Button { showPlaylistEditor = true } label: {
+                            Label("Edit playlist", systemImage: "pencil")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(playback.isLibraryBusy)
+                    }
+                    if !songs.isEmpty {
+                        let missingDownloads = songs.filter {
+                            $0.kind == "song" && !playback.isDownloaded($0)
+                        }
+                        if !missingDownloads.isEmpty {
+                            Button {
+                                for song in missingDownloads { playback.download(song) }
+                            } label: {
+                                Label("Download offline", systemImage: "arrow.down.circle")
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!playback.libraryLoaded)
+                        }
+                    }
+                }
             }
         }
     }
@@ -857,20 +902,25 @@ struct MuzzaCollectionView: View {
     }
 
     @ViewBuilder
-    private var collectionSubtitle: some View {
-        let artists = collectionNavigationItem.artists ?? []
-        if ["album", "playlist"].contains(item.kind), !artists.isEmpty {
+    private func collectionSubtitle(_ collection: MuzzaLiveItem) -> some View {
+        let artists = collection.artists ?? []
+        if ["album", "playlist"].contains(route.kind), !artists.isEmpty {
             HStack(spacing: 4) {
+                if route.kind == "playlist",
+                   let avatar = collection.authorAvatarUrl,
+                   let url = URL(string: avatar) {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Circle().fill(Color(.secondarySystemFill)).muzzaShimmer()
+                    }
+                    .frame(width: 22, height: 22)
+                    .clipShape(Circle())
+                }
                 ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
                     if let id = artist.id {
                         NavigationLink(
-                            value: muzzaCollectionItem(
-                                id: id,
-                                title: artist.name,
-                                subtitle: "Artist",
-                                thumbnail: artist.thumbnail ?? "",
-                                kind: "artist"
-                            )
+                            value: MuzzaCollectionRoute(id: id, kind: "artist")
                         ) {
                             Text(artist.name).foregroundStyle(Color.accentColor)
                         }
@@ -882,39 +932,57 @@ struct MuzzaCollectionView: View {
                         Text(",")
                     }
                 }
-                if !collectionSubtitleDetails.isEmpty {
-                    Text("• \(collectionSubtitleDetails)")
+                if !collectionSubtitleDetails(for: collection).isEmpty {
+                    Text("• \(collectionSubtitleDetails(for: collection))")
                 }
             }
             .foregroundStyle(.secondary)
-        } else if !item.subtitle.isEmpty {
-            Text(item.subtitle).foregroundStyle(.secondary)
+        } else if !collection.subtitle.isEmpty {
+            Text(collection.subtitle).foregroundStyle(.secondary)
+        } else {
+            EmptyView()
         }
     }
 
-    private var collectionSubtitleDetails: String {
-        let artistNames = collectionNavigationItem.artists?.map(\.name) ?? []
+    private func collectionSubtitleDetails(for collection: MuzzaLiveItem) -> String {
+        let artistNames = collection.artists?.map(\.name) ?? []
         let combinedArtists = artistNames.joined(separator: ", ")
-        return item.subtitle
+        let subtitleDetails = collection.subtitle
             .components(separatedBy: " • ")
             .filter { $0 != combinedArtists && !artistNames.contains($0) }
-            .joined(separator: " • ")
+        var details = subtitleDetails
+        if route.kind == "album" {
+            if let releaseDate = collection.releaseDate, !releaseDate.isEmpty {
+                details.append("Released \(releaseDate)")
+            } else if let year = collection.year {
+                details.append("Released \(year)")
+            }
+        }
+        if route.kind == "playlist", let songCount = collection.songCountText, !songCount.isEmpty {
+            details.append(songCount)
+        }
+        return details.joined(separator: " • ")
     }
 
     private func reload() async {
         let id = UUID()
         requestID = id
-        let key = "\(item.kind)-\(item.id)-\(hideExplicit)"
+        let key = "\(route.kind)-\(route.id)-\(route.params ?? "")-\(hideExplicit)"
         let canPreserveItems = loadedKey == key
         isLoading = true
         loadError = nil
         pageError = nil
+        relatedError = nil
         if !canPreserveItems {
+            songs = []
+            sections = []
+            resolvedCollection = nil
             continuation = nil
+            relatedContinuation = nil
         }
         defer { if requestID == id { isLoading = false } }
         do {
-            let response = try await MuzzaAPI.collection(item, hideExplicit: hideExplicit)
+            let response = try await MuzzaAPI.collection(route, hideExplicit: hideExplicit)
             guard !Task.isCancelled, requestID == id else { return }
             songs = uniqueItems(canPreserveItems ? visible(response.items) + songs : visible(response.items))
             sections = mergedSections(response.sections, preserving: canPreserveItems ? sections : [])
@@ -922,6 +990,7 @@ struct MuzzaCollectionView: View {
                 resolvedCollection = collection
             }
             continuation = response.continuation
+            relatedContinuation = response.relatedContinuation
             loadedKey = key
             loadedContinuations.removeAll()
         } catch {
@@ -937,7 +1006,12 @@ struct MuzzaCollectionView: View {
         pageError = nil
         defer { if requestID == id { isLoading = false } }
         do {
-            let response = try await MuzzaAPI.collection(item, hideExplicit: hideExplicit, continuation: token)
+            let response = try await MuzzaAPI.collection(
+                route,
+                hideExplicit: hideExplicit,
+                continuation: token,
+                playlistId: resolvedCollection?.playlistId
+            )
             guard !Task.isCancelled, requestID == id else { return }
             loadedContinuations.insert(token)
             songs = uniqueItems(songs + visible(response.items))
@@ -952,6 +1026,36 @@ struct MuzzaCollectionView: View {
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             pageError = error.localizedDescription
+        }
+    }
+
+    private func loadRelated() async {
+        guard !isLoadingRelated,
+              let token = relatedContinuation,
+              !loadedContinuations.contains(token) else { return }
+        let id = requestID
+        relatedError = nil
+        isLoadingRelated = true
+        defer { isLoadingRelated = false }
+        do {
+            let relatedRoute = MuzzaCollectionRoute(id: route.resourceID, kind: "playlistRelated")
+            let response = try await MuzzaAPI.collection(
+                relatedRoute,
+                hideExplicit: hideExplicit,
+                continuation: token
+            )
+            guard !Task.isCancelled, requestID == id else { return }
+            loadedContinuations.insert(token)
+            sections = mergedSections(response.sections, preserving: sections)
+            if response.relatedContinuation == token {
+                relatedContinuation = nil
+                relatedError = "YouTube returned a repeated related-playlist continuation."
+            } else {
+                relatedContinuation = response.relatedContinuation
+            }
+        } catch {
+            guard !Task.isCancelled, requestID == id else { return }
+            relatedError = error.localizedDescription
         }
     }
 

@@ -637,9 +637,7 @@ private struct MuzzaSavedGrid: View {
                     .buttonStyle(.plain)
                     .contextMenu {
                         if ["album", "artist", "playlist"].contains(item.kind) {
-                            if item.kind == "album" || item.kind == "playlist" {
-                                MuzzaCollectionPlaybackActions(item: item, playback: playback)
-                            }
+                            MuzzaCollectionPlaybackActions(item: item, playback: playback)
                             Button {
                                 playback.toggleSaved(item)
                             } label: {
@@ -741,12 +739,12 @@ struct MuzzaCollectionView: View {
                                     }
                                     .buttonStyle(.bordered)
                                     Button {
-                                        playback.startRadio(first, queueTitle: item.title)
+                                        playback.playCollection(item, radio: true)
                                     } label: {
                                         Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
                                     }
                                     .buttonStyle(.bordered)
-                                    .disabled(playback.isLoadingRadio)
+                                    .disabled(playback.isLoadingCollection || playback.isLoadingRadio)
                                 }
                                 if ["album", "artist", "playlist"].contains(item.kind) {
                                     Button { playback.toggleSaved(item) } label: {

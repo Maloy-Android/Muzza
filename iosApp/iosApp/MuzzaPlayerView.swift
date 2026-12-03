@@ -509,6 +509,7 @@ private struct MuzzaQueueView: View {
                             Image(systemName: "speaker.wave.2.fill").foregroundStyle(Color.accentColor)
                         }
                     }
+                    .onAppear { playback.loadMoreRadioIfNeeded(appearingAt: entry.index) }
                 }
                 .onMove { playback.moveQueue(from: $0, to: $1) }
                 .onDelete { playback.removeFromQueue(at: $0) }

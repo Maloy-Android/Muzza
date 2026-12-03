@@ -17,6 +17,7 @@ class YouTubeArtistRadio(
     override val preloadItem: MediaMetadata? = null,
 ) : Queue {
     private var continuation: String? = null
+    private var endpoint: WatchEndpoint? = null
 
     override suspend fun getInitialStatus(): Queue.Status {
         val artist = YouTube.artist(artistId).getOrThrow()
@@ -24,7 +25,11 @@ class YouTubeArtistRadio(
         val shuffleEndpoint: WatchEndpoint? = artist.artist.shuffleEndpoint
         val title = artist.artist.title
         val radioSongs = run {
-            val result = YouTube.next((if (shuffleEndpointEnabled) shuffleEndpoint else radioEndpoint)!!, null).getOrThrow()
+            val selectedEndpoint = (if (shuffleEndpointEnabled) shuffleEndpoint else radioEndpoint)
+                ?: error("Artist radio is unavailable.")
+            endpoint = selectedEndpoint
+            val result = YouTube.next(selectedEndpoint, null).getOrThrow()
+            endpoint = result.endpoint
             continuation = result.continuation
             result.items
         }
@@ -38,12 +43,12 @@ class YouTubeArtistRadio(
     override fun hasNextPage(): Boolean = continuation != null
 
     override suspend fun nextPage(): List<MediaItem> {
-        val artist = YouTube.artist(artistId).getOrThrow()
-        val radioEndpoint: WatchEndpoint? = artist.artist.radioEndpoint
-        val shuffleEndpoint: WatchEndpoint? = artist.artist.shuffleEndpoint
+        val radioEndpoint = checkNotNull(endpoint) { "Artist radio endpoint is unavailable." }
+        val continuation = checkNotNull(continuation) { "Artist radio continuation is unavailable." }
         val nextResult = withContext(IO) {
-            YouTube.next((if (shuffleEndpointEnabled) shuffleEndpoint else radioEndpoint)!!, null).getOrThrow()
+            YouTube.next(radioEndpoint, continuation).getOrThrow()
         }
+        endpoint = nextResult.endpoint
         continuation = nextResult.continuation
         return nextResult.items.map { it.toMediaItem() }
     }

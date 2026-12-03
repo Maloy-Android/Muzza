@@ -221,6 +221,7 @@ internal fun YTItem.toIosMediaItem(): IosMediaItem {
         radioEndpoint = when (this) {
             is AlbumItem -> radioEndpoint?.toIosPlayableEndpoint()
             is PlaylistItem -> radioEndpoint?.toIosPlayableEndpoint()
+            is ArtistItem -> radioEndpoint?.toIosPlayableEndpoint()
             else -> null
         },
     )
@@ -1011,7 +1012,7 @@ fun fetchIosCollection(
                         section.moreEndpoint?.toIosBrowseItem(section.title, kind = "artistItems"),
                     )
                 }
-            })
+            }, collection = page.artist.toIosMediaItem())
         }
         kind == "artistItems" && continuation != null -> {
             val page = YouTube.artistItemsContinuation(continuation).getOrThrow()

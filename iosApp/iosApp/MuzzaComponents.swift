@@ -435,19 +435,21 @@ struct MuzzaMediaSectionView: View {
                 .buttonStyle(.plain)
                 .frame(maxWidth: layout == .grid ? .infinity : nil, alignment: .leading)
                 let navigationTargets = muzzaNavigationTargets(for: item)
-                if !navigationTargets.isEmpty {
+                if !navigationTargets.isEmpty || ["album", "artist", "playlist"].contains(item.kind) {
                     HStack {
                         Spacer()
                         Menu {
-                            if ["album", "playlist"].contains(item.kind) {
+                            if ["album", "artist", "playlist"].contains(item.kind) {
                                 MuzzaCollectionPlaybackActions(item: item, playback: playback)
                             }
-                            Section("Navigate") {
-                                ForEach(navigationTargets) { target in
-                                    Button {
-                                        navigationDestination = target.item
-                                    } label: {
-                                        Label(target.title, systemImage: target.systemImage)
+                            if !navigationTargets.isEmpty {
+                                Section("Navigate") {
+                                    ForEach(navigationTargets) { target in
+                                        Button {
+                                            navigationDestination = target.item
+                                        } label: {
+                                            Label(target.title, systemImage: target.systemImage)
+                                        }
                                     }
                                 }
                             }
@@ -462,9 +464,7 @@ struct MuzzaMediaSectionView: View {
             }
             .contextMenu {
                 if ["album", "artist", "playlist"].contains(item.kind) {
-                    if item.kind == "album" || item.kind == "playlist" {
-                        MuzzaCollectionPlaybackActions(item: item, playback: playback)
-                    }
+                    MuzzaCollectionPlaybackActions(item: item, playback: playback)
                     Button { playback.toggleSaved(item) } label: {
                         Label(
                             playback.isSaved(item) ? "Remove from library" : "Save",

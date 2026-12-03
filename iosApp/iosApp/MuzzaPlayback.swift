@@ -916,7 +916,10 @@ final class MuzzaPlayback: ObservableObject {
                     throw MuzzaAPIError.requestFailed("This collection has no playable songs.")
                 }
                 if radio {
-                    startRadio(first, endpoint: item.radioEndpoint, queueTitle: item.title)
+                    guard let endpoint = response.collection?.radioEndpoint ?? item.radioEndpoint else {
+                        throw MuzzaAPIError.requestFailed("YouTube did not provide a radio endpoint for this collection.")
+                    }
+                    startRadio(first, endpoint: endpoint, queueTitle: item.title)
                 } else if shuffled {
                     playShuffled(songs, queueTitle: item.title)
                 } else {
@@ -926,6 +929,13 @@ final class MuzzaPlayback: ObservableObject {
                 message = error.localizedDescription
             }
         }
+    }
+
+    func loadMoreRadioIfNeeded(appearingAt index: Int) {
+        guard radioContinuation != nil,
+              !isLoadingRadio,
+              index >= max(queue.count - 5, 0) else { return }
+        loadMoreRadio(advance: false)
     }
 
     private func loadMoreRadio(advance: Bool) {

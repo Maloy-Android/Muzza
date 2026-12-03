@@ -13,14 +13,14 @@ struct MuzzaLiveItem: Codable, Identifiable, Hashable {
     let entryId: Int64?
     let downloadPath: String?
     let remoteLiked: Bool?
-    let artists: [MuzzaArtistMetadata]? = nil
-    let album: MuzzaAlbumMetadata? = nil
-    let playlistId: String? = nil
-    let playlistTitle: String? = nil
-    let isEditable: Bool? = nil
-    let isVideoSong: Bool? = nil
-    let stripeColor: Int64? = nil
-    let radioEndpoint: MuzzaRadioEndpoint? = nil
+    var artists: [MuzzaArtistMetadata]? = nil
+    var album: MuzzaAlbumMetadata? = nil
+    var playlistId: String? = nil
+    var playlistTitle: String? = nil
+    var isEditable: Bool? = nil
+    var isVideoSong: Bool? = nil
+    var stripeColor: Int64? = nil
+    var radioEndpoint: MuzzaRadioEndpoint? = nil
 }
 
 struct MuzzaArtistMetadata: Codable, Hashable {

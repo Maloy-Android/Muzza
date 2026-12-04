@@ -722,6 +722,10 @@ struct MuzzaCollectionView: View {
                     } else if let collection = resolvedCollection {
                         collectionHeader(collection)
                     }
+                } else if !songs.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) { playbackButtons(resolvedCollection) }
+                    }
                 }
                 ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
                     MuzzaSongRow(
@@ -799,13 +803,40 @@ struct MuzzaCollectionView: View {
     }
 
     @ViewBuilder
+    private func playbackButtons(_ collection: MuzzaLiveItem?) -> some View {
+        if let first = songs.first {
+            Button {
+                playback.play(first, in: songs, startingAt: 0, queueTitle: collectionTitle)
+            } label: {
+                Label("Play", systemImage: "play.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            Button {
+                playback.playShuffled(songs, queueTitle: collectionTitle)
+            } label: {
+                Label("Shuffle", systemImage: "shuffle")
+            }
+            .buttonStyle(.bordered)
+            if let collection, collection.radioEndpoint != nil || collection.playlistId != nil {
+                Button {
+                    playback.playCollection(collection, radio: true)
+                } label: {
+                    Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+                }
+                .buttonStyle(.bordered)
+                .disabled(playback.isLoadingCollection || playback.isLoadingRadio)
+            }
+        }
+    }
+
+    @ViewBuilder
     private func collectionHeader(_ collection: MuzzaLiveItem) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if route.kind == "artist", let banner = collection.banner, let url = URL(string: banner) {
                 AsyncImage(url: url) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
-                    Rectangle().fill(Color(.secondarySystemFill)).muzzaShimmer()
+                    Rectangle().fill(Color(.secondarySystemFill))
                 }
                 .frame(height: 150)
                 .clipped()
@@ -839,27 +870,7 @@ struct MuzzaCollectionView: View {
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    if let first = songs.first {
-                        Button {
-                            playback.play(first, in: songs, startingAt: 0)
-                        } label: {
-                            Label("Play", systemImage: "play.fill")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        Button {
-                            playback.playShuffled(songs)
-                        } label: {
-                            Label("Shuffle", systemImage: "shuffle")
-                        }
-                        .buttonStyle(.bordered)
-                        Button {
-                            playback.playCollection(collection, radio: true)
-                        } label: {
-                            Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(playback.isLoadingCollection || playback.isLoadingRadio)
-                    }
+                    playbackButtons(collection)
                     if ["album", "artist", "playlist"].contains(route.kind) {
                         Button { playback.toggleSaved(collection) } label: {
                             Label {
@@ -904,9 +915,9 @@ struct MuzzaCollectionView: View {
     @ViewBuilder
     private func collectionSubtitle(_ collection: MuzzaLiveItem) -> some View {
         let artists = collection.artists ?? []
-        if ["album", "playlist"].contains(route.kind), !artists.isEmpty {
+        if ["album", "playlist", "likedPlaylist"].contains(route.kind), !artists.isEmpty {
             HStack(spacing: 4) {
-                if route.kind == "playlist",
+                if ["playlist", "likedPlaylist"].contains(route.kind),
                    let avatar = collection.authorAvatarUrl,
                    let url = URL(string: avatar) {
                     AsyncImage(url: url) { image in
@@ -958,7 +969,7 @@ struct MuzzaCollectionView: View {
                 details.append("Released \(year)")
             }
         }
-        if route.kind == "playlist", let songCount = collection.songCountText, !songCount.isEmpty {
+        if ["playlist", "likedPlaylist"].contains(route.kind), let songCount = collection.songCountText, !songCount.isEmpty {
             details.append(songCount)
         }
         return details.joined(separator: " • ")

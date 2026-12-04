@@ -1,6 +1,7 @@
 package com.maloy.muzza
 
 import com.maloy.innertube.YouTube
+import com.maloy.innertube.models.PlaylistItem
 import com.maloy.muzza.data.db.toDb
 import com.maloy.muzza.data.db.toModel
 import com.maloy.muzza.db.MuzzaDatabase
@@ -30,8 +31,12 @@ fun syncIosLikedPlaylist(completion: (String) -> Unit) = iosRequest(completion) 
         }
     }.distinctBy { it.id }.reversed()
 
+    // Metadata is cosmetic, so a failure here must not abort the song sync.
+    val metadata = runCatching { YouTube.playlist("LM", setLogin = true).getOrThrow().playlist }.getOrNull()
+
     withIosDatabase { db ->
         db.transaction {
+            if (metadata != null) db.saveIosLikedPlaylistMetadata(metadata)
             val remoteIDs = remoteItems.mapTo(mutableSetOf()) { it.id }
             db.songQueries.selectLiked().executeAsList().forEach { existing ->
                 if (existing.id !in remoteIDs) {
@@ -42,6 +47,28 @@ fun syncIosLikedPlaylist(completion: (String) -> Unit) = iosRequest(completion) 
         }
         db.libraryResponse()
     }
+}
+
+private fun MuzzaDatabase.saveIosLikedPlaylistMetadata(playlist: PlaylistItem) {
+    val id = PlaylistEntity.LIKED_PLAYLIST_ID
+    val existing = playlistQueries.selectById(id).executeAsOneOrNull()?.toModel()
+    val time = now()
+    playlistQueries.upsert(
+        PlaylistEntity(
+            id = id,
+            name = playlist.title,
+            playlistAuthorsId = playlist.author?.id,
+            playlistAuthorName = playlist.author?.name,
+            playlistAuthorAvatarUrl = playlist.authorAvatarUrl?.toIosArtworkUrl(),
+            createdAt = existing?.createdAt ?: time,
+            lastUpdateTime = time,
+            isEditable = false,
+            thumbnailUrl = playlist.thumbnail.toIosArtworkUrl().takeIf(String::isNotBlank),
+            radioEndpointParams = playlist.radioEndpoint?.params,
+            description = playlist.description,
+            isLocal = false,
+        ).toDb()
+    )
 }
 
 fun syncIosCollections(completion: (String) -> Unit) = iosRequest(completion) {

@@ -358,9 +358,27 @@ fun fetchIosLocalPlaylist(id: String, completion: (String) -> Unit) = iosRequest
 
 fun fetchIosLikedPlaylist(completion: (String) -> Unit) = iosRequest(completion) {
     withIosDatabase { db ->
+        val songs = db.songQueries.selectLiked().executeAsList()
+            .map { db.songToIosMediaItem(it.toModel()) }
+        val stored = db.playlistQueries.selectById(PlaylistEntity.LIKED_PLAYLIST_ID).executeAsOneOrNull()
+        val author = stored?.playlistAuthorName?.takeIf(String::isNotBlank)?.let {
+            IosArtistMetadata(stored.playlistAuthorsId, it)
+        }
         IosBridgeResponse(
-            items = db.songQueries.selectLiked().executeAsList()
-                .map { db.songToIosMediaItem(it.toModel()) }
+            items = songs,
+            collection = IosMediaItem(
+                id = "liked-songs",
+                title = stored?.name?.takeIf(String::isNotBlank) ?: "Liked Songs",
+                subtitle = author?.name ?: "${songs.size} ${if (songs.size == 1) "song" else "songs"}",
+                thumbnail = stored?.thumbnailUrl.orEmpty(),
+                kind = "likedPlaylist",
+                artists = listOfNotNull(author),
+                playlistId = "LM",
+                radioEndpoint = IosPlayableRadioEndpoint(playlistId = "LM", params = stored?.radioEndpointParams),
+                description = stored?.description,
+                songCountText = "${songs.size} ${if (songs.size == 1) "song" else "songs"}",
+                authorAvatarUrl = stored?.playlistAuthorAvatarUrl,
+            ),
         )
     }
 }

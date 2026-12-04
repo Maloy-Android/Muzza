@@ -250,6 +250,10 @@ enum MuzzaAPI {
         try await request { IosLibraryKt.fetchIosLibrary(completion: $0) }
     }
 
+    static func topSongs() async throws -> MuzzaLiveResponse {
+        try await request { IosLibraryKt.fetchIosTopPlaylist(completion: $0) }
+    }
+
     static func syncRemoteLikes() async throws -> MuzzaLiveResponse {
         try await request { IosSyncUtilsKt.syncIosLikedPlaylist(completion: $0) }
     }

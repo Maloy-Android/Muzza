@@ -383,6 +383,16 @@ fun fetchIosLikedPlaylist(completion: (String) -> Unit) = iosRequest(completion)
     }
 }
 
+fun fetchIosTopPlaylist(completion: (String) -> Unit) = iosRequest(completion) {
+    withIosDatabase { db ->
+        IosBridgeResponse(
+            items = db.eventQueries.selectTopSongIds(50).executeAsList().mapNotNull { id ->
+                db.songQueries.selectById(id).executeAsOneOrNull()?.toModel()?.let { db.songToIosMediaItem(it) }
+            }
+        )
+    }
+}
+
 fun createIosPlaylist(name: String, syncToYouTube: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
     val title = name.trim()
     require(title.isNotEmpty() && title.length <= 120) { "Enter a playlist name of up to 120 characters." }

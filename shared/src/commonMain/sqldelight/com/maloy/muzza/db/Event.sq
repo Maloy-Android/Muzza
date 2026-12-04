@@ -16,6 +16,9 @@ SELECT * FROM event WHERE songId = :songId ORDER BY timestamp DESC;
 selectRecent:
 SELECT * FROM event ORDER BY timestamp DESC LIMIT :limit;
 
+selectTopSongIds:
+SELECT songId FROM event GROUP BY songId ORDER BY COUNT(*) DESC, MAX(timestamp) DESC LIMIT :limit;
+
 deleteOlderThan:
 DELETE FROM event WHERE timestamp < :cutoff;
 

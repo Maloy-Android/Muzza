@@ -14,11 +14,21 @@ struct MuzzaPageBackground: ViewModifier {
 struct MuzzaHeader: View {
     let title: String
     let search: () -> Void
+    let history: () -> Void
+    let stats: () -> Void
     let settings: () -> Void
 
-    init(_ title: String, search: @escaping () -> Void, settings: @escaping () -> Void) {
+    init(
+        _ title: String,
+        search: @escaping () -> Void,
+        history: @escaping () -> Void,
+        stats: @escaping () -> Void,
+        settings: @escaping () -> Void
+    ) {
         self.title = title
         self.search = search
+        self.history = history
+        self.stats = stats
         self.settings = settings
     }
 
@@ -36,14 +46,18 @@ struct MuzzaHeader: View {
                     .clipShape(Circle())
             }
                 .accessibilityLabel("Search")
-            Button(action: settings) {
-                Image(systemName: "gearshape")
+            Menu {
+                Button(action: history) { Label("History", systemImage: "clock.arrow.circlepath") }
+                Button(action: stats) { Label("Statistics", systemImage: "chart.line.uptrend.xyaxis") }
+                Button(action: settings) { Label("Settings", systemImage: "gearshape") }
+            } label: {
+                Image(systemName: "ellipsis")
                     .font(.title3.weight(.semibold))
                     .frame(width: 38, height: 38)
                     .background(Color(.secondarySystemFill))
                     .clipShape(Circle())
             }
-                .accessibilityLabel("Settings")
+                .accessibilityLabel("Menu")
         }
         .padding(.bottom, 6)
     }
@@ -62,9 +76,13 @@ private struct MuzzaHeaderHeightKey: PreferenceKey {
 // Top bar that scrolls away with the content and returns on any upward scroll.
 struct MuzzaCollapsingScrollView<Content: View>: View {
     let title: String
+    @ObservedObject var playback: MuzzaPlayback
+    @ObservedObject var account: MuzzaAccount
     let search: () -> Void
     let settings: () -> Void
     @ViewBuilder let content: () -> Content
+    @State private var showHistory = false
+    @State private var showStats = false
     @AppStorage("muzza.pureBlack") private var pureBlack = false
     @Environment(\.colorScheme) private var colorScheme
     @State private var headerHeight: CGFloat = 0
@@ -104,7 +122,10 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                 }
                 lastY = y
             }
-            MuzzaHeader(title, search: search, settings: settings)
+            MuzzaHeader(
+                title, search: search,
+                history: { showHistory = true }, stats: { showStats = true }, settings: settings
+            )
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .background(background)
@@ -116,9 +137,43 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                 .offset(y: offset)
         }
         .onPreferenceChange(MuzzaHeaderHeightKey.self) { headerHeight = $0 }
+        .sheet(isPresented: $showHistory) {
+            MuzzaLibraryDetailSheet(isStats: false, playback: playback, account: account)
+        }
+        .sheet(isPresented: $showStats) {
+            MuzzaLibraryDetailSheet(isStats: true, playback: playback, account: account)
+        }
         .overlay(alignment: .top) {
             Color.clear.frame(height: 0)
                 .background(alignment: .bottom) { background.frame(height: topInset) }
+        }
+    }
+}
+
+@MainActor // Compact 4-row horizontally paged song list used by the library and artist screens.
+struct MuzzaSongGrid: View {
+    let items: [MuzzaLiveItem]
+    @ObservedObject var playback: MuzzaPlayback
+    let queueTitle: String?
+
+    var body: some View {
+        let columns = stride(from: 0, to: items.count, by: 4).map { Array(items[$0..<min($0 + 4, items.count)]) }
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 12) {
+                ForEach(Array(columns.enumerated()), id: \.offset) { columnIndex, column in
+                    VStack(spacing: 0) {
+                        ForEach(Array(column.enumerated()), id: \.element.id) { offset, item in
+                            MuzzaSongRow(
+                                item: item, playback: playback, queue: items,
+                                queueIndex: columnIndex * 4 + offset, queueTitle: queueTitle,
+                                compact: true
+                            )
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    .frame(width: UIScreen.main.bounds.width - 72)
+                }
+            }
         }
     }
 }
@@ -424,6 +479,7 @@ struct MuzzaMediaSectionView: View {
     var layout: Layout = .horizontal
     var mediaAspectRatio: CGFloat = 1
     var showsTitle = true
+    var usesSongGrid = false
     var onOpenLibrary: (() -> Void)? = nil
 
     enum Layout: Equatable {
@@ -511,6 +567,9 @@ struct MuzzaMediaSectionView: View {
                     }
                     .frame(height: 4 * 48 + 3 * 8)
                 }
+            } else if usesSongGrid && layout == .horizontal
+                        && section.items.allSatisfy({ $0.kind == "song" && $0.isVideoSong != true }) {
+                MuzzaSongGrid(items: section.items, playback: playback, queueTitle: section.title)
             } else if layout == .grid {
                 LazyVGrid(
                     columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
@@ -562,10 +621,10 @@ struct MuzzaMediaSectionView: View {
         let nowPlaying = playback.current?.id == item.id && playback.isPlaying
         if item.kind == "song" {
             Group {
-                if isGrid, let albumID = item.album?.id {
+                if !isVideo, let albumID = item.album?.id {
                     NavigationLink(value: MuzzaCollectionRoute(id: albumID, kind: "album")) {
                         MuzzaMediaCard(
-                            item: item, size: size, aspectRatio: aspectRatio, fillsWidth: true,
+                            item: item, size: size, aspectRatio: aspectRatio, fillsWidth: isGrid,
                             isNowPlaying: nowPlaying,
                             onPlay: { playSong(item) }
                         )
@@ -639,9 +698,8 @@ struct MuzzaMediaSectionView: View {
                     size: size,
                     aspectRatio: aspectRatio,
                     fillsWidth: isGrid,
-                    isNowPlaying: isGrid && playback.isPlaying
-                        && muzzaIsCollectionActive(item, playback: playback),
-                    onPlay: isGrid && ["album", "playlist", "localPlaylist"].contains(item.kind)
+                    isNowPlaying: playback.isPlaying && muzzaIsCollectionActive(item, playback: playback),
+                    onPlay: ["album", "playlist", "localPlaylist"].contains(item.kind)
                         ? { muzzaToggleCollectionPlayback(item, playback: playback) } : nil
                 )
             }
@@ -874,6 +932,7 @@ struct MuzzaSongRow: View {
     var queueTitle: String?
     var playlist: MuzzaLiveItem? = nil
     var onPlaylistChange: (([MuzzaLiveItem]) -> Void)? = nil
+    var compact = false
     @State private var duplicatePlaylist: MuzzaLiveItem?
     @State private var showDuplicate = false
     @State private var navigationDestination: MuzzaCollectionRoute?
@@ -890,8 +949,10 @@ struct MuzzaSongRow: View {
         usesCurrentQueue: Bool = false,
         queueTitle: String? = nil,
         playlist: MuzzaLiveItem? = nil,
-        onPlaylistChange: (([MuzzaLiveItem]) -> Void)? = nil
+        onPlaylistChange: (([MuzzaLiveItem]) -> Void)? = nil,
+        compact: Bool = false
     ) {
+        self.compact = compact
         self.item = item
         self.playback = playback
         self.queue = queue
@@ -914,7 +975,7 @@ struct MuzzaSongRow: View {
                 HStack(spacing: 12) {
                     MuzzaArtwork(
                         item: item,
-                        size: 54,
+                        size: compact ? 44 : 54,
                         aspectRatio: 1
                     )
                         .overlay {

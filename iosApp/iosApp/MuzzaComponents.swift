@@ -123,7 +123,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
     }
 }
 
-func muzzaIsCollectionActive(_ item: MuzzaLiveItem, playback: MuzzaPlayback) -> Bool {
+@MainActor func muzzaIsCollectionActive(_ item: MuzzaLiveItem, playback: MuzzaPlayback) -> Bool {
     guard let current = playback.current else { return false }
     switch item.kind {
     case "album":
@@ -137,7 +137,7 @@ func muzzaIsCollectionActive(_ item: MuzzaLiveItem, playback: MuzzaPlayback) -> 
     }
 }
 
-func muzzaToggleCollectionPlayback(_ item: MuzzaLiveItem, playback: MuzzaPlayback) {
+@MainActor func muzzaToggleCollectionPlayback(_ item: MuzzaLiveItem, playback: MuzzaPlayback) {
     if muzzaIsCollectionActive(item, playback: playback) {
         if playback.isPlaying { playback.pause() } else { playback.resume() }
     } else {

@@ -79,7 +79,6 @@ struct ContentView: View {
                     .allowsHitTesting(selectedTab == 2)
             }
             MuzzaBottomNavigation(selectedTab: $selectedTab)
-                .padding(.horizontal, 4)
             if playback.current != nil {
                 MuzzaMiniPlayer(playback: playback) { showPlayer = true }
                     .padding(.horizontal, 4)
@@ -163,14 +162,8 @@ struct ContentView: View {
             }
             .padding(.top, 6)
             .padding(.bottom, 6)
-            .background(.regularMaterial)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.5)
-            )
-            .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
-            .padding(.bottom, 0)
+            .background(.regularMaterial, ignoresSafeAreaEdges: .bottom)
+            .overlay(alignment: .top) { Divider() }
         }
     }
 }
@@ -184,6 +177,8 @@ private struct MuzzaHomeView: View {
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @State private var sections: [MuzzaLiveSection] = []
     @State private var chips: [MuzzaHomeChip] = []
+    @State private var recentActivity: [MuzzaLiveItem] = []
+    @State private var similar: [MuzzaLiveSection] = []
     @State private var selectedParams: String?
     @State private var continuation: String?
     @State private var isLoading = true
@@ -205,27 +200,6 @@ private struct MuzzaHomeView: View {
         _selectedTab = selectedTab
         _showSearch = showSearch
         _showSettings = showSettings
-    }
-
-    private var speedDialItems: [MuzzaLiveItem] {
-        // Mirrors Android: API items plus a "keep listening" mix of library songs, albums, playlists and artists.
-        let kinds = ["song", "album", "playlist", "artist"]
-        let home = sections.flatMap(\.items).filter { kinds.contains($0.kind) }
-        let local: [[MuzzaLiveItem]] = [
-            playback.recent.filter { !hideExplicit || !($0.explicit ?? false) },
-            playback.albums, playback.playlists.filter { $0.kind == "playlist" }, playback.artists,
-        ]
-        var mix: [MuzzaLiveItem] = []
-        for index in 0..<(local.map(\.count).max() ?? 0) {
-            for list in local where index < list.count { mix.append(list[index]) }
-        }
-        var pool: [MuzzaLiveItem] = []
-        for index in 0..<max(home.count, mix.count) {
-            if index < home.count { pool.append(home[index]) }
-            if index < mix.count { pool.append(mix[index]) }
-        }
-        var seen = Set<String>()
-        return pool.filter { seen.insert("\($0.kind):\($0.id)").inserted }.prefix(26).map { $0 }
     }
 
     private func mergedSections(_ fresh: [MuzzaLiveSection], preserving old: [MuzzaLiveSection]) -> [MuzzaLiveSection] {
@@ -273,11 +247,8 @@ private struct MuzzaHomeView: View {
                             }
                         }
                     }
-                    if !speedDialItems.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Speed dial").font(.title2.bold())
-                            MuzzaSpeedDial(items: speedDialItems, playback: playback)
-                        }
+                    if selectedParams == nil, let profile = account.profile, !recentActivity.isEmpty {
+                        MuzzaRecentActivity(items: recentActivity, name: profile.name, playback: playback)
                     }
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                         MuzzaMediaSectionView(
@@ -285,6 +256,11 @@ private struct MuzzaHomeView: View {
                             playback: playback,
                             onOpenLibrary: { selectedTab = 2 }
                         )
+                    }
+                    if selectedParams == nil {
+                        ForEach(Array(similar.enumerated()), id: \.offset) { _, section in
+                            MuzzaMediaSectionView(section: section, playback: playback, isSimilar: true)
+                        }
                     }
                     if isLoading {
                         ProgressView().frame(maxWidth: .infinity).padding()
@@ -330,6 +306,12 @@ private struct MuzzaHomeView: View {
             continuation = response.continuation
             loadedParams = selectedParams
             loadedContinuations.removeAll()
+            if selectedParams == nil {
+                if account.profile != nil, let r = try? await MuzzaAPI.recentActivity(hideExplicit: hideExplicit) {
+                    recentActivity = r.items
+                }
+                if let r = try? await MuzzaAPI.similar(hideExplicit: hideExplicit) { similar = r.sections }
+            }
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             loadError = error.localizedDescription

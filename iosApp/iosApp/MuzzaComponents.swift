@@ -138,6 +138,10 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .background(background)
+                .background(alignment: .bottom) {
+                    LinearGradient(colors: [background, background.opacity(0)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 14).offset(y: 14)
+                }
                 .background {
                     GeometryReader { geometry in
                         Color.clear.preference(key: MuzzaHeaderHeightKey.self, value: geometry.size.height)
@@ -432,12 +436,34 @@ struct MuzzaArtwork: View {
             let key = url as NSURL
             if let cached = Self.imageCache.object(forKey: key) {
                 modelImage = cached
+            } else if let data = Self.readDisk(url), let image = UIImage(data: data) {
+                Self.imageCache.setObject(image, forKey: key)
+                modelImage = image
             } else {
                 isLoadingImage = true
                 await loadImage(from: url, cacheKey: key)
                 isLoadingImage = false
             }
         }
+    }
+
+    private static let diskDirectory: URL = {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Artwork", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    private static func diskURL(_ url: URL) -> URL {
+        var hash: UInt64 = 14695981039346656037
+        for byte in url.absoluteString.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
+        return diskDirectory.appendingPathComponent(String(hash, radix: 16))
+    }
+
+    private static func readDisk(_ url: URL) -> Data? { try? Data(contentsOf: diskURL(url)) }
+
+    private static func writeDisk(_ data: Data, for url: URL) {
+        try? data.write(to: diskURL(url), options: .atomic)
     }
 
     private func loadImage(from url: URL, cacheKey: NSURL) async {
@@ -451,6 +477,7 @@ struct MuzzaArtwork: View {
             }
             guard !Task.isCancelled, let image = UIImage(data: data) else { return }
             Self.imageCache.setObject(image, forKey: cacheKey)
+            Self.writeDisk(data, for: url)
             modelImage = image
         } catch {
             if !Task.isCancelled { modelImage = nil }
@@ -681,6 +708,7 @@ struct MuzzaMediaSectionView: View {
     var mediaAspectRatio: CGFloat = 1
     var showsTitle = true
     var usesSongGrid = false
+    var isSimilar = false
     var onOpenLibrary: (() -> Void)? = nil
 
     enum Layout: Equatable {
@@ -690,7 +718,20 @@ struct MuzzaMediaSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if (showsTitle && !section.title.isEmpty) || section.moreItem != nil {
+            if isSimilar, let source = section.moreItem {
+                NavigationLink(value: MuzzaCollectionRoute(item: source)) {
+                    HStack(spacing: 12) {
+                        MuzzaArtwork(item: source, size: 48)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Similar to").font(.subheadline).foregroundStyle(.secondary)
+                            Text(section.title).font(.title3.bold()).lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.subheadline.weight(.semibold))
+                    }
+                }
+                .buttonStyle(.plain)
+            } else if (showsTitle && !section.title.isEmpty) || section.moreItem != nil {
                 HStack {
                     if showsTitle && !section.title.isEmpty {
                         Text(LocalizedStringKey(section.title)).font(.title2.bold())
@@ -717,7 +758,7 @@ struct MuzzaMediaSectionView: View {
                         alignment: .leading,
                         spacing: 8
                     ) {
-                        ForEach(section.items) { item in
+                        ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
                             NavigationLink(value: MuzzaCollectionRoute(item: item)) {
                                 HStack(spacing: 0) {
                                     Rectangle()
@@ -745,7 +786,7 @@ struct MuzzaMediaSectionView: View {
                             alignment: .top,
                             spacing: 8
                         ) {
-                            ForEach(section.items) { item in
+                            ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
                                 NavigationLink(value: MuzzaCollectionRoute(item: item)) {
                                     HStack(spacing: 0) {
                                         Rectangle()
@@ -814,7 +855,7 @@ struct MuzzaMediaSectionView: View {
     @ViewBuilder
     private func mediaItemView(_ item: MuzzaLiveItem) -> some View {
         let isVideo = item.isVideoSong == true
-        let size: CGFloat = layout == .grid ? 160 : (isVideo ? 200 : 164)
+        let size: CGFloat = layout == .grid ? 160 : (isVideo ? 164 * 16 / 9 : 164)
         let aspectRatio = layout == .grid
             ? mediaAspectRatio
             : (mediaAspectRatio == 1 && isVideo ? 16.0 / 9.0 : mediaAspectRatio)
@@ -1102,7 +1143,7 @@ struct MuzzaMediaCard: View {
 
     private func artworkContent(size: CGFloat) -> some View {
         MuzzaArtwork(item: item, size: size, aspectRatio: aspectRatio)
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: item.isVideoSong == true ? .center : .bottomTrailing) {
                 if let onPlay {
                     Button(action: onPlay) { playBadge }
                         .buttonStyle(.plain)
@@ -1369,5 +1410,48 @@ struct MuzzaEmptyView: View {
             Text(LocalizedStringKey(message)).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 50)
+    }
+}
+
+
+struct MuzzaRecentActivity: View {
+    let items: [MuzzaLiveItem]
+    let name: String
+    @ObservedObject var playback: MuzzaPlayback
+
+    private var greeting: LocalizedStringKey {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 6...11: return "Good morning"
+        case 12...17: return "Good afternoon"
+        case 18...23: return "Good evening"
+        default: return "Good night"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(greeting).font(.subheadline).foregroundStyle(.secondary)
+                Text(name).font(.title2.bold()).lineLimit(1)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHGrid(rows: Array(repeating: GridItem(.fixed(60), spacing: 8), count: 4), spacing: 8) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        NavigationLink(value: MuzzaCollectionRoute(item: item)) {
+                            HStack(spacing: 10) {
+                                MuzzaArtwork(item: item, size: 60)
+                                Text(item.title).font(.subheadline.bold()).lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                            }
+                            .frame(width: max(240, (UIScreen.main.bounds.width - 12) / 2), height: 60)
+                            .background(Color(.secondarySystemFill))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
     }
 }

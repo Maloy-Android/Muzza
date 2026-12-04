@@ -1,5 +1,6 @@
 package com.maloy.innertube.pages
 
+import com.maloy.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_ATV
 import com.maloy.innertube.models.Album
 import com.maloy.innertube.models.AlbumItem
 import com.maloy.innertube.models.Artist
@@ -139,7 +140,7 @@ data class ArtistPage(
                                 id = it.navigationEndpoint?.browseEndpoint?.browseId
                             )
                         }.ifEmpty {
-                            subtitleRuns.firstOrNull()?.let {
+                            (if (renderer.musicVideoType.let { it == null || it == MUSIC_VIDEO_TYPE_ATV } && subtitleRuns.size > 1) subtitleRuns[1] else subtitleRuns.firstOrNull())?.let {
                                 listOf(Artist(name = it.text, id = null))
                             } ?: emptyList()
                         },

@@ -13,6 +13,7 @@ import com.maloy.muzza.domain.model.SongEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -534,4 +535,54 @@ fun deleteIosPlaylist(id: String, completion: (String) -> Unit) = iosRequest(com
         }
         db.libraryResponse()
     }
+}
+
+fun fetchIosRecentActivity(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+    val page = com.maloy.innertube.YouTube.libraryRecentActivity().getOrThrow()
+    IosBridgeResponse(items = page.items.take(9).drop(1).iosItems(hideExplicit))
+}
+
+// Android's "Similar to" rows: related content for a few of the most played artists and songs.
+fun fetchIosSimilar(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+    val top = withIosDatabase { db ->
+        db.eventQueries.selectTopSongIds(10).executeAsList().mapNotNull { id ->
+            db.songQueries.selectById(id).executeAsOneOrNull()?.toModel()?.let { db.songToIosMediaItem(it) }
+        }
+    }
+    val artists = top.flatMap { it.artists }.filter { it.id?.startsWith("UC") == true }
+        .distinctBy { it.id }.shuffled().take(3)
+    val songs = top.filter { it.album != null }.shuffled().take(2)
+    val sections = kotlinx.coroutines.coroutineScope {
+        val artistJobs = artists.map { artist ->
+            kotlinx.coroutines.async {
+                val page = com.maloy.innertube.YouTube.artist(artist.id!!).getOrNull() ?: return@async null
+                val items = page.sections.getOrNull(page.sections.size - 2)?.items.orEmpty() +
+                    page.sections.lastOrNull()?.items.orEmpty()
+                val header = IosMediaItem(
+                    id = artist.id!!, title = artist.name, subtitle = "",
+                    thumbnail = page.artist.thumbnail.toIosArtworkUrl(), kind = "artist",
+                )
+                items.iosItems(hideExplicit).shuffled().takeIf { it.isNotEmpty() }
+                    ?.let { IosMediaSection(artist.name, it, header) }
+            }
+        }
+        val songJobs = songs.map { song ->
+            kotlinx.coroutines.async {
+                val endpoint = com.maloy.innertube.YouTube
+                    .next(com.maloy.innertube.models.WatchEndpoint(videoId = song.id))
+                    .getOrNull()?.relatedEndpoint ?: return@async null
+                val related = com.maloy.innertube.YouTube.related(endpoint).getOrNull() ?: return@async null
+                val items = related.songs.shuffled().take(8) + related.albums.shuffled().take(4) +
+                    related.artists.shuffled().take(4) + related.playlists.shuffled().take(4)
+                val header = IosMediaItem(
+                    id = song.album!!.id, title = song.title, subtitle = "",
+                    thumbnail = song.thumbnail, kind = "album",
+                )
+                items.iosItems(hideExplicit).shuffled().takeIf { it.isNotEmpty() }
+                    ?.let { IosMediaSection(song.title, it, header) }
+            }
+        }
+        (artistJobs + songJobs).awaitAll().filterNotNull().shuffled()
+    }
+    IosBridgeResponse(sections = sections)
 }

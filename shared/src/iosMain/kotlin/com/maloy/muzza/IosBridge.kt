@@ -294,7 +294,7 @@ internal fun String.toIosArtworkUrl(): String {
     return this
 }
 
-private fun List<YTItem>.iosItems(hideExplicit: Boolean): List<IosMediaItem> =
+internal fun List<YTItem>.iosItems(hideExplicit: Boolean): List<IosMediaItem> =
     asSequence()
         .filter { !hideExplicit || !it.explicit }
         .map(YTItem::toIosMediaItem)

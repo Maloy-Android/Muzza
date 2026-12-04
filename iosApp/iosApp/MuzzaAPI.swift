@@ -251,6 +251,14 @@ enum MuzzaAPI {
         try await request { IosLibraryKt.fetchIosLibrary(completion: $0) }
     }
 
+    static func recentActivity(hideExplicit: Bool) async throws -> MuzzaLiveResponse {
+        try await request { IosLibraryKt.fetchIosRecentActivity(hideExplicit: hideExplicit, completion: $0) }
+    }
+
+    static func similar(hideExplicit: Bool) async throws -> MuzzaLiveResponse {
+        try await request { IosLibraryKt.fetchIosSimilar(hideExplicit: hideExplicit, completion: $0) }
+    }
+
     static func topSongs() async throws -> MuzzaLiveResponse {
         try await request { IosLibraryKt.fetchIosTopPlaylist(completion: $0) }
     }

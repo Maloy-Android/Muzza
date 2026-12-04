@@ -207,8 +207,12 @@ private struct MuzzaHomeView: View {
         _showSettings = showSettings
     }
 
-    private var quickPicks: [MuzzaLiveItem] {
-        Array(playback.recent.filter { !hideExplicit || !($0.explicit ?? false) }.prefix(4))
+    private var speedDialItems: [MuzzaLiveItem] {
+        var seen = Set<String>()
+        let pool = sections.flatMap(\.items) + playback.recent.filter { !hideExplicit || !($0.explicit ?? false) }
+        return pool.filter { ["song", "album", "playlist", "artist"].contains($0.kind) }
+            .filter { seen.insert($0.id).inserted }
+            .prefix(26).map { $0 }
     }
 
     private func mergedSections(_ fresh: [MuzzaLiveSection], preserving old: [MuzzaLiveSection]) -> [MuzzaLiveSection] {
@@ -256,15 +260,10 @@ private struct MuzzaHomeView: View {
                             }
                         }
                     }
-                    if !quickPicks.isEmpty {
+                    if !speedDialItems.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Quick picks").font(.title2.bold())
-                            ForEach(Array(quickPicks.enumerated()), id: \.offset) { index, item in
-                                MuzzaSongRow(
-                                    item: item, playback: playback, queue: quickPicks,
-                                    queueIndex: index, queueTitle: "Quick picks"
-                                )
-                            }
+                            Text("Speed dial").font(.title2.bold())
+                            MuzzaSpeedDial(items: speedDialItems, playback: playback)
                         }
                     }
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, section in

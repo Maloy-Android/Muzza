@@ -63,7 +63,7 @@ struct MuzzaHeader: View {
     }
 }
 
-private struct MuzzaScrollOffsetKey: PreferenceKey {
+struct MuzzaScrollOffsetKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
@@ -88,6 +88,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
     @State private var headerHeight: CGFloat = 0
     @State private var offset: CGFloat = 0
     @State private var lastY: CGFloat = 0
+    @State private var snapTask: Task<Void, Never>?
 
     private var topInset: CGFloat {
         UIApplication.shared.connectedScenes
@@ -121,6 +122,14 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                     offset = min(0, max(-hide, offset + (y - lastY)))
                 }
                 lastY = y
+                snapTask?.cancel()
+                snapTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    guard !Task.isCancelled else { return }
+                    let hide = headerHeight + topInset
+                    let target: CGFloat = offset > -hide / 2 ? 0 : -hide
+                    if offset != target { withAnimation(.easeOut(duration: 0.2)) { offset = target } }
+                }
             }
             MuzzaHeader(
                 title, search: search,
@@ -150,7 +159,161 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
     }
 }
 
-@MainActor // Compact 4-row horizontally paged song list used by the library and artist screens.
+@MainActor struct MuzzaSpeedDial: View {
+    let items: [MuzzaLiveItem]
+    @ObservedObject var playback: MuzzaPlayback
+    @State private var page = 0
+    @State private var isRandomizing = false
+    @State private var randomRoute: MuzzaCollectionRoute?
+    private let columns = 3
+    private let rows = 3
+
+    private var cells: [MuzzaLiveItem?] {
+        var result: [MuzzaLiveItem?] = items
+        result.insert(nil, at: min(columns * rows - 1, result.count))
+        return result
+    }
+
+    var body: some View {
+        let perPage = columns * rows
+        let cells = cells
+        let width = (UIScreen.main.bounds.width - 32) / CGFloat(columns)
+        let pages = (cells.count + perPage - 1) / perPage
+        VStack(spacing: 6) {
+            TabView(selection: $page) {
+                ForEach(0..<pages, id: \.self) { index in
+                    VStack(spacing: 0) {
+                        ForEach(0..<rows, id: \.self) { row in
+                            HStack(spacing: 0) {
+                                ForEach(0..<columns, id: \.self) { column in
+                                    let cell = index * perPage + row * columns + column
+                                    Group {
+                                        if cell < cells.count {
+                                            if let item = cells[cell] {
+                                                tile(item, side: width - 8)
+                                            } else {
+                                                randomTile
+                                            }
+                                        } else {
+                                            Color.clear
+                                        }
+                                    }
+                                    .frame(width: width, height: width)
+                                    .padding(4)
+                                    .frame(width: width, height: width)
+                                }
+                            }
+                        }
+                    }
+                    .tag(index)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(height: width * CGFloat(rows))
+            if pages > 1 {
+                HStack(spacing: 8) {
+                    ForEach(0..<pages, id: \.self) { index in
+                        Circle()
+                            .fill(index == page ? Color.accentColor : Color(.tertiaryLabel))
+                            .frame(width: 8, height: 8)
+                    }
+                }
+            }
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { randomRoute != nil }, set: { if !$0 { randomRoute = nil } }
+        )) {
+            if let randomRoute { MuzzaCollectionView(route: randomRoute, playback: playback) }
+        }
+    }
+
+    @ViewBuilder
+    private func tile(_ item: MuzzaLiveItem, side: CGFloat) -> some View {
+        let active = playback.current?.id == item.id
+            || muzzaIsCollectionActive(item, playback: playback)
+        if item.kind == "song" {
+            Button { play(item) } label: { card(item, side: side, active: active) }
+                .buttonStyle(.plain)
+        } else {
+            NavigationLink(value: MuzzaCollectionRoute(item: item)) { card(item, side: side, active: active) }
+                .buttonStyle(.plain)
+        }
+    }
+
+    private func card(_ item: MuzzaLiveItem, side: CGFloat, active: Bool) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            Color.black
+            MuzzaArtwork(item: item, size: side)
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.4), location: 0),
+                    .init(color: .clear, location: 0.35),
+                    .init(color: .black.opacity(0.6), location: 0.7),
+                    .init(color: .black.opacity(0.9), location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+            HStack(spacing: 2) {
+                Text(item.title).font(.subheadline.bold()).foregroundStyle(.white).lineLimit(1)
+                Spacer(minLength: 0)
+                if item.kind != "song" {
+                    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.white)
+                }
+            }
+            .padding(8)
+            if active && playback.isPlaying {
+                Image(systemName: "waveform").font(.caption.bold()).foregroundStyle(.white)
+                    .padding(6).background(.black.opacity(0.6)).clipShape(Circle())
+                    .padding(6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var randomTile: some View {
+        Button { randomize() } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.35))
+                let offsets: [(CGFloat, CGFloat)] = [(-1, -1), (1, -1), (0, 0), (-1, 1), (1, 1)]
+                ForEach(Array(offsets.enumerated()), id: \.offset) { _, offset in
+                    Circle().fill(Color.accentColor.opacity(0.9)).frame(width: 14, height: 14)
+                        .offset(x: isRandomizing ? 0 : offset.0 * 24, y: isRandomizing ? 0 : offset.1 * 24)
+                }
+                if isRandomizing { ProgressView() }
+            }
+            .animation(.easeInOut(duration: 0.6), value: isRandomizing)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Random")
+    }
+
+    private func play(_ item: MuzzaLiveItem) {
+        if playback.current?.id == item.id {
+            if playback.isPlaying { playback.pause() } else { playback.resume() }
+        } else {
+            playback.play(item, in: [item], queueTitle: item.title)
+        }
+    }
+
+    private func randomize() {
+        guard !isRandomizing else { return }
+        isRandomizing = true
+        Task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            defer { isRandomizing = false }
+            let songs = items.filter { $0.kind == "song" && $0.isVideoSong != true }
+            let others = items.filter { $0.kind != "song" }
+            let fromSongs = !songs.isEmpty && (others.isEmpty || Double.random(in: 0..<1) < 0.8)
+            guard let pick = (fromSongs ? songs : (others.isEmpty ? items : others)).randomElement() else { return }
+            if pick.kind == "song" { play(pick) } else { randomRoute = MuzzaCollectionRoute(item: pick) }
+        }
+    }
+}
+
+// Compact 4-row horizontally paged song list used by the library and artist screens.
 struct MuzzaSongGrid: View {
     let items: [MuzzaLiveItem]
     @ObservedObject var playback: MuzzaPlayback

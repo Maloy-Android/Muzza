@@ -30,6 +30,8 @@ private struct MuzzaLibraryCategoryView: View {
     let category: MuzzaLibraryCategory
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @State private var showPlaylistDialog = false
+    @State private var fabVisible = true
+    @State private var fabLastY: CGFloat = 0
     @State private var playlistName = ""
     @State private var syncPlaylist = false
     @State private var playlistToRename: MuzzaLiveItem?
@@ -90,6 +92,13 @@ private struct MuzzaLibraryCategoryView: View {
 
     var body: some View {
         ScrollView {
+            GeometryReader { geometry in
+                Color.clear.preference(
+                    key: MuzzaScrollOffsetKey.self,
+                    value: geometry.frame(in: .named("muzzaCategoryScroll")).minY
+                )
+            }
+            .frame(height: 0)
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if [.songs, .albums, .artists, .downloads, .history, .playlists].contains(category) {
                         HStack {
@@ -193,6 +202,34 @@ private struct MuzzaLibraryCategoryView: View {
                 }
                 .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 100)
             }
+            .coordinateSpace(name: "muzzaCategoryScroll")
+            .onPreferenceChange(MuzzaScrollOffsetKey.self) { y in
+                if y >= 0 || y > fabLastY { fabVisible = true } else if y < fabLastY - 2 { fabVisible = false }
+                fabLastY = y
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if category == .playlists && fabVisible {
+                    Button {
+                        playlistToRename = nil
+                        playlistName = ""
+                        syncPlaylist = false
+                        showPlaylistDialog = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 56, height: 56)
+                            .background(Color.accentColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .shadow(radius: 4, y: 2)
+                    }
+                    .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
+                    .padding(.trailing, 16).padding(.bottom, 100)
+                    .transition(.scale.combined(with: .opacity))
+                    .accessibilityLabel("New playlist")
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: fabVisible)
             .modifier(MuzzaPageBackground())
             .navigationTitle(LocalizedStringKey(category.rawValue))
             .navigationBarTitleDisplayMode(.inline)
@@ -283,35 +320,6 @@ private struct MuzzaLibraryCategoryView: View {
     private var categoryContent: some View {
         switch category {
         case .playlists:
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                Button {
-                    playlistToRename = nil
-                    playlistName = ""
-                    syncPlaylist = false
-                    showPlaylistDialog = true
-                } label: {
-                    HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color(.secondarySystemFill))
-                            Image(systemName: "plus")
-                                .font(.title)
-                        }
-                        .frame(width: 56, height: 56)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("New playlist").font(.subheadline.bold()).lineLimit(1)
-                            Text("Create locally or sync").font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(Color(.secondarySystemFill).opacity(0.55))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-            }
             if sortedPlaylists.isEmpty {
                 MuzzaEmptyView(symbol: "music.note.list", message: "No playlists yet.")
             } else {
@@ -1033,10 +1041,57 @@ struct MuzzaCollectionView: View {
         }
     }
 
+    private var titleFrameReader: some View {
+        GeometryReader { geometry in
+            Color.clear.preference(
+                key: MuzzaCollectionTitleFramePreferenceKey.self,
+                value: geometry.frame(in: .named("muzzaCollectionScroll"))
+            )
+        }
+    }
+
+    // Regular artists get a full-width cover header; profiles keep the round avatar.
+    private func isArtistBanner(_ collection: MuzzaLiveItem) -> Bool {
+        route.kind == "artist" && collection.artists?.first?.isProfile != true && !collection.thumbnail.isEmpty
+    }
+
+    private func artistBanner(_ collection: MuzzaLiveItem) -> some View {
+        let raw = collection.thumbnail.hasPrefix("//") ? "https:\(collection.thumbnail)" : collection.thumbnail
+        return Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                AsyncImage(url: URL(string: raw)) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Rectangle().fill(Color(.secondarySystemFill))
+                }
+                .mask(LinearGradient(
+                    stops: [.init(color: .black, location: 0.55), .init(color: .clear, location: 1)],
+                    startPoint: .top, endPoint: .bottom
+                ))
+            }
+            .clipped()
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(collection.title)
+                        .font(.system(size: 32, weight: .bold))
+                        .lineLimit(1)
+                        .background { titleFrameReader }
+                    if !collection.subtitle.isEmpty {
+                        Text(collection.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .padding(.horizontal, -8)
+    }
+
     @ViewBuilder
     private func collectionHeader(_ collection: MuzzaLiveItem) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if route.kind == "artist", let banner = collection.banner, let url = URL(string: banner) {
+            if isArtistBanner(collection) {
+                artistBanner(collection)
+            } else if route.kind == "artist", let banner = collection.banner, let url = URL(string: banner) {
                 AsyncImage(url: url) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
@@ -1061,7 +1116,7 @@ struct MuzzaCollectionView: View {
                     Spacer()
                 }
                 .padding(.top, 8)
-            } else if !collection.thumbnail.isEmpty {
+            } else if !collection.thumbnail.isEmpty && !isArtistBanner(collection) {
                 HStack {
                     Spacer()
                     MuzzaArtwork(item: collection, size: 220)
@@ -1069,17 +1124,12 @@ struct MuzzaCollectionView: View {
                 }
                 .padding(.top, 8)
             }
-            Text(collection.title)
-                .font(.largeTitle.bold())
-                .background {
-                    GeometryReader { geometry in
-                        Color.clear.preference(
-                            key: MuzzaCollectionTitleFramePreferenceKey.self,
-                            value: geometry.frame(in: .named("muzzaCollectionScroll"))
-                        )
-                    }
-                }
-            collectionSubtitle(collection)
+            if !isArtistBanner(collection) {
+                Text(collection.title)
+                    .font(.largeTitle.bold())
+                    .background { titleFrameReader }
+                collectionSubtitle(collection)
+            }
             if let description = collection.description, !description.isEmpty {
                 Text(description)
                     .font(.footnote)

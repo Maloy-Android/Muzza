@@ -25,6 +25,9 @@ import com.metrolist.innertubex.models.YouTubeLocale
 import io.ktor.client.call.body
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -1064,16 +1067,29 @@ fun fetchIosCollection(
                 monthlyListenerCount = page.monthlyListenerCount,
                 banner = page.banner?.toIosArtworkUrl(),
             )
-            IosBridgeResponse(sections = page.sections.mapNotNull { section ->
-                val items = section.items.iosItems(hideExplicit)
-                items.takeIf { it.isNotEmpty() }?.let {
-                    IosMediaSection(
-                        section.title,
-                        it,
-                        section.moreEndpoint?.toIosBrowseItem(section.title, kind = "artistItems"),
-                    )
-                }
-            }, collection = artist)
+            // Like Android's ArtistViewModel, song sections are expanded through their "more" endpoint.
+            val sections = coroutineScope {
+                page.sections.map { section ->
+                    async {
+                        val endpoint = section.moreEndpoint
+                        val expanded = if (endpoint != null && section.items.firstOrNull() is SongItem) {
+                            YouTube.artistItems(BrowseEndpoint(endpoint.browseId, endpoint.params)).getOrNull()
+                                ?.items?.filterIsInstance<SongItem>()
+                                ?.iosItems(hideExplicit)
+                                ?.takeIf { it.isNotEmpty() }
+                        } else null
+                        val items = expanded ?: section.items.iosItems(hideExplicit)
+                        items.takeIf { it.isNotEmpty() }?.let {
+                            IosMediaSection(
+                                section.title,
+                                it,
+                                endpoint?.toIosBrowseItem(section.title, kind = "artistItems"),
+                            )
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            IosBridgeResponse(sections = sections, collection = artist)
         }
         kind == "artistItems" && continuation != null -> {
             val page = YouTube.artistItemsContinuation(continuation).getOrThrow()

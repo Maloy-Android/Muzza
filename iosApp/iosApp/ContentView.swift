@@ -202,6 +202,27 @@ private struct MuzzaHomeView: View {
         _showSettings = showSettings
     }
 
+    private var speedDialItems: [MuzzaLiveItem] {
+        // Mirrors Android: API items plus a "keep listening" mix of library songs, albums, playlists and artists.
+        let kinds = ["song", "album", "playlist", "artist"]
+        let home = sections.flatMap(\.items).filter { kinds.contains($0.kind) }
+        let local: [[MuzzaLiveItem]] = [
+            playback.recent.filter { !hideExplicit || !($0.explicit ?? false) },
+            playback.albums, playback.playlists.filter { $0.kind == "playlist" }, playback.artists,
+        ]
+        var mix: [MuzzaLiveItem] = []
+        for index in 0..<(local.map(\.count).max() ?? 0) {
+            for list in local where index < list.count { mix.append(list[index]) }
+        }
+        var pool: [MuzzaLiveItem] = []
+        for index in 0..<max(home.count, mix.count) {
+            if index < home.count { pool.append(home[index]) }
+            if index < mix.count { pool.append(mix[index]) }
+        }
+        var seen = Set<String>()
+        return pool.filter { seen.insert("\($0.kind):\($0.id)").inserted }.prefix(26).map { $0 }
+    }
+
     private func mergedSections(_ fresh: [MuzzaLiveSection], preserving old: [MuzzaLiveSection]) -> [MuzzaLiveSection] {
         var merged = fresh
         for oldSection in old {
@@ -247,10 +268,16 @@ private struct MuzzaHomeView: View {
                             }
                         }
                     }
+                    if selectedParams == nil, !speedDialItems.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Speed dial").font(.title2.bold())
+                            MuzzaSpeedDial(items: speedDialItems, playback: playback)
+                        }
+                    }
                     if selectedParams == nil, let profile = account.profile, !recentActivity.isEmpty {
                         MuzzaRecentActivity(items: recentActivity, name: profile.name, playback: playback)
                     }
-                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                    ForEach(Array(sections.filter { $0.title.lowercased() != "speed dial" }.enumerated()), id: \.offset) { _, section in
                         MuzzaMediaSectionView(
                             section: section,
                             playback: playback,

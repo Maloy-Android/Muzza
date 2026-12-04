@@ -31,6 +31,7 @@ struct MuzzaLibraryView: View {
     @Binding var showSettings: Bool
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @State private var category: MuzzaLibraryCategory = .playlists
+    @State private var likedInfo: MuzzaLiveItem?
     @State private var showPlaylistDialog = false
     @State private var playlistName = ""
     @State private var syncPlaylist = false
@@ -59,6 +60,8 @@ struct MuzzaLibraryView: View {
     private var liked: [MuzzaLiveItem] {
         playback.liked.filter { !hideExplicit || !($0.explicit ?? false) }
     }
+
+    private var likedMetadata: MuzzaLiveItem? { likedInfo }
 
     private var likedPlaylist: MuzzaLiveItem {
         MuzzaLiveItem(
@@ -114,9 +117,8 @@ struct MuzzaLibraryView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            MuzzaCollapsingScrollView(title: "Library", search: { showSearch = true }, settings: { showSettings = true }) {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    MuzzaHeader("Library", search: { showSearch = true }, settings: { showSettings = true })
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(MuzzaLibraryCategory.allCases, id: \.self) { item in
@@ -235,6 +237,11 @@ struct MuzzaLibraryView: View {
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
+            .task(id: playback.libraryChangeToken) {
+                likedInfo = try? await MuzzaAPI.collection(
+                    MuzzaCollectionRoute(item: likedPlaylist), hideExplicit: false
+                ).collection
+            }
             .refreshable {
                 await playback.refreshLibrary()
             }
@@ -337,10 +344,16 @@ struct MuzzaLibraryView: View {
                             Image(systemName: "heart.fill")
                                 .font(.title)
                                 .foregroundStyle(.white)
+                            if let meta = likedMetadata, !meta.thumbnail.isEmpty {
+                                MuzzaArtwork(item: meta, size: 56)
+                            }
                         }
                         .frame(width: 56, height: 56)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Liked Songs").font(.subheadline.bold()).lineLimit(1)
+                            Text(likedMetadata?.title ?? "Liked Songs").font(.subheadline.bold()).lineLimit(1)
+                            if let author = likedMetadata?.artists?.first?.name {
+                                Text(author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
                             Text(likedPlaylist.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 0)
@@ -391,7 +404,10 @@ struct MuzzaLibraryView: View {
                                     item: playlist,
                                     size: 160,
                                     aspectRatio: 1,
-                                    fillsWidth: true
+                                    fillsWidth: true,
+                                    isNowPlaying: playback.isPlaying
+                                        && muzzaIsCollectionActive(playlist, playback: playback),
+                                    onPlay: { muzzaToggleCollectionPlayback(playlist, playback: playback) }
                                 )
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -638,7 +654,12 @@ private struct MuzzaSavedGrid: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                 ForEach(items) { item in
                     NavigationLink(value: MuzzaCollectionRoute(item: item)) {
-                        MuzzaMediaCard(item: item, size: 160, aspectRatio: 1, fillsWidth: true)
+                        MuzzaMediaCard(
+                            item: item, size: 160, aspectRatio: 1, fillsWidth: true,
+                            isNowPlaying: playback.isPlaying && muzzaIsCollectionActive(item, playback: playback),
+                            onPlay: ["album", "playlist"].contains(item.kind)
+                                ? { muzzaToggleCollectionPlayback(item, playback: playback) } : nil
+                        )
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
@@ -914,7 +935,7 @@ struct MuzzaCollectionView: View {
 
     @ViewBuilder
     private func collectionSubtitle(_ collection: MuzzaLiveItem) -> some View {
-        let artists = collection.artists ?? []
+        let artists = displayArtists(for: collection)
         if ["album", "playlist", "likedPlaylist"].contains(route.kind), !artists.isEmpty {
             HStack(spacing: 4) {
                 if ["playlist", "likedPlaylist"].contains(route.kind),
@@ -943,8 +964,8 @@ struct MuzzaCollectionView: View {
                         Text(",")
                     }
                 }
-                if !collectionSubtitleDetails(for: collection).isEmpty {
-                    Text("• \(collectionSubtitleDetails(for: collection))")
+                if !collectionSubtitleDetails(for: collection, artists: artists).isEmpty {
+                    Text("• \(collectionSubtitleDetails(for: collection, artists: artists))")
                 }
             }
             .foregroundStyle(.secondary)
@@ -955,8 +976,16 @@ struct MuzzaCollectionView: View {
         }
     }
 
-    private func collectionSubtitleDetails(for collection: MuzzaLiveItem) -> String {
-        let artistNames = collection.artists?.map(\.name) ?? []
+    // Album pages sometimes omit the header artists; fall back to the track credits.
+    private func displayArtists(for collection: MuzzaLiveItem) -> [MuzzaArtistMetadata] {
+        if let artists = collection.artists, !artists.isEmpty { return artists }
+        guard route.kind == "album" else { return [] }
+        var seen = Set<String>()
+        return Array(songs.flatMap { $0.artists ?? [] }.filter { seen.insert($0.id ?? $0.name).inserted }.prefix(4))
+    }
+
+    private func collectionSubtitleDetails(for collection: MuzzaLiveItem, artists: [MuzzaArtistMetadata]) -> String {
+        let artistNames = artists.map(\.name)
         let combinedArtists = artistNames.joined(separator: ", ")
         let subtitleDetails = collection.subtitle
             .components(separatedBy: " • ")

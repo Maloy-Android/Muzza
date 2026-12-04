@@ -236,9 +236,8 @@ private struct MuzzaHomeView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            MuzzaCollapsingScrollView(title: "Home", search: { showSearch = true }, settings: { showSettings = true }) {
                 LazyVStack(alignment: .leading, spacing: 26) {
-                    MuzzaHeader("Home", search: { showSearch = true }, settings: { showSettings = true })
                     if !chips.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
@@ -370,9 +369,8 @@ private struct MuzzaExploreView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            MuzzaCollapsingScrollView(title: "Explore", search: { showSearch = true }, settings: { showSettings = true }) {
                 LazyVStack(alignment: .leading, spacing: 26) {
-                    MuzzaHeader("Explore", search: { showSearch = true }, settings: { showSettings = true })
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                         MuzzaMediaSectionView(
                             section: section,

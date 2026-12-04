@@ -49,6 +49,102 @@ struct MuzzaHeader: View {
     }
 }
 
+private struct MuzzaScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+private struct MuzzaHeaderHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+// Top bar that scrolls away with the content and returns on any upward scroll.
+struct MuzzaCollapsingScrollView<Content: View>: View {
+    let title: String
+    let search: () -> Void
+    let settings: () -> Void
+    @ViewBuilder let content: () -> Content
+    @AppStorage("muzza.pureBlack") private var pureBlack = false
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var headerHeight: CGFloat = 0
+    @State private var offset: CGFloat = 0
+    @State private var lastY: CGFloat = 0
+
+    private var topInset: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first?.keyWindow?.safeAreaInsets.top ?? 0
+    }
+
+    private var background: Color {
+        pureBlack && colorScheme == .dark ? Color.black : Color(.systemBackground)
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            ScrollView {
+                VStack(spacing: 0) {
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: MuzzaScrollOffsetKey.self,
+                            value: geometry.frame(in: .named("muzzaTopBarScroll")).minY
+                        )
+                    }
+                    .frame(height: 0)
+                    content().padding(.top, headerHeight)
+                }
+            }
+            .coordinateSpace(name: "muzzaTopBarScroll")
+            .onPreferenceChange(MuzzaScrollOffsetKey.self) { y in
+                if y >= 0 {
+                    offset = 0
+                } else {
+                    let hide = headerHeight + topInset
+                    offset = min(0, max(-hide, offset + (y - lastY)))
+                }
+                lastY = y
+            }
+            MuzzaHeader(title, search: search, settings: settings)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .background(background)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: MuzzaHeaderHeightKey.self, value: geometry.size.height)
+                    }
+                }
+                .offset(y: offset)
+        }
+        .onPreferenceChange(MuzzaHeaderHeightKey.self) { headerHeight = $0 }
+        .overlay(alignment: .top) {
+            Color.clear.frame(height: 0)
+                .background(alignment: .bottom) { background.frame(height: topInset) }
+        }
+    }
+}
+
+func muzzaIsCollectionActive(_ item: MuzzaLiveItem, playback: MuzzaPlayback) -> Bool {
+    guard let current = playback.current else { return false }
+    switch item.kind {
+    case "album":
+        return current.album?.id == item.id
+            || (item.playlistId != nil && current.playlistId == item.playlistId)
+    case "playlist":
+        return current.playlistId == item.id
+            || (item.playlistId != nil && current.playlistId == item.playlistId)
+    default:
+        return false
+    }
+}
+
+func muzzaToggleCollectionPlayback(_ item: MuzzaLiveItem, playback: MuzzaPlayback) {
+    if muzzaIsCollectionActive(item, playback: playback) {
+        if playback.isPlaying { playback.pause() } else { playback.resume() }
+    } else {
+        playback.playCollection(item)
+    }
+}
+
 struct MuzzaArtwork: View {
     let item: MuzzaLiveItem
     let size: CGFloat
@@ -439,6 +535,14 @@ struct MuzzaMediaSectionView: View {
         }
     }
 
+    private func playSong(_ item: MuzzaLiveItem) {
+        if playback.current?.id == item.id {
+            if playback.isPlaying { playback.pause() } else { playback.resume() }
+        } else {
+            playback.play(item, in: section.items, queueTitle: section.title)
+        }
+    }
+
     private var seeAllLabel: some View {
         HStack(spacing: 5) {
             Text("See all")
@@ -454,15 +558,26 @@ struct MuzzaMediaSectionView: View {
         let aspectRatio = layout == .grid
             ? mediaAspectRatio
             : (mediaAspectRatio == 1 && isVideo ? 16.0 / 9.0 : mediaAspectRatio)
+        let isGrid = layout == .grid
+        let nowPlaying = playback.current?.id == item.id && playback.isPlaying
         if item.kind == "song" {
-            Button { playback.play(item, in: section.items, queueTitle: section.title) } label: {
-                MuzzaMediaCard(
-                    item: item,
-                    size: size,
-                    aspectRatio: aspectRatio,
-                    fillsWidth: layout == .grid,
-                    isNowPlaying: playback.current?.id == item.id && playback.isPlaying
-                )
+            Group {
+                if isGrid, let albumID = item.album?.id {
+                    NavigationLink(value: MuzzaCollectionRoute(id: albumID, kind: "album")) {
+                        MuzzaMediaCard(
+                            item: item, size: size, aspectRatio: aspectRatio, fillsWidth: true,
+                            isNowPlaying: nowPlaying,
+                            onPlay: { playSong(item) }
+                        )
+                    }
+                } else {
+                    Button { playSong(item) } label: {
+                        MuzzaMediaCard(
+                            item: item, size: size, aspectRatio: aspectRatio,
+                            fillsWidth: isGrid, isNowPlaying: nowPlaying
+                        )
+                    }
+                }
             }
             .buttonStyle(.plain)
             .frame(maxWidth: layout == .grid ? .infinity : nil, alignment: .leading)
@@ -523,7 +638,11 @@ struct MuzzaMediaSectionView: View {
                     item: item,
                     size: size,
                     aspectRatio: aspectRatio,
-                    fillsWidth: layout == .grid
+                    fillsWidth: isGrid,
+                    isNowPlaying: isGrid && playback.isPlaying
+                        && muzzaIsCollectionActive(item, playback: playback),
+                    onPlay: isGrid && ["album", "playlist", "localPlaylist"].contains(item.kind)
+                        ? { muzzaToggleCollectionPlayback(item, playback: playback) } : nil
                 )
             }
             .buttonStyle(.plain)
@@ -683,6 +802,7 @@ struct MuzzaMediaCard: View {
     let aspectRatio: CGFloat
     var fillsWidth = false
     var isNowPlaying = false
+    var onPlay: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -714,14 +834,22 @@ struct MuzzaMediaCard: View {
         }
     }
 
+    private var playBadge: some View {
+        Image(systemName: isNowPlaying ? "waveform" : "play.fill")
+            .font(.caption.bold()).foregroundStyle(.white)
+            .frame(width: 32, height: 32).background(.black.opacity(0.65)).clipShape(Circle())
+            .padding(6)
+    }
+
     private func artworkContent(size: CGFloat) -> some View {
         MuzzaArtwork(item: item, size: size, aspectRatio: aspectRatio)
             .overlay(alignment: .bottomTrailing) {
-                if item.kind == "song" {
-                    Image(systemName: isNowPlaying ? "waveform" : "play.fill")
-                        .font(.caption.bold()).foregroundStyle(.white)
-                        .padding(9).background(.black.opacity(0.65)).clipShape(Circle())
-                        .padding(6)
+                if let onPlay {
+                    Button(action: onPlay) { playBadge }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isNowPlaying ? "Pause" : "Play")
+                } else if item.kind == "song" {
+                    playBadge
                 }
             }
     }

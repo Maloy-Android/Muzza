@@ -13,6 +13,7 @@ import com.maloy.muzza.domain.model.SongEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
@@ -554,7 +555,7 @@ fun fetchIosSimilar(hideExplicit: Boolean, completion: (String) -> Unit) = iosRe
     val songs = top.filter { it.album != null }.shuffled().take(2)
     val sections = kotlinx.coroutines.coroutineScope {
         val artistJobs = artists.map { artist ->
-            kotlinx.coroutines.async {
+            this.async {
                 val page = com.maloy.innertube.YouTube.artist(artist.id!!).getOrNull() ?: return@async null
                 val items = page.sections.getOrNull(page.sections.size - 2)?.items.orEmpty() +
                     page.sections.lastOrNull()?.items.orEmpty()
@@ -567,7 +568,7 @@ fun fetchIosSimilar(hideExplicit: Boolean, completion: (String) -> Unit) = iosRe
             }
         }
         val songJobs = songs.map { song ->
-            kotlinx.coroutines.async {
+            this.async {
                 val endpoint = com.maloy.innertube.YouTube
                     .next(com.maloy.innertube.models.WatchEndpoint(videoId = song.id))
                     .getOrNull()?.relatedEndpoint ?: return@async null

@@ -223,6 +223,13 @@ private struct MuzzaHomeView: View {
         return pool.filter { seen.insert("\($0.kind):\($0.id)").inserted }.prefix(26).map { $0 }
     }
 
+    private var orderedSections: [MuzzaLiveSection] {
+        let all = sections.filter { $0.title.lowercased() != "speed dial" }
+        guard selectedParams == nil else { return all }
+        let keep = all.filter { ["keep listening", "продолжить слушать"].contains($0.title.lowercased()) }
+        return keep + all.filter { s in !keep.contains { $0.title == s.title } }
+    }
+
     private func mergedSections(_ fresh: [MuzzaLiveSection], preserving old: [MuzzaLiveSection]) -> [MuzzaLiveSection] {
         var merged = fresh
         for oldSection in old {
@@ -268,26 +275,26 @@ private struct MuzzaHomeView: View {
                             }
                         }
                     }
+                    if selectedParams == nil, let profile = account.profile, !recentActivity.isEmpty {
+                        MuzzaRecentActivity(items: recentActivity, name: profile.name, playback: playback)
+                    }
                     if selectedParams == nil, !speedDialItems.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Speed dial").font(.title2.bold())
                             MuzzaSpeedDial(items: speedDialItems, playback: playback)
                         }
                     }
-                    if selectedParams == nil, let profile = account.profile, !recentActivity.isEmpty {
-                        MuzzaRecentActivity(items: recentActivity, name: profile.name, playback: playback)
+                    if selectedParams == nil {
+                        ForEach(Array(similar.enumerated()), id: \.offset) { _, section in
+                            MuzzaMediaSectionView(section: section, playback: playback, isSimilar: true)
+                        }
                     }
-                    ForEach(Array(sections.filter { $0.title.lowercased() != "speed dial" }.enumerated()), id: \.offset) { _, section in
+                    ForEach(Array(orderedSections.enumerated()), id: \.offset) { _, section in
                         MuzzaMediaSectionView(
                             section: section,
                             playback: playback,
                             onOpenLibrary: { selectedTab = 2 }
                         )
-                    }
-                    if selectedParams == nil {
-                        ForEach(Array(similar.enumerated()), id: \.offset) { _, section in
-                            MuzzaMediaSectionView(section: section, playback: playback, isSimilar: true)
-                        }
                     }
                     if isLoading {
                         ProgressView().frame(maxWidth: .infinity).padding()

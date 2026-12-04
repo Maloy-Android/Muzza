@@ -110,7 +110,10 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                         )
                     }
                     .frame(height: 0)
-                    content().padding(.top, headerHeight)
+                    MuzzaHeader(title, search: {}, history: {}, stats: {}, settings: {})
+                        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 4)
+                        .hidden().allowsHitTesting(false)
+                    content()
                 }
             }
             .coordinateSpace(name: "muzzaTopBarScroll")
@@ -428,7 +431,10 @@ struct MuzzaArtwork: View {
         .task(id: item.thumbnail) {
             modelImage = nil
             isLoadingImage = false
-            let rawURL = item.thumbnail.hasPrefix("//") ? "https:\(item.thumbnail)" : item.thumbnail
+            var rawURL = item.thumbnail.hasPrefix("//") ? "https:\(item.thumbnail)" : item.thumbnail
+            if item.kind == "artist" || item.kind == "artistBanner" {
+                rawURL = rawURL.replacingOccurrences(of: "-p-l90", with: "-l90")
+            }
             guard var components = URLComponents(string: rawURL),
                   ["https", "http"].contains(components.scheme?.lowercased() ?? "") else { return }
             components.scheme = "https"
@@ -503,6 +509,8 @@ private struct MuzzaArtworkClip: ViewModifier {
     func body(content: Content) -> some View {
         if kind == "artist" {
             content.clipShape(Circle())
+        } else if kind == "artistBanner" {
+            content
         } else {
             content.clipShape(RoundedRectangle(cornerRadius: max(8, size * 0.06)))
         }
@@ -552,23 +560,19 @@ struct MuzzaCollectionLoadingSkeleton: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if kind == "artist" {
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(Color(.tertiarySystemFill))
-                    .frame(height: 140)
+                Rectangle().fill(Color(.tertiarySystemFill))
+                    .frame(maxWidth: .infinity)
+                    .aspectRatio(1, contentMode: .fit)
                     .muzzaShimmer()
-            }
-            HStack {
-                Spacer()
-                Group {
-                    if kind == "artist" {
-                        Circle().fill(Color(.tertiarySystemFill))
-                    } else {
-                        RoundedRectangle(cornerRadius: 16).fill(Color(.tertiarySystemFill))
-                    }
+                    .padding(.horizontal, -8)
+            } else {
+                HStack {
+                    Spacer()
+                    RoundedRectangle(cornerRadius: 16).fill(Color(.tertiarySystemFill))
+                        .frame(width: 210, height: 210)
+                        .muzzaShimmer()
+                    Spacer()
                 }
-                .frame(width: 210, height: 210)
-                .muzzaShimmer()
-                Spacer()
             }
             RoundedRectangle(cornerRadius: 6)
                 .fill(Color(.tertiarySystemFill))
@@ -1440,11 +1444,11 @@ struct MuzzaRecentActivity: View {
                         NavigationLink(value: MuzzaCollectionRoute(item: item)) {
                             HStack(spacing: 10) {
                                 MuzzaArtwork(item: item, size: 60)
-                                Text(item.title).font(.subheadline.bold()).lineLimit(2)
+                                Text(item.title).font(.footnote.bold()).lineLimit(2)
                                     .multilineTextAlignment(.leading)
                                 Spacer(minLength: 0)
                             }
-                            .frame(width: max(240, (UIScreen.main.bounds.width - 12) / 2), height: 60)
+                            .frame(width: max(200, (UIScreen.main.bounds.width - 48) / 2), height: 60)
                             .background(Color(.secondarySystemFill))
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                         }

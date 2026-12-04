@@ -990,7 +990,7 @@ struct MuzzaCollectionView: View {
                         layout: usesVerticalGrid ? .grid : .horizontal,
                         mediaAspectRatio: route.kind == "genre" && route.resourceID == "FEmusic_new_releases_videos"
                             ? 16.0 / 9.0 : 1,
-                        showsTitle: !isBrowsePage,
+                        showsTitle: !isBrowsePage || route.kind == "moodAndGenres",
                         usesSongGrid: route.kind == "artist"
                     )
                 }
@@ -1096,34 +1096,25 @@ struct MuzzaCollectionView: View {
     }
 
     private func artistBanner(_ collection: MuzzaLiveItem) -> some View {
-        let raw = collection.thumbnail.hasPrefix("//") ? "https:\(collection.thumbnail)" : collection.thumbnail
-        return Color.clear
-            .aspectRatio(1, contentMode: .fit)
-            .overlay {
-                AsyncImage(url: URL(string: raw)) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Rectangle().fill(Color(.secondarySystemFill))
-                }
-                .mask(LinearGradient(
-                    stops: [.init(color: .black, location: 0.55), .init(color: .clear, location: 1)],
-                    startPoint: .top, endPoint: .bottom
-                ))
+        VStack(alignment: .leading, spacing: 4) {
+            MuzzaArtwork(
+                item: muzzaCollectionItem(
+                    id: collection.id, title: collection.title, subtitle: "",
+                    thumbnail: collection.thumbnail, kind: "artistBanner"
+                ),
+                size: UIScreen.main.bounds.width
+            )
+            Text(collection.title)
+                .font(.system(size: 32, weight: .bold))
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .background { titleFrameReader }
+            if !collection.subtitle.isEmpty {
+                Text(collection.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
             }
-            .clipped()
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(collection.title)
-                        .font(.system(size: 32, weight: .bold))
-                        .lineLimit(1)
-                        .background { titleFrameReader }
-                    if !collection.subtitle.isEmpty {
-                        Text(collection.subtitle).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-            .padding(.horizontal, -8)
+        }
+        .padding(.horizontal, -8)
     }
 
     @ViewBuilder

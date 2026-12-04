@@ -259,6 +259,18 @@ enum MuzzaAPI {
         try await request { IosLibraryKt.fetchIosSimilar(hideExplicit: hideExplicit, completion: $0) }
     }
 
+    static func searchSuggestions(query: String, hideExplicit: Bool) async throws -> MuzzaLiveResponse {
+        try await request { IosLibraryKt.fetchIosSearchSuggestions(query: query, hideExplicit: hideExplicit, completion: $0) }
+    }
+
+    static func addSearchHistory(_ query: String) async {
+        _ = try? await request { IosLibraryKt.addIosSearchHistory(query: query, completion: $0) }
+    }
+
+    static func deleteSearchHistory(id: String) async {
+        _ = try? await request { IosLibraryKt.deleteIosSearchHistory(id: id, completion: $0) }
+    }
+
     static func topSongs() async throws -> MuzzaLiveResponse {
         try await request { IosLibraryKt.fetchIosTopPlaylist(completion: $0) }
     }

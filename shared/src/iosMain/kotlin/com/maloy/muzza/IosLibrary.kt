@@ -587,3 +587,42 @@ fun fetchIosSimilar(hideExplicit: Boolean, completion: (String) -> Unit) = iosRe
     }
     IosBridgeResponse(sections = sections)
 }
+
+private fun com.maloy.muzza.db.SearchHistory.toIosHistoryItem() = IosMediaItem(
+    id = id.toString(), title = query, subtitle = "", thumbnail = "", kind = "history",
+)
+
+// Mirrors Android's search suggestions: history (all when empty, top 3 matching otherwise),
+// online query suggestions and recommended items.
+fun fetchIosSearchSuggestions(query: String, hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+    val text = query.trim()
+    val history = withIosDatabase { db ->
+        db.searchHistoryQueries.selectAll().executeAsList()
+            .filter { text.isEmpty() || it.query.contains(text, ignoreCase = true) }
+            .let { if (text.isEmpty()) it else it.take(3) }
+            .map { it.toIosHistoryItem() }
+    }
+    if (text.isEmpty()) return@iosRequest IosBridgeResponse(items = history)
+    val result = YouTube.searchSuggestions(text).getOrNull()
+    val suggestions = result?.queries.orEmpty()
+        .filter { q -> history.none { it.title == q } }
+        .map { IosMediaItem(id = it, title = it, subtitle = "", thumbnail = "", kind = "query") }
+    IosBridgeResponse(
+        items = history + suggestions,
+        sections = listOf(IosMediaSection("", result?.recommendedItems.orEmpty().iosItems(hideExplicit))),
+    )
+}
+
+fun addIosSearchHistory(query: String, completion: (String) -> Unit) = iosRequest(completion) {
+    val text = query.trim()
+    if (text.isNotEmpty()) withIosDatabase { it.searchHistoryQueries.insert(text) }
+    IosBridgeResponse()
+}
+
+fun deleteIosSearchHistory(id: String, completion: (String) -> Unit) = iosRequest(completion) {
+    withIosDatabase { db ->
+        if (id.isEmpty()) db.searchHistoryQueries.deleteAll()
+        else db.searchHistoryQueries.delete(id.toLong())
+    }
+    IosBridgeResponse()
+}

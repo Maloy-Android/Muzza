@@ -8,7 +8,7 @@ struct MuzzaCollectionTitleFramePreferenceKey: PreferenceKey {
     }
 }
 
-private enum MuzzaLibraryCategory: String, CaseIterable {
+private enum MuzzaLibraryCategory: String, CaseIterable, Hashable {
     case playlists = "Playlists"
     case songs = "Songs"
     case albums = "Albums"
@@ -24,14 +24,11 @@ private enum MuzzaLibrarySort: String, CaseIterable {
     case reverseTitle = "Title (Z-A)"
 }
 
-struct MuzzaLibraryView: View {
+private struct MuzzaLibraryCategoryView: View {
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
-    @Binding var showSearch: Bool
-    @Binding var showSettings: Bool
+    let category: MuzzaLibraryCategory
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
-    @State private var category: MuzzaLibraryCategory = .playlists
-    @State private var likedInfo: MuzzaLiveItem?
     @State private var showPlaylistDialog = false
     @State private var playlistName = ""
     @State private var syncPlaylist = false
@@ -45,38 +42,14 @@ struct MuzzaLibraryView: View {
     @State private var selectedIDs: Set<String> = []
     @State private var navigationDestination: MuzzaCollectionRoute?
 
-    init(
-        playback: MuzzaPlayback,
-        account: MuzzaAccount,
-        showSearch: Binding<Bool>,
-        showSettings: Binding<Bool>
-    ) {
+    init(category: MuzzaLibraryCategory, playback: MuzzaPlayback, account: MuzzaAccount) {
+        self.category = category
         _playback = ObservedObject(wrappedValue: playback)
         _account = ObservedObject(wrappedValue: account)
-        _showSearch = showSearch
-        _showSettings = showSettings
     }
 
     private var liked: [MuzzaLiveItem] {
         playback.liked.filter { !hideExplicit || !($0.explicit ?? false) }
-    }
-
-    private var likedMetadata: MuzzaLiveItem? { likedInfo }
-
-    private var likedPlaylist: MuzzaLiveItem {
-        MuzzaLiveItem(
-            id: "liked-songs",
-            title: "Liked Songs",
-            subtitle: "\(liked.count) \(liked.count == 1 ? "song" : "songs")",
-            thumbnail: "",
-            kind: "likedPlaylist",
-            params: nil,
-            explicit: false,
-            duration: nil,
-            entryId: nil,
-            downloadPath: nil,
-            remoteLiked: nil
-        )
     }
 
     private var recent: [MuzzaLiveItem] {
@@ -116,22 +89,8 @@ struct MuzzaLibraryView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            MuzzaCollapsingScrollView(title: "Library", search: { showSearch = true }, settings: { showSettings = true }) {
+        ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(MuzzaLibraryCategory.allCases, id: \.self) { item in
-                                Button { category = item } label: {
-                                    Text(LocalizedStringKey(item.rawValue)).font(.subheadline.weight(.semibold))
-                                        .padding(.horizontal, 15).padding(.vertical, 9)
-                                        .background(category == item ? Color.accentColor : Color(.secondarySystemFill))
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
                     if [.songs, .albums, .artists, .downloads, .history, .playlists].contains(category) {
                         HStack {
                             Spacer()
@@ -235,20 +194,15 @@ struct MuzzaLibraryView: View {
                 .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 100)
             }
             .modifier(MuzzaPageBackground())
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
-            .task(id: playback.libraryChangeToken) {
-                likedInfo = try? await MuzzaAPI.collection(
-                    MuzzaCollectionRoute(item: likedPlaylist), hideExplicit: false
-                ).collection
-            }
+            .navigationTitle(LocalizedStringKey(category.rawValue))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
             .refreshable {
                 await playback.refreshLibrary()
             }
             .fullScreenCover(item: $navigationDestination) { destination in
                 MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
-        }
         .sheet(isPresented: $showPlaylistDialog) {
             NavigationStack {
                 Form {
@@ -330,41 +284,6 @@ struct MuzzaLibraryView: View {
         switch category {
         case .playlists:
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                NavigationLink(value: MuzzaCollectionRoute(item: likedPlaylist)) {
-                    HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Color.accentColor.opacity(0.95), Color.accentColor.opacity(0.38)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                            Image(systemName: "heart.fill")
-                                .font(.title)
-                                .foregroundStyle(.white)
-                            if let meta = likedMetadata, !meta.thumbnail.isEmpty {
-                                MuzzaArtwork(item: meta, size: 56)
-                            }
-                        }
-                        .frame(width: 56, height: 56)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(likedMetadata?.title ?? "Liked Songs").font(.subheadline.bold()).lineLimit(1)
-                            if let author = likedMetadata?.artists?.first?.name {
-                                Text(author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Text(likedPlaylist.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(Color(.secondarySystemFill))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
                 Button {
                     playlistToRename = nil
                     playlistName = ""
@@ -545,6 +464,261 @@ struct MuzzaLibraryView: View {
                 }
             }
             selectedIDs.removeAll()
+        }
+    }
+}
+
+struct MuzzaLibraryView: View {
+    @ObservedObject var playback: MuzzaPlayback
+    @ObservedObject var account: MuzzaAccount
+    @Binding var showSearch: Bool
+    @Binding var showSettings: Bool
+    @AppStorage("muzza.hideExplicit") private var hideExplicit = false
+    @State private var likedInfo: MuzzaLiveItem?
+
+    init(
+        playback: MuzzaPlayback,
+        account: MuzzaAccount,
+        showSearch: Binding<Bool>,
+        showSettings: Binding<Bool>
+    ) {
+        _playback = ObservedObject(wrappedValue: playback)
+        _account = ObservedObject(wrappedValue: account)
+        _showSearch = showSearch
+        _showSettings = showSettings
+    }
+
+    private var liked: [MuzzaLiveItem] {
+        playback.liked.filter { !hideExplicit || !($0.explicit ?? false) }
+    }
+
+    private var likedRoute: MuzzaCollectionRoute {
+        MuzzaCollectionRoute(id: "liked-songs", kind: "likedPlaylist")
+    }
+
+    private var likedTitle: String {
+        likedInfo.map(\.title).flatMap { $0.isEmpty ? nil : $0 } ?? "Liked Songs"
+    }
+
+    private func countText(_ count: Int, _ singular: String, _ plural: String) -> String {
+        "\(count) \(count == 1 ? singular : plural)"
+    }
+
+    private var libraryTiles: [(MuzzaLibraryCategory, String, String)] {
+        [
+            (.downloads, "arrow.down.circle.fill", countText(playback.downloads.count, "song", "songs")),
+            (.history, "clock.arrow.circlepath", countText(playback.recent.count, "song", "songs")),
+            (.stats, "chart.line.uptrend.xyaxis", "Listening activity"),
+            (.playlists, "music.note.list", countText(playback.playlists.count, "playlist", "playlists")),
+            (.albums, "opticaldisc.fill", countText(playback.albums.count, "album", "albums")),
+        ]
+    }
+
+    var body: some View {
+        NavigationStack {
+            MuzzaCollapsingScrollView(title: "Library", search: { showSearch = true }, settings: { showSettings = true }) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if playback.isLibraryLoading && !playback.libraryLoaded {
+                        ProgressView().frame(maxWidth: .infinity).padding()
+                    } else if let error = playback.libraryError, !playback.libraryLoaded {
+                        MuzzaErrorView(message: error) { Task { await playback.refreshLibrary() } }
+                    } else {
+                        if let error = playback.libraryError {
+                            MuzzaErrorView(message: error) { Task { await playback.refreshLibrary() } }
+                        }
+                        likedCard
+                        if liked.count > 3 { recentlyAdded }
+                        sectionTitle("Also in your library")
+                        libraryGrid
+                        if !playback.artists.isEmpty { yourArtists }
+                    }
+                }
+                .padding(.top, 8).padding(.bottom, 100)
+            }
+            .modifier(MuzzaPageBackground())
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
+            .navigationDestination(for: MuzzaLibraryCategory.self) {
+                MuzzaLibraryCategoryView(category: $0, playback: playback, account: account)
+            }
+            .task(id: playback.libraryChangeToken) {
+                likedInfo = try? await MuzzaAPI.collection(likedRoute, hideExplicit: false).collection
+            }
+            .refreshable { await playback.refreshLibrary() }
+        }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(LocalizedStringKey(title))
+            .font(.title2.bold())
+            .foregroundStyle(Color.accentColor)
+            .lineLimit(1)
+            .padding(.horizontal, 16).padding(.top, 28).padding(.bottom, 14)
+    }
+
+    private var likedCard: some View {
+        NavigationLink(value: likedRoute) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    likedAvatar
+                    Text(likedTitle).font(.title2.bold()).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Image(systemName: "arrow.right").font(.title3.weight(.semibold))
+                }
+                if let author = likedInfo?.artists?.first?.name {
+                    Text(author).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Text(countText(liked.count, "song", "songs")).font(.subheadline)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Color(.secondarySystemFill))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .contextMenu {
+            Button {
+                playback.playCollection(muzzaCollectionItem(
+                    id: "liked-songs", title: likedTitle, subtitle: "", thumbnail: "", kind: "likedPlaylist"
+                ))
+            } label: { Label("Play", systemImage: "play.fill") }
+            .disabled(liked.isEmpty)
+            Button {
+                playback.playShuffled(liked, queueTitle: likedTitle)
+            } label: { Label("Shuffle", systemImage: "shuffle") }
+            .disabled(liked.isEmpty)
+        }
+    }
+
+    @ViewBuilder
+    private var likedAvatar: some View {
+        if let info = likedInfo, !info.thumbnail.isEmpty {
+            MuzzaArtwork(item: info, size: 36)
+                .frame(width: 36, height: 36)
+                .clipShape(Circle())
+        } else {
+            Image(systemName: "heart.fill")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 36)
+                .background(LinearGradient(
+                    colors: [Color.accentColor, Color.accentColor.opacity(0.5)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ))
+                .clipShape(Circle())
+        }
+    }
+
+    private var recentlyAdded: some View {
+        let picks = Array(liked.prefix(16))
+        let columns = stride(from: 0, to: picks.count, by: 4).map { Array(picks[$0..<min($0 + 4, picks.count)]) }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Recently Added")
+                    .font(.title2.bold()).foregroundStyle(Color.accentColor).lineLimit(1)
+                Spacer()
+                Button {
+                    playback.play(liked[0], in: liked, startingAt: 0, queueTitle: likedTitle)
+                } label: {
+                    Text("Play").font(.caption.weight(.semibold))
+                        .padding(.horizontal, 14).padding(.vertical, 5)
+                        .overlay(Capsule().stroke(Color.accentColor.opacity(0.5), lineWidth: 1))
+                }
+                .foregroundStyle(Color.accentColor)
+            }
+            .padding(.horizontal, 16).padding(.top, 28).padding(.bottom, 10)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(Array(columns.enumerated()), id: \.offset) { columnIndex, column in
+                        VStack(spacing: 0) {
+                            ForEach(Array(column.enumerated()), id: \.element.id) { offset, item in
+                                MuzzaSongRow(
+                                    item: item, playback: playback, queue: liked,
+                                    queueIndex: columnIndex * 4 + offset, queueTitle: likedTitle
+                                )
+                            }
+                        }
+                        .frame(width: UIScreen.main.bounds.width - 56)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private var libraryGrid: some View {
+        VStack(spacing: 8) {
+            NavigationLink(value: MuzzaLibraryCategory.songs) {
+                tile(icon: "music.note.square.stack.fill", title: "Songs from library",
+                     subtitle: countText(liked.count, "song", "songs"))
+            }
+            .buttonStyle(.plain)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                ForEach(libraryTiles, id: \.0) { category, icon, subtitle in
+                    NavigationLink(value: category) {
+                        tile(icon: icon, title: category.rawValue, subtitle: subtitle)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func tile(icon: String, title: String, subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.title3).frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(LocalizedStringKey(title)).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text(LocalizedStringKey(subtitle)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
+        .background(Color(.secondarySystemFill))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var yourArtists: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NavigationLink(value: MuzzaLibraryCategory.artists) {
+                HStack {
+                    Text("Your artists")
+                        .font(.title2.bold()).foregroundStyle(Color.accentColor).lineLimit(1)
+                    Spacer()
+                    Image(systemName: "arrow.right").font(.title3.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .padding(.horizontal, 16).padding(.top, 28).padding(.bottom, 14)
+            }
+            .buttonStyle(.plain)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 16) {
+                    ForEach(playback.artists.prefix(20)) { artist in
+                        let count = liked.filter { song in
+                            song.artists?.contains { $0.id == artist.id } == true
+                        }.count
+                        NavigationLink(value: MuzzaCollectionRoute(item: artist)) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                MuzzaArtwork(item: artist, size: 120)
+                                    .frame(width: 120, height: 120)
+                                    .clipShape(Circle())
+                                Text(artist.title).font(.subheadline.bold()).lineLimit(1)
+                                HStack(spacing: 4) {
+                                    Image(systemName: "heart.fill").foregroundStyle(.pink)
+                                    Text(countText(count, "song", "songs"))
+                                }
+                                .font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(width: 120, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
         }
     }
 }

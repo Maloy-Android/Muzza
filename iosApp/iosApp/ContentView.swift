@@ -208,11 +208,24 @@ private struct MuzzaHomeView: View {
     }
 
     private var speedDialItems: [MuzzaLiveItem] {
+        // Mirrors Android: API items plus a "keep listening" mix of library songs, albums, playlists and artists.
+        let kinds = ["song", "album", "playlist", "artist"]
+        let home = sections.flatMap(\.items).filter { kinds.contains($0.kind) }
+        let local: [[MuzzaLiveItem]] = [
+            playback.recent.filter { !hideExplicit || !($0.explicit ?? false) },
+            playback.albums, playback.playlists.filter { $0.kind == "playlist" }, playback.artists,
+        ]
+        var mix: [MuzzaLiveItem] = []
+        for index in 0..<(local.map(\.count).max() ?? 0) {
+            for list in local where index < list.count { mix.append(list[index]) }
+        }
+        var pool: [MuzzaLiveItem] = []
+        for index in 0..<max(home.count, mix.count) {
+            if index < home.count { pool.append(home[index]) }
+            if index < mix.count { pool.append(mix[index]) }
+        }
         var seen = Set<String>()
-        let pool = sections.flatMap(\.items) + playback.recent.filter { !hideExplicit || !($0.explicit ?? false) }
-        return pool.filter { ["song", "album", "playlist", "artist"].contains($0.kind) }
-            .filter { seen.insert($0.id).inserted }
-            .prefix(26).map { $0 }
+        return pool.filter { seen.insert("\($0.kind):\($0.id)").inserted }.prefix(26).map { $0 }
     }
 
     private func mergedSections(_ fresh: [MuzzaLiveSection], preserving old: [MuzzaLiveSection]) -> [MuzzaLiveSection] {

@@ -182,7 +182,7 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
         .distinctBy { it.songId }
         .mapNotNull { event ->
             songQueries.selectById(event.songId).executeAsOneOrNull()?.toModel()
-                ?.let { songToIosMediaItem(it) }
+                ?.let { songToIosMediaItem(it).copy(playedAt = event.timestamp) }
         }
     return IosBridgeResponse(
         items = liked,

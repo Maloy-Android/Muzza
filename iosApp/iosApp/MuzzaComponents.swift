@@ -235,9 +235,47 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
         if item.kind == "song" {
             Button { play(item) } label: { card(item, side: side, active: active) }
                 .buttonStyle(.plain)
+                .contextMenu { menu(item) }
         } else {
             NavigationLink(value: MuzzaCollectionRoute(item: item)) { card(item, side: side, active: active) }
                 .buttonStyle(.plain)
+                .contextMenu { menu(item) }
+        }
+    }
+
+    @ViewBuilder
+    private func menu(_ item: MuzzaLiveItem) -> some View {
+        Button { playback.startRadio(item) } label: {
+            Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+        }
+        Button { playback.enqueue(item, playNext: true) } label: {
+            Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
+        }
+        Button { playback.enqueue(item, playNext: false) } label: {
+            Label("Add to queue", systemImage: "text.badge.plus")
+        }
+        if item.kind == "song" {
+            Button { playback.toggleLike(item) } label: {
+                Label(playback.isLiked(item) ? "Remove like" : "Like",
+                      systemImage: playback.isLiked(item) ? "heart.slash" : "heart")
+            }
+            .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
+            Button {
+                if playback.isDownloaded(item) { Task { _ = await playback.removeDownload(item) } }
+                else { playback.download(item) }
+            } label: {
+                Label(playback.isDownloaded(item) ? "Remove download" : "Download", systemImage: "arrow.down.circle")
+            }
+        }
+        let targets = muzzaNavigationTargets(for: item)
+        if !targets.isEmpty {
+            Section("Navigate") {
+                ForEach(targets) { target in
+                    Button { randomRoute = MuzzaCollectionRoute(item: target.item) } label: {
+                        Label(target.title, systemImage: target.systemImage)
+                    }
+                }
+            }
         }
     }
 

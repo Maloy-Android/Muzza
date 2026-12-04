@@ -404,13 +404,53 @@ private struct MuzzaLibraryCategoryView: View {
             if sortedRecent.isEmpty {
                 MuzzaEmptyView(symbol: "clock", message: "No listening history yet.")
             } else {
-                ForEach(Array(sortedRecent.enumerated()), id: \.offset) { index, item in
-                    selectableSongRow(item: item, queue: sortedRecent, index: index)
+                let groups = historyGroups(sortedRecent)
+                ForEach(groups, id: \.title) { group in
+                    Text(group.title).font(.title2.bold()).foregroundStyle(Color.accentColor)
+                        .padding(.top, 8)
+                    ForEach(group.items) { item in
+                        if let index = sortedRecent.firstIndex(where: { $0.id == item.id }) {
+                            selectableSongRow(item: item, queue: sortedRecent, index: index)
+                        }
+                    }
                 }
             }
         case .stats:
             MuzzaListeningStatsView(playback: playback)
         }
+    }
+
+    private func historyGroups(_ items: [MuzzaLiveItem]) -> [(title: String, items: [MuzzaLiveItem])] {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        let calendar = Calendar.current
+        let now = Date()
+        func title(_ item: MuzzaLiveItem) -> String {
+            guard let raw = item.playedAt, let date = parser.date(from: String(raw.prefix(19))) else {
+                return NSLocalizedString("Earlier", comment: "")
+            }
+            let days = calendar.dateComponents(
+                [.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)
+            ).day ?? 0
+            switch days {
+            case ..<1: return NSLocalizedString("Today", comment: "")
+            case 1: return NSLocalizedString("Yesterday", comment: "")
+            case 2...6: return NSLocalizedString("This week", comment: "")
+            case 7...30: return NSLocalizedString("This month", comment: "")
+            default: return NSLocalizedString("Earlier", comment: "")
+            }
+        }
+        var result: [(title: String, items: [MuzzaLiveItem])] = []
+        for item in items {
+            let name = title(item)
+            if let index = result.firstIndex(where: { $0.title == name }) {
+                result[index].items.append(item)
+            } else {
+                result.append((name, [item]))
+            }
+        }
+        return result
     }
 
     @ViewBuilder

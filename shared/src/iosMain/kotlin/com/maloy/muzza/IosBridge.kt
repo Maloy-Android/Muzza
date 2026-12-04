@@ -92,6 +92,7 @@ data class IosMediaItem(
     val subscriberCountText: String? = null,
     val monthlyListenerCount: String? = null,
     val banner: String? = null,
+    val playedAt: String? = null,
 )
 
 @Serializable

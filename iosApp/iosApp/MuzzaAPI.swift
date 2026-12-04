@@ -29,6 +29,7 @@ struct MuzzaLiveItem: Codable, Identifiable, Hashable {
     var subscriberCountText: String? = nil
     var monthlyListenerCount: String? = nil
     var banner: String? = nil
+    var playedAt: String? = nil
 }
 
 struct MuzzaCollectionRoute: Identifiable, Hashable {

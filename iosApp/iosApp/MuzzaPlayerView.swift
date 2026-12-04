@@ -575,6 +575,7 @@ struct MuzzaSettingsView: View {
     @AppStorage("muzza.pauseSearchHistory") private var pauseSearchHistory = false
     @AppStorage("muzza.cacheMemoryMB") private var cacheMemoryMB = 16
     @AppStorage("muzza.cacheDiskMB") private var cacheDiskMB = 100
+    @State private var showListenTogether = false
     @State private var showBackupExporter = false
     @State private var showBackupImporter = false
     @State private var backupData = Data()
@@ -590,6 +591,11 @@ struct MuzzaSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Button { showListenTogether = true } label: {
+                        Label("Listen Together", systemImage: "person.2.wave.2")
+                    }
+                }
                 Section("Account") {
                     NavigationLink {
                         MuzzaAccountView(account: account, playback: playback)
@@ -730,6 +736,7 @@ struct MuzzaSettingsView: View {
             }
             .onChange(of: cacheMemoryMB) { _ in MuzzaCacheSettings.apply() }
             .onChange(of: cacheDiskMB) { _ in MuzzaCacheSettings.apply() }
+            .sheet(isPresented: $showListenTogether) { MuzzaListenTogetherView(playback: playback, account: account) }
             .navigationTitle("Settings")
             .task {
                 let settings = await UNUserNotificationCenter.current().notificationSettings()

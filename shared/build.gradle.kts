@@ -108,6 +108,7 @@ kotlin {
         iosMain.dependencies {
             // iOS Ktor engine
             implementation(libs.ktor.client.darwin)
+            implementation(libs.ktor.client.websockets)
 
             // SQLDelight iOS driver
             implementation(libs.sqldelight.native.driver)

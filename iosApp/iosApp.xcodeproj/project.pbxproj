@@ -15,6 +15,7 @@
 		B00006 /* MuzzaPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00008 /* MuzzaPlayback.swift */; };
 		B00007 /* MuzzaComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00009 /* MuzzaComponents.swift */; };
 		B00008 /* MuzzaLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00010 /* MuzzaLibraryView.swift */; };
+		B00LT1 /* MuzzaListenTogether.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00LT1 /* MuzzaListenTogether.swift */; };
 		B00009 /* MuzzaSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00011 /* MuzzaSearchView.swift */; };
 		B00010 /* MuzzaPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00012 /* MuzzaPlayerView.swift */; };
 		B00011 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = V00001 /* Localizable.strings */; };
@@ -55,6 +56,7 @@
 		A00008 /* MuzzaPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuzzaPlayback.swift; sourceTree = "<group>"; };
 		A00009 /* MuzzaComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuzzaComponents.swift; sourceTree = "<group>"; };
 		A00010 /* MuzzaLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuzzaLibraryView.swift; sourceTree = "<group>"; };
+		A00LT1 /* MuzzaListenTogether.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuzzaListenTogether.swift; sourceTree = "<group>"; };
 		A00011 /* MuzzaSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuzzaSearchView.swift; sourceTree = "<group>"; };
 		A00012 /* MuzzaPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuzzaPlayerView.swift; sourceTree = "<group>"; };
 		A00013 /* ru */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = ru.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -92,6 +94,7 @@
 				A00009,
 				A00010,
 				A00011,
+				A00LT1,
 				A00012,
 				V00001,
 				A00014,
@@ -173,6 +176,7 @@
 				B00007,
 				B00008,
 				B00009,
+				B00LT1,
 				B00010,
 				B00012,
 				B00013,

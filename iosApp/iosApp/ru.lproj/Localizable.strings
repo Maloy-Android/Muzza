@@ -127,3 +127,25 @@
 "Suggestions" = "Предложения";
 "Fill search field" = "Подставить в поиск";
 "Clear" = "Очистить";
+
+"Listen Together" = "Слушать вместе";
+"Username" = "Имя пользователя";
+"Server" = "Сервер";
+"Create room" = "Создать комнату";
+"Join room" = "Войти в комнату";
+"Room code" = "Код комнаты";
+"Auto-approve join requests" = "Автоодобрение заявок";
+"Auto-approve suggestions" = "Автоодобрение предложений";
+"Room" = "Комната";
+"You are the host" = "Вы хост";
+"You are a guest" = "Вы гость";
+"Waiting for buffering…" = "Ожидание буферизации…";
+"Join requests" = "Заявки на вход";
+"Participants" = "Участники";
+"(you)" = "(вы)";
+"offline" = "не в сети";
+"Make host" = "Сделать хостом";
+"Remove" = "Удалить";
+"Suggest current track" = "Предложить текущий трек";
+"Sync now" = "Синхронизировать";
+"Leave room" = "Покинуть комнату";

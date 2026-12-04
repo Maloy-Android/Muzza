@@ -1,0 +1,437 @@
+import Combine
+import Foundation
+import Shared
+import SwiftUI
+
+struct LtTrack: Codable, Hashable {
+    var id = ""
+    var title = ""
+    var artist = ""
+    var album = ""
+    var duration: Int64 = 0
+    var thumbnail = ""
+    var suggestedBy = ""
+}
+
+struct LtUser: Codable, Hashable, Identifiable {
+    let userId: String
+    let username: String
+    var isHost = false
+    var isConnected = true
+    var id: String { userId }
+}
+
+struct LtSuggestion: Codable, Hashable, Identifiable {
+    let suggestionId: String
+    let fromUserId: String
+    let fromUsername: String
+    let track: LtTrack
+    var id: String { suggestionId }
+}
+
+struct LtSnapshot: Codable {
+    var connection = "disconnected"
+    var role = "none"
+    var userId: String?
+    var roomCode: String?
+    var hostId: String?
+    var users: [LtUser] = []
+    var currentTrack: LtTrack?
+    var isPlaying = false
+    var position: Int64 = 0
+    var queue: [LtTrack] = []
+    var queueTitle: String?
+    var pendingJoins: [LtUser] = []
+    var pendingSuggestions: [LtSuggestion] = []
+    var bufferingUsers: [String] = []
+    var message: String?
+    var messageSeq = 0
+    var syncSeq = 0
+    var volume: Float = 1
+    var kicked = false
+}
+
+@MainActor
+final class MuzzaListenTogether: ObservableObject {
+    static let shared = MuzzaListenTogether()
+
+    @Published private(set) var state = LtSnapshot()
+    @Published var notice: String?
+    @AppStorage("muzza.lt.server") var serverURL = "wss://metroserverx.meowery.eu/ws" { willSet { objectWillChange.send() } }
+    @AppStorage("muzza.lt.username") var username = "" { willSet { objectWillChange.send() } }
+    @AppStorage("muzza.lt.autoApprove") var autoApprove = false { didSet { sendConfig() } }
+    @AppStorage("muzza.lt.autoApproveSuggestions") var autoApproveSuggestions = false { didSet { sendConfig() } }
+
+    var isActive: Bool { state.role != "none" }
+    var isHost: Bool { state.role == "host" }
+
+    private weak var playback: MuzzaPlayback?
+    private var bag = Set<AnyCancellable>()
+    private var lastSyncSeq = 0
+    private var lastMessageSeq = 0
+    private var heartbeat: Task<Void, Never>?
+    private var applyTask: Task<Void, Never>?
+    private var lastHostTrackId: String?
+    private var lastHostPlaying = false
+    private var lastHostPosition = 0.0
+    private var lastHostCheck = Date()
+    private let decoder = JSONDecoder()
+    private let encoder = JSONEncoder()
+
+    private init() {
+        IosListenTogetherKt.setIosListenTogetherListener { [weak self] raw in
+            Task { @MainActor in self?.receive(raw) }
+        }
+        sendConfig()
+    }
+
+    func attach(_ playback: MuzzaPlayback) {
+        guard self.playback !== playback else { return }
+        self.playback = playback
+        bag.removeAll()
+        playback.$current.dropFirst().sink { [weak self] _ in
+            Task { @MainActor in self?.hostTrackChanged() }
+        }.store(in: &bag)
+        playback.$isPlaying.dropFirst().sink { [weak self] _ in
+            Task { @MainActor in self?.hostPlayStateChanged() }
+        }.store(in: &bag)
+    }
+
+    private func command(_ fields: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: fields),
+              let text = String(data: data, encoding: .utf8) else { return }
+        IosListenTogetherKt.iosListenTogetherCommand(json: text)
+    }
+
+    private func sendConfig() {
+        command(["cmd": "config", "autoApprove": autoApprove, "autoApproveSuggestions": autoApproveSuggestions])
+    }
+
+    private func receive(_ raw: String) {
+        guard let value = try? decoder.decode(LtSnapshot.self, from: Data(raw.utf8)) else { return }
+        let wasActive = isActive
+        state = value
+        if value.messageSeq != lastMessageSeq {
+            lastMessageSeq = value.messageSeq
+            notice = value.message
+        }
+        if isHost && !wasActive || (isHost && heartbeat == nil) { startHeartbeat() }
+        if !isHost { stopHeartbeat() }
+        if value.syncSeq != lastSyncSeq {
+            lastSyncSeq = value.syncSeq
+            if value.role == "guest" { applyAsGuest(afterLoad: false) }
+        }
+    }
+
+    // MARK: Actions
+
+    func create() {
+        command(["cmd": "create", "url": serverURL, "username": effectiveName])
+    }
+
+    func join(code: String) {
+        command(["cmd": "join", "url": serverURL, "username": effectiveName, "roomCode": code])
+    }
+
+    func leave() {
+        stopHeartbeat()
+        command(["cmd": "leave"])
+    }
+
+    func approve(_ user: LtUser) { command(["cmd": "approve", "userId": user.userId]) }
+    func reject(_ user: LtUser) { command(["cmd": "reject", "userId": user.userId]) }
+    func kick(_ user: LtUser) { command(["cmd": "kick", "userId": user.userId]) }
+    func transfer(_ user: LtUser) { command(["cmd": "transfer", "userId": user.userId]) }
+    func approve(_ s: LtSuggestion) { command(["cmd": "approveSuggestion", "suggestionId": s.suggestionId]) }
+    func reject(_ s: LtSuggestion) { command(["cmd": "rejectSuggestion", "suggestionId": s.suggestionId]) }
+    func requestSync() { command(["cmd": "requestSync"]) }
+
+    func suggestCurrent() {
+        guard let item = playback?.current,
+              let data = try? encoder.encode(track(from: item)),
+              let obj = try? JSONSerialization.jsonObject(with: data) else { return }
+        command(["cmd": "suggest", "track": obj])
+    }
+
+    var effectiveName: String {
+        let name = username.trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? "Muzza user" : name
+    }
+
+    // MARK: Host
+
+    private func track(from item: MuzzaLiveItem) -> LtTrack {
+        LtTrack(
+            id: item.id,
+            title: item.title,
+            artist: item.artists?.map(\.name).joined(separator: ", ").nilIfEmpty ?? item.subtitle,
+            album: item.album?.title ?? "",
+            duration: Int64((item.duration ?? 180) * 1000),
+            thumbnail: item.thumbnail
+        )
+    }
+
+    private func item(from track: LtTrack) -> MuzzaLiveItem {
+        MuzzaLiveItem(
+            id: track.id,
+            title: track.title,
+            subtitle: track.artist,
+            thumbnail: track.thumbnail,
+            kind: "song",
+            params: nil,
+            explicit: nil,
+            duration: track.duration > 0 ? Int(track.duration / 1000) : nil,
+            entryId: nil,
+            downloadPath: nil,
+            remoteLiked: nil
+        )
+    }
+
+    private func sendPlayback(_ fields: [String: Any]) {
+        guard isHost else { return }
+        var f = fields
+        f["cmd"] = "playback"
+        command(f)
+    }
+
+    private func hostTrackChanged() {
+        guard isHost, let playback, let current = playback.current, current.id != lastHostTrackId else { return }
+        lastHostTrackId = current.id
+        let upcoming = playback.queue.dropFirst(playback.queueIndex + 1).prefix(50).map { track(from: $0) }
+        guard let trackObj = encodeObject(track(from: current)),
+              let queueObj = encodeObject(Array(upcoming)) else { return }
+        var f: [String: Any] = ["action": "change_track", "trackId": current.id, "track": trackObj, "queue": queueObj]
+        if let title = playback.queueTitle { f["queueTitle"] = title }
+        sendPlayback(f)
+        lastHostPosition = 0
+        lastHostCheck = Date()
+        if playback.isPlaying { hostPlayStateChanged(force: true) }
+    }
+
+    private func hostPlayStateChanged(force: Bool = false) {
+        guard isHost, let playback else { return }
+        if !force && playback.isPlaying == lastHostPlaying { return }
+        lastHostPlaying = playback.isPlaying
+        sendPlayback([
+            "action": playback.isPlaying ? "play" : "pause",
+            "trackId": playback.current?.id ?? "",
+            "position": Int64(playback.position * 1000),
+        ])
+        lastHostPosition = playback.position
+        lastHostCheck = Date()
+    }
+
+    private func startHeartbeat() {
+        heartbeat?.cancel()
+        lastHostTrackId = playback?.current?.id
+        lastHostPlaying = playback?.isPlaying ?? false
+        heartbeat = Task { @MainActor [weak self] in
+            var ticks = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, self.isHost, let playback = self.playback else { continue }
+                ticks += 1
+                let now = Date()
+                if playback.isPlaying {
+                    let expected = self.lastHostPosition + now.timeIntervalSince(self.lastHostCheck)
+                    if abs(playback.position - expected) > 2.5 {
+                        self.sendPlayback([
+                            "action": "seek",
+                            "trackId": playback.current?.id ?? "",
+                            "position": Int64(playback.position * 1000),
+                        ])
+                    } else if ticks % 8 == 0 {
+                        self.sendPlayback([
+                            "action": "play",
+                            "trackId": playback.current?.id ?? "",
+                            "position": Int64(playback.position * 1000),
+                        ])
+                    }
+                }
+                self.lastHostPosition = playback.position
+                self.lastHostCheck = now
+            }
+        }
+    }
+
+    private func stopHeartbeat() {
+        heartbeat?.cancel()
+        heartbeat = nil
+    }
+
+    private func encodeObject<T: Encodable>(_ value: T) -> Any? {
+        guard let data = try? encoder.encode(value) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
+    // MARK: Guest
+
+    private func applyAsGuest(afterLoad: Bool) {
+        guard let playback else { return }
+        let snap = state
+        guard let track = snap.currentTrack, !track.id.isEmpty else {
+            if playback.isPlaying { playback.pause() }
+            return
+        }
+        let target = Double(snap.position) / 1000
+        if playback.current?.id != track.id {
+            let queueItems = [item(from: track)] + snap.queue.map { item(from: $0) }
+            playback.play(queueItems[0], in: queueItems, startingAt: 0, queueTitle: snap.queueTitle)
+            applyTask?.cancel()
+            applyTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.command(["cmd": "bufferReady", "trackId": track.id])
+                self.applyAsGuest(afterLoad: true)
+            }
+            return
+        }
+        if abs(playback.position - target) > 1.5 || (!snap.isPlaying && afterLoad) {
+            playback.seek(to: target)
+        }
+        if snap.isPlaying && !playback.isPlaying {
+            playback.resume()
+        } else if !snap.isPlaying && playback.isPlaying {
+            playback.pause()
+        }
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+struct MuzzaListenTogetherView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var manager = MuzzaListenTogether.shared
+    @ObservedObject var playback: MuzzaPlayback
+    @ObservedObject var account: MuzzaAccount
+    @State private var code = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let notice = manager.notice {
+                    Section { Text(notice).foregroundStyle(.orange) }
+                }
+                if manager.isActive { room } else { lobby }
+            }
+            .navigationTitle("Listen Together")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .onAppear {
+                if manager.username.isEmpty, let name = account.profile?.name { manager.username = name }
+            }
+        }
+    }
+
+    private var lobby: some View {
+        Group {
+            Section("Username") {
+                TextField("Username", text: $manager.username)
+                    .textInputAutocapitalization(.never)
+            }
+            Section("Server") {
+                TextField("Server", text: $manager.serverURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Text(manager.state.connection).font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Create room") {
+                Button("Create room") { manager.create() }
+                Toggle("Auto-approve join requests", isOn: $manager.autoApprove)
+                Toggle("Auto-approve suggestions", isOn: $manager.autoApproveSuggestions)
+            }
+            Section("Join room") {
+                TextField("Room code", text: $code)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                Button("Join room") { manager.join(code: code.trimmingCharacters(in: .whitespaces)) }
+                    .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+    }
+
+    private var room: some View {
+        Group {
+            Section("Room") {
+                HStack {
+                    Text(manager.state.roomCode ?? "…").font(.title2.monospaced().bold())
+                    Spacer()
+                    Button {
+                        UIPasteboard.general.string = manager.state.roomCode
+                    } label: { Image(systemName: "doc.on.doc") }
+                        .buttonStyle(.borderless)
+                }
+                Text(manager.isHost ? "You are the host" : "You are a guest")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Text(manager.state.connection).font(.footnote).foregroundStyle(.secondary)
+                if let track = manager.state.currentTrack {
+                    VStack(alignment: .leading) {
+                        Text(track.title).font(.headline)
+                        Text(track.artist).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                if !manager.state.bufferingUsers.isEmpty {
+                    Text("Waiting for buffering…").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if manager.isHost, !manager.state.pendingJoins.isEmpty {
+                Section("Join requests") {
+                    ForEach(manager.state.pendingJoins) { user in
+                        HStack {
+                            Text(user.username)
+                            Spacer()
+                            Button { manager.approve(user) } label: { Image(systemName: "checkmark") }
+                                .buttonStyle(.borderless)
+                            Button(role: .destructive) { manager.reject(user) } label: { Image(systemName: "xmark") }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+            if manager.isHost, !manager.state.pendingSuggestions.isEmpty {
+                Section("Suggestions") {
+                    ForEach(manager.state.pendingSuggestions) { s in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(s.track.title)
+                                Text(s.fromUsername).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button { manager.approve(s) } label: { Image(systemName: "checkmark") }
+                                .buttonStyle(.borderless)
+                            Button(role: .destructive) { manager.reject(s) } label: { Image(systemName: "xmark") }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+            Section("Participants") {
+                ForEach(manager.state.users) { user in
+                    HStack {
+                        Image(systemName: user.isHost ? "crown.fill" : "person.fill")
+                        Text(user.username)
+                        if user.userId == manager.state.userId { Text("(you)").foregroundStyle(.secondary) }
+                        Spacer()
+                        if !user.isConnected { Text("offline").font(.footnote).foregroundStyle(.secondary) }
+                        if manager.isHost && user.userId != manager.state.userId {
+                            Menu {
+                                Button("Make host") { manager.transfer(user) }
+                                Button("Remove", role: .destructive) { manager.kick(user) }
+                            } label: { Image(systemName: "ellipsis.circle") }
+                        }
+                    }
+                }
+            }
+            Section {
+                if !manager.isHost {
+                    Button("Suggest current track") { manager.suggestCurrent() }
+                        .disabled(playback.current == nil)
+                    Button("Sync now") { manager.requestSync() }
+                }
+                Button("Leave room", role: .destructive) { manager.leave() }
+            }
+        }
+    }
+}

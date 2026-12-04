@@ -87,7 +87,7 @@ struct ContentView: View {
         }
         .tint(MuzzaAccent(rawValue: accentColor)?.color ?? MuzzaAccent.coral.color)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
-        .onAppear { MuzzaCacheSettings.apply() }
+        .onAppear { MuzzaCacheSettings.apply(); MuzzaListenTogether.shared.attach(playback) }
         .sheet(isPresented: $showSearch) { MuzzaSearchView(playback: playback) }
         .sheet(isPresented: $showSettings) { MuzzaSettingsView(playback: playback, account: account) }
         .fullScreenCover(isPresented: $showPlayer) { MuzzaPlayerView(playback: playback) }

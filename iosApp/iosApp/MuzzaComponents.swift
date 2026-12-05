@@ -122,7 +122,8 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
             .coordinateSpace(name: "muzzaTopBarScroll")
             .refreshable {
                 isRefreshing = true
-                await onRefresh?()
+                // Unstructured so SwiftUI re-rendering during the pull can't cancel the network requests.
+                if let onRefresh { await Task { await onRefresh() }.value }
                 isRefreshing = false
             }
             .onPreferenceChange(MuzzaScrollOffsetKey.self) { y in

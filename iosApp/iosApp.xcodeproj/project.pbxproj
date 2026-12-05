@@ -27,6 +27,7 @@
 		B00017 /* MuzzaDownloadStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00019 /* MuzzaDownloadStore.swift */; };
 		B00018 /* MuzzaQueueRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00020 /* MuzzaQueueRules.swift */; };
 		B00019 /* MuzzaPlaylistEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00021 /* MuzzaPlaylistEditorView.swift */; };
+		B00020 /* MuzzaMediaRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00022 /* MuzzaMediaRules.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -68,6 +69,7 @@
 		A00019 /* MuzzaDownloadStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuzzaDownloadStore.swift; sourceTree = "<group>"; };
 		A00020 /* MuzzaQueueRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuzzaQueueRules.swift; sourceTree = "<group>"; };
 		A00021 /* MuzzaPlaylistEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuzzaPlaylistEditorView.swift; sourceTree = "<group>"; };
+		A00022 /* MuzzaMediaRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuzzaMediaRules.swift; sourceTree = "<group>"; };
 		PROD001 /* iosApp.app */       = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -105,6 +107,7 @@
 				A00019,
 				A00020,
 				A00021,
+				A00022,
 			);
 			path = iosApp;
 			sourceTree = "<group>";
@@ -186,6 +189,7 @@
 				B00017,
 				B00018,
 				B00019,
+				B00020,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

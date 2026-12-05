@@ -123,6 +123,24 @@ struct MuzzaPlayerView: View {
                         if let item = playback.current {
                             MuzzaArtwork(item: item, size: max(0, min(geometry.size.width - 48, 420)))
                                 .padding(.vertical, 12)
+                                .contentShape(Rectangle())
+                                .simultaneousGesture(
+                                    DragGesture(minimumDistance: 28)
+                                        .onEnded { value in
+                                            let horizontal = value.translation.width
+                                            guard abs(horizontal) > 60,
+                                                  abs(horizontal) > abs(value.translation.height) else { return }
+                                            if horizontal < 0 {
+                                                if playback.canAdvance { playback.next() }
+                                            } else {
+                                                playback.previous()
+                                            }
+                                        }
+                                )
+                                .accessibilityAction(named: "Previous track") { playback.previous() }
+                                .accessibilityAction(named: "Next track") {
+                                    if playback.canAdvance { playback.next() }
+                                }
                             HStack(alignment: .center) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     if let album = item.album {
@@ -576,6 +594,7 @@ struct MuzzaSettingsView: View {
     @AppStorage("muzza.cacheMemoryMB") private var cacheMemoryMB = 16
     @AppStorage("muzza.cacheDiskMB") private var cacheDiskMB = 100
     @AppStorage("muzza.audioCacheMB") private var audioCacheMB = 512
+    @AppStorage("muzza.crossfadeSeconds") private var crossfadeSeconds = 0
     @State private var showListenTogether = false
     @State private var showBackupExporter = false
     @State private var showBackupImporter = false
@@ -673,6 +692,15 @@ struct MuzzaSettingsView: View {
                             Text("1.75x").tag(1.75)
                             Text("2x").tag(2.0)
                         }
+                        Picker("Crossfade", selection: $crossfadeSeconds) {
+                            Text("Off").tag(0)
+                            Text("3 seconds").tag(3)
+                            Text("5 seconds").tag(5)
+                            Text("8 seconds").tag(8)
+                            Text("12 seconds").tag(12)
+                        }
+                        Text("Blend the end of one song into the next.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("Recommendations") {
                         Button("Reset local recommendation state", role: .destructive) {
@@ -811,6 +839,7 @@ struct MuzzaSettingsView: View {
             }
             .onChange(of: cacheMemoryMB) { _ in MuzzaCacheSettings.apply() }
             .onChange(of: cacheDiskMB) { _ in MuzzaCacheSettings.apply() }
+            .onChange(of: crossfadeSeconds) { _ in playback.crossfadeSettingChanged() }
             .sheet(isPresented: $showListenTogether) { MuzzaListenTogetherView(playback: playback, account: account) }
             .navigationTitle("Settings")
             .task {

@@ -1,0 +1,79 @@
+import Foundation
+
+enum MuzzaMediaRules {
+    static func albumArtists<Artist>(
+        explicit: [Artist]?,
+        trackArtists: [[Artist]],
+        key: (Artist) -> String
+    ) -> [Artist] {
+        let uniqueExplicit = unique(explicit ?? [], key: key)
+        if !uniqueExplicit.isEmpty { return uniqueExplicit }
+
+        let credits = trackArtists.filter { !$0.isEmpty }
+        guard let first = credits.first else { return [] }
+        let commonKeys = credits.dropFirst().map { Set($0.map(key)) }
+        let shared = first.filter { artist in
+            commonKeys.allSatisfy { $0.contains(key(artist)) }
+        }
+        return unique(shared.isEmpty ? first : shared, key: key)
+    }
+
+    static func searchMatches(
+        query: String,
+        title: String,
+        subtitle: String,
+        credits: [String] = []
+    ) -> Bool {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return true }
+        return ([title, subtitle] + credits).contains {
+            $0.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
+
+    static func topItems<Item>(
+        from items: [Item],
+        id: (Item) -> String?,
+        title: (Item) -> String,
+        limit: Int = 5
+    ) -> [(item: Item, count: Int)] {
+        var counts: [String: Int] = [:]
+        var firstItems: [String: Item] = [:]
+        for item in items {
+            guard let key = id(item), !key.isEmpty else { continue }
+            counts[key, default: 0] += 1
+            if firstItems[key] == nil { firstItems[key] = item }
+        }
+        return counts.compactMap { key, count in
+            firstItems[key].map { (item: $0, count: count) }
+        }
+        .sorted {
+            if $0.count != $1.count { return $0.count > $1.count }
+            let titleOrder = title($0.item).localizedCaseInsensitiveCompare(title($1.item))
+            if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
+            return (id($0.item) ?? "") < (id($1.item) ?? "")
+        }
+        .prefix(max(0, limit))
+        .map { $0 }
+    }
+
+    static func crossfadeGains(progress: Double) -> (outgoing: Double, incoming: Double) {
+        let bounded = min(max(progress.isFinite ? progress : 0, 0), 1)
+        let angle = bounded * .pi / 2
+        return (cos(angle), sin(angle))
+    }
+
+    static func crossfadeDuration(seconds: Int) -> Double {
+        Double(min(max(seconds, 0), 12))
+    }
+
+    static func isValidCachedFile(indexedSize: Int64, fileSize: Int64?) -> Bool {
+        guard let fileSize else { return false }
+        return indexedSize > 0 && fileSize == indexedSize
+    }
+
+    private static func unique<Item>(_ items: [Item], key: (Item) -> String) -> [Item] {
+        var seen = Set<String>()
+        return items.filter { seen.insert(key($0)).inserted }
+    }
+}

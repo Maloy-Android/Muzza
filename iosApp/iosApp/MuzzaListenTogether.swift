@@ -149,11 +149,24 @@ final class MuzzaListenTogether: ObservableObject {
     // MARK: Actions
 
     func create() {
+        guard !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            notice = "Enter the Listen Together server URL."
+            return
+        }
         command(["cmd": "create", "url": serverURL, "username": effectiveName])
     }
 
     func join(code: String) {
-        command(["cmd": "join", "url": serverURL, "username": effectiveName, "roomCode": code])
+        let roomCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !roomCode.isEmpty else {
+            notice = "Enter a room code."
+            return
+        }
+        guard !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            notice = "Enter the Listen Together server URL."
+            return
+        }
+        command(["cmd": "join", "url": serverURL, "username": effectiveName, "roomCode": roomCode])
     }
 
     func leave() {
@@ -219,16 +232,23 @@ final class MuzzaListenTogether: ObservableObject {
 
     private func upcomingTracks() -> [LtTrack] {
         guard let playback else { return [] }
-        return playback.queue.dropFirst(playback.queueIndex + 1).prefix(50).map { track(from: $0) }
+        let start = playback.current == nil ? playback.queueIndex : playback.queueIndex + 1
+        return playback.queue.dropFirst(start).prefix(50).map { track(from: $0) }
     }
 
     private func hostQueueChanged() {
-        guard isHost, playback?.current != nil, let queueObj = encodeObject(upcomingTracks()) else { return }
-        sendPlayback(["action": "sync_queue", "queue": queueObj])
+        guard isHost, let playback, let queueObj = encodeObject(upcomingTracks()) else { return }
+        var fields: [String: Any] = ["action": "sync_queue", "queue": queueObj]
+        if let title = playback.queueTitle { fields["queueTitle"] = title }
+        sendPlayback(fields)
     }
 
     private func pushHostState() {
-        guard isHost, let playback, let current = playback.current else { return }
+        guard isHost, let playback else { return }
+        guard playback.current != nil else {
+            hostQueueChanged()
+            return
+        }
         lastHostTrackId = nil
         hostTrackChanged()
         if playback.isPlaying { hostPlayStateChanged(force: true) }
@@ -311,6 +331,10 @@ final class MuzzaListenTogether: ObservableObject {
         guard let playback else { return }
         let snap = state
         guard let track = snap.currentTrack, !track.id.isEmpty else {
+            playback.replaceQueueWithoutCurrent(
+                with: snap.queue.map { item(from: $0) },
+                title: snap.queueTitle
+            )
             if playback.isPlaying { playback.pause() }
             return
         }
@@ -399,12 +423,13 @@ struct MuzzaListenTogetherView: View {
         Group {
             Section("Room") {
                 HStack {
-                    Text(manager.state.roomCode ?? "…").font(.title2.monospaced().bold())
+                    Text(displayRoomCode).font(.title2.monospaced().bold())
                     Spacer()
                     Button {
                         UIPasteboard.general.string = manager.state.roomCode
                     } label: { Image(systemName: "doc.on.doc") }
                         .buttonStyle(.borderless)
+                        .disabled(displayRoomCode == "Waiting for room code…")
                 }
                 Text(manager.isHost ? "You are the host" : "You are a guest")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -449,6 +474,7 @@ struct MuzzaListenTogetherView: View {
                         }
                     }
                 }
+
             }
             Section("Participants") {
                 ForEach(manager.state.users) { user in
@@ -476,5 +502,10 @@ struct MuzzaListenTogetherView: View {
                 Button("Leave room", role: .destructive) { manager.leave() }
             }
         }
+    }
+
+    private var displayRoomCode: String {
+        let code = manager.state.roomCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return code.isEmpty ? "Waiting for room code…" : code
     }
 }

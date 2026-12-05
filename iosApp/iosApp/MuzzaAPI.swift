@@ -458,12 +458,41 @@ enum MuzzaAudioCache {
     static var totalSize: Int64 { index.values.reduce(0) { $0 + $1.size } }
 
     static func cachedURL(for id: String) -> URL? {
-        guard var entry = index[id], let url = fileURL(id), FileManager.default.fileExists(atPath: url.path) else {
+        guard var entry = index[id], let url = fileURL(id) else { return nil }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            forgetStaleEntry(id)
+            return nil
+        }
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+            guard MuzzaMediaRules.isValidCachedFile(indexedSize: entry.size, fileSize: size) else {
+                forgetStaleEntry(id)
+                return nil
+            }
+        } catch {
+            NSLog("Muzza could not verify cached audio %@: %@", id, error.localizedDescription)
+            forgetStaleEntry(id)
             return nil
         }
         entry.lastUsed = Date().timeIntervalSince1970
         index[id] = entry
         return url
+    }
+
+    private static func forgetStaleEntry(_ id: String) {
+        if let url = fileURL(id) {
+            do {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            } catch {
+                NSLog("Muzza could not remove invalid cached audio %@: %@", id, error.localizedDescription)
+            }
+        }
+        var value = index
+        value[id] = nil
+        index = value
     }
 
     static func clear() {

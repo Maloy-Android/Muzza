@@ -29,6 +29,12 @@ private struct MuzzaBackupSnapshot: Codable {
     let recentPlayedAt: [String: Double]
 }
 
+private struct MuzzaPlayEvent: Codable {
+    let item: MuzzaLiveItem
+    let playlistID: String?
+    let playedAt: Date
+}
+
 struct MuzzaQueueEntry: Identifiable {
     let id: UUID
     let item: MuzzaLiveItem
@@ -48,6 +54,11 @@ final class MuzzaPlaybackProgress: ObservableObject {
 
 @MainActor
 final class MuzzaPlayback: ObservableObject {
+    private struct PreparedAudioAsset {
+        let asset: AVURLAsset
+        let loader: MuzzaResourceLoader?
+    }
+
     @Published private(set) var current: MuzzaLiveItem?
     @Published private(set) var isPlaying = false
     @Published private(set) var isLoadingAudio = false
@@ -84,10 +95,16 @@ final class MuzzaPlayback: ObservableObject {
     @Published var libraryError: String?
     @Published var message: String?
 
-    private let player = AVPlayer()
+    private let primaryPlayer = AVPlayer()
+    private let secondaryPlayer = AVPlayer()
+    private var usesSecondaryPlayer = false
+    private var player: AVPlayer { usesSecondaryPlayer ? secondaryPlayer : primaryPlayer }
+    private var standbyPlayer: AVPlayer { usesSecondaryPlayer ? primaryPlayer : secondaryPlayer }
     private var playbackTask: Task<Void, Never>?
     private var radioTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
+    private var crossfadeTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
     private var sleepAtTrackEnd = false
     private var downloadTasks: [String: Task<Void, Never>] = [:]
     private var playbackID = UUID()
@@ -97,7 +114,16 @@ final class MuzzaPlayback: ObservableObject {
     private var originalQueue: [MuzzaLiveItem] = []
     private var originalTokens: [UUID] = []
     private var queueIdentity = UUID()
-    private var queueRevision = 0
+    private var queueRevision = 0 {
+        didSet {
+            guard queueRevision != oldValue else { return }
+            Task { @MainActor [weak self] in
+                await Task.yield()
+                self?.cancelCrossfade(resetIncoming: true)
+                self?.prefetchNextTrack()
+            }
+        }
+    }
     private var radioEndpoint: MuzzaRadioEndpoint?
     private var radioContinuation: String?
     private var pendingRadioAdvance: UUID?
@@ -105,19 +131,30 @@ final class MuzzaPlayback: ObservableObject {
     private var libraryRevision = 0
     private var recentRevision = 0
     private var recentPlayedAt: [String: Date] = [:]
+    @Published private var playEvents: [MuzzaPlayEvent] = []
     private var resourceLoader: MuzzaResourceLoader?
     private var itemObservation: NSKeyValueObservation?
     private var playerObservation: NSKeyValueObservation?
     private var timeObserver: Any?
+    private weak var timeObserverPlayer: AVPlayer?
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
     private var audioRouteObserver: NSObjectProtocol?
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private static let nowPlayingArtworkCache = NSCache<NSString, UIImage>()
+    private static let playEventsKey = "muzza.playEvents"
     private var nowPlayingArtworkTask: Task<Void, Never>?
     private var nowPlayingArtworkKey: String?
+    private var prefetchedTrackID: String?
+    private var prefetchedQueueRevision = -1
+    private var prefetchedResourceLoader: MuzzaResourceLoader?
+    private var isCrossfading = false
 
     init() {
+        if let data = UserDefaults.standard.data(forKey: Self.playEventsKey),
+           let events = try? JSONDecoder().decode([MuzzaPlayEvent].self, from: data) {
+            playEvents = events
+        }
         NotificationCenter.default.addObserver(forName: MuzzaLocalLibrary.didChange, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.localSongs = MuzzaLocalLibrary.items }
         }
@@ -152,13 +189,16 @@ final class MuzzaPlayback: ObservableObject {
     deinit {
         playbackTask?.cancel()
         radioTask?.cancel()
+        crossfadeTask?.cancel()
+        prefetchTask?.cancel()
         for task in downloadTasks.values { task.cancel() }
-        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        if let timeObserver, let timeObserverPlayer { timeObserverPlayer.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
         if let audioRouteObserver { NotificationCenter.default.removeObserver(audioRouteObserver) }
         for (command, target) in remoteTargets { command.removeTarget(target) }
         resourceLoader?.invalidate()
+        prefetchedResourceLoader?.invalidate()
     }
 
     func isLiked(_ item: MuzzaLiveItem) -> Bool {
@@ -277,9 +317,30 @@ final class MuzzaPlayback: ObservableObject {
         let cleared = await changeLibrary { try await MuzzaAPI.clearHistory() }
         if cleared {
             recentPlayedAt.removeAll()
+            playEvents.removeAll()
             UserDefaults.standard.removeObject(forKey: "muzza.recentPlayedAt")
+            UserDefaults.standard.removeObject(forKey: Self.playEventsKey)
         }
         return cleared
+    }
+
+    func statisticsItems(withinDays days: Int?) -> [MuzzaLiveItem] {
+        let cutoff = days.map { Date().addingTimeInterval(-Double($0 * 24 * 60 * 60)) }
+        return playEvents
+            .filter { event in
+                if let cutoff = cutoff, event.playedAt < cutoff { return false }
+                return true
+            }
+            .map(\.item)
+    }
+
+    func statisticsPlaylistCounts(withinDays days: Int?) -> [String: Int] {
+        let cutoff = days.map { Date().addingTimeInterval(-Double($0 * 24 * 60 * 60)) }
+        return playEvents.reduce(into: [:]) { counts, event in
+            if let cutoff = cutoff, event.playedAt < cutoff { return }
+            guard let playlistID = event.playlistID else { return }
+            counts[playlistID, default: 0] += 1
+        }
     }
 
     func recentItems(withinDays days: Int?) -> [MuzzaLiveItem] {
@@ -588,7 +649,10 @@ final class MuzzaPlayback: ObservableObject {
     func setVolume(_ value: Double) {
         guard value.isFinite else { return }
         volume = min(max(value, 0), 1)
-        player.volume = Float(volume)
+        if !isCrossfading {
+            player.volume = Float(volume)
+            standbyPlayer.volume = 0
+        }
     }
 
     func setPlaybackRate(_ value: Double) {
@@ -1116,6 +1180,22 @@ final class MuzzaPlayback: ObservableObject {
         persistQueue()
     }
 
+    func replaceQueueWithoutCurrent(with items: [MuzzaLiveItem], title: String?) {
+        let songs = items.filter { $0.kind == "song" }
+        if current == nil, queueTitle == title, queue.map(\.id) == songs.map(\.id) { return }
+        cancelRadio()
+        stopCurrentItem()
+        queue = songs
+        queueTokens = queue.map { _ in UUID() }
+        originalQueue = queue
+        originalTokens = queueTokens
+        queueIndex = 0
+        queueTitle = title
+        current = nil
+        updateNowPlaying()
+        persistQueue()
+    }
+
     func moveQueue(from offsets: IndexSet, to destination: Int) {
         guard !offsets.isEmpty, offsets.allSatisfy({ queue.indices.contains($0) }),
               destination >= 0, destination <= queue.count, queue.count == queueTokens.count,
@@ -1225,6 +1305,7 @@ final class MuzzaPlayback: ObservableObject {
 
     func pause() {
         pendingRadioAdvance = nil
+        if isCrossfading { cancelCrossfade(resetIncoming: true) }
         if isLoadingAudio {
             stopCurrentItem()
         } else {
@@ -1443,16 +1524,22 @@ final class MuzzaPlayback: ObservableObject {
 
     private func stopCurrentItem() {
         playbackTask?.cancel()
+        prefetchTask?.cancel()
+        crossfadeTask?.cancel()
+        prefetchTask = nil
+        crossfadeTask = nil
+        isCrossfading = false
+        clearPrefetchedTrack()
         playbackID = UUID()
         player.pause()
         player.replaceCurrentItem(with: nil)
+        standbyPlayer.pause()
+        standbyPlayer.replaceCurrentItem(with: nil)
+        player.volume = Float(volume)
+        standbyPlayer.volume = 0
         resourceLoader?.invalidate()
         resourceLoader = nil
-        itemObservation = nil
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
-        endObserver = nil
-        failureObserver = nil
+        clearItemObservers()
         isLoadingAudio = false
         isPlaying = false
         progress.update(position: 0, duration: 0)
@@ -1474,48 +1561,21 @@ final class MuzzaPlayback: ObservableObject {
 
         playbackTask = Task {
             do {
-                let isLocal = MuzzaLocalLibrary.isLocal(item)
-                var download: MuzzaLiveResponse?
-                if !isLocal { download = try await MuzzaAPI.downloadInfo(id: item.id) }
+                let prepared = try await prepareAudioAsset(for: item)
                 guard !Task.isCancelled, id == playbackID else { return }
-                let asset: AVURLAsset
-                if isLocal {
-                    guard let local = MuzzaLocalLibrary.fileURL(for: item.id) else { throw MuzzaDownloadError.missingFile }
-                    asset = AVURLAsset(url: local)
-                } else if let stored = download?.items.first {
-                    guard let filename = stored.downloadPath else { throw MuzzaDownloadError.missingFile }
-                    asset = AVURLAsset(url: try MuzzaDownloadStore.existingFileURL(for: filename))
-                } else if let cached = MuzzaAudioCache.cachedURL(for: item.id) {
-                    asset = AVURLAsset(url: cached)
-                } else {
-                    let response = try await MuzzaAPI.audio(for: item)
-                    guard !Task.isCancelled, id == playbackID else { return }
-                    guard let rawURL = response.audioUrl, let url = URL(string: rawURL),
-                          url.scheme?.lowercased() == "https" else {
-                        throw MuzzaAPIError.invalidAudioURL
-                    }
-                    MuzzaAudioCache.store(item, url: url, headers: response.headers, expectedLength: response.contentLength)
-                    let userAgent = response.headers.first { $0.key.lowercased() == "user-agent" }?.value
-                    let needsHeaders = response.headers.keys.contains { $0.lowercased() != "user-agent" }
-                    if needsHeaders {
-                        let loader = MuzzaResourceLoader(url: url, headers: response.headers)
-                        asset = try loader.makeAsset()
-                        resourceLoader = loader
-                    } else if let userAgent {
-                        asset = AVURLAsset(url: url, options: [AVURLAssetHTTPUserAgentKey: userAgent])
-                    } else {
-                        asset = AVURLAsset(url: url)
-                    }
-                }
+                resourceLoader = prepared.loader
                 try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
                 try AVAudioSession.sharedInstance().setActive(true)
-                let playerItem = AVPlayerItem(asset: asset)
+                let playerItem = AVPlayerItem(asset: prepared.asset)
                 if let duration = item.duration, duration > 0 {
                     playerItem.forwardPlaybackEndTime = CMTime(seconds: Double(duration), preferredTimescale: 600)
                 }
                 observe(playerItem, playbackID: id)
+                player.volume = Float(volume)
+                standbyPlayer.volume = 0
                 player.replaceCurrentItem(with: playerItem)
                 player.playImmediately(atRate: Float(playbackRate))
+                prefetchNextTrack()
             } catch {
                 guard !Task.isCancelled, id == playbackID else { return }
                 isLoadingAudio = false
@@ -1531,6 +1591,234 @@ final class MuzzaPlayback: ObservableObject {
         }
     }
 
+    private func prepareAudioAsset(for item: MuzzaLiveItem) async throws -> PreparedAudioAsset {
+        if MuzzaLocalLibrary.isLocal(item) {
+            guard let local = MuzzaLocalLibrary.fileURL(for: item.id) else { throw MuzzaDownloadError.missingFile }
+            return PreparedAudioAsset(asset: AVURLAsset(url: local), loader: nil)
+        }
+        if let cached = MuzzaAudioCache.cachedURL(for: item.id) {
+            return PreparedAudioAsset(asset: AVURLAsset(url: cached), loader: nil)
+        }
+        let download = try await MuzzaAPI.downloadInfo(id: item.id)
+        if let stored = download.items.first {
+            guard let filename = stored.downloadPath else { throw MuzzaDownloadError.missingFile }
+            return PreparedAudioAsset(
+                asset: AVURLAsset(url: try MuzzaDownloadStore.existingFileURL(for: filename)),
+                loader: nil
+            )
+        }
+        let response = try await MuzzaAPI.audio(for: item)
+        guard let rawURL = response.audioUrl, let url = URL(string: rawURL),
+              url.scheme?.lowercased() == "https" else {
+            throw MuzzaAPIError.invalidAudioURL
+        }
+        MuzzaAudioCache.store(item, url: url, headers: response.headers, expectedLength: response.contentLength)
+        let userAgent = response.headers.first { $0.key.lowercased() == "user-agent" }?.value
+        let needsHeaders = response.headers.keys.contains { $0.lowercased() != "user-agent" }
+        if needsHeaders {
+            let loader = MuzzaResourceLoader(url: url, headers: response.headers)
+            return PreparedAudioAsset(asset: try loader.makeAsset(), loader: loader)
+        }
+        if let userAgent {
+            return PreparedAudioAsset(
+                asset: AVURLAsset(url: url, options: [AVURLAssetHTTPUserAgentKey: userAgent]),
+                loader: nil
+            )
+        }
+        return PreparedAudioAsset(asset: AVURLAsset(url: url), loader: nil)
+    }
+
+    private var configuredCrossfadeDuration: Double {
+        MuzzaMediaRules.crossfadeDuration(
+            seconds: UserDefaults.standard.integer(forKey: "muzza.crossfadeSeconds")
+        )
+    }
+
+    func crossfadeSettingChanged() {
+        if configuredCrossfadeDuration == 0 {
+            cancelCrossfade(resetIncoming: true)
+            prefetchTask?.cancel()
+            prefetchTask = nil
+            clearPrefetchedTrack()
+        } else {
+            prefetchNextTrack()
+        }
+    }
+
+    private func nextTrackIndexForCrossfade() -> Int? {
+        guard repeatMode != .one else { return nil }
+        return MuzzaQueueRules.nextIndex(
+            current: queueIndex, count: queue.count, repeatMode: repeatMode, automatic: true
+        )
+    }
+
+    private func clearPrefetchedTrack() {
+        prefetchedResourceLoader?.invalidate()
+        prefetchedResourceLoader = nil
+        prefetchedTrackID = nil
+        prefetchedQueueRevision = -1
+        standbyPlayer.pause()
+        standbyPlayer.replaceCurrentItem(with: nil)
+        standbyPlayer.volume = 0
+    }
+
+    private func prefetchNextTrack() {
+        guard configuredCrossfadeDuration > 0,
+              let index = nextTrackIndexForCrossfade(),
+              queue.indices.contains(index) else {
+            prefetchTask?.cancel()
+            prefetchTask = nil
+            clearPrefetchedTrack()
+            return
+        }
+        let next = queue[index]
+        guard prefetchedTrackID != next.id || prefetchedQueueRevision != queueRevision else { return }
+        prefetchTask?.cancel()
+        clearPrefetchedTrack()
+        let expectedPlaybackID = playbackID
+        let expectedQueueRevision = queueRevision
+        prefetchTask = Task { @MainActor in
+            do {
+                let prepared = try await prepareAudioAsset(for: next)
+                guard !Task.isCancelled,
+                      playbackID == expectedPlaybackID,
+                      queueRevision == expectedQueueRevision,
+                      nextTrackIndexForCrossfade() == index,
+                      queue.indices.contains(index),
+                      queue[index].id == next.id else {
+                    prepared.loader?.invalidate()
+                    return
+                }
+                let playable = try await prepared.asset.load(.isPlayable)
+                guard playable, !Task.isCancelled,
+                      playbackID == expectedPlaybackID,
+                      queueRevision == expectedQueueRevision else {
+                    prepared.loader?.invalidate()
+                    return
+                }
+                let item = AVPlayerItem(asset: prepared.asset)
+                if let duration = next.duration, duration > 0 {
+                    item.forwardPlaybackEndTime = CMTime(seconds: Double(duration), preferredTimescale: 600)
+                }
+                standbyPlayer.replaceCurrentItem(with: item)
+                standbyPlayer.volume = 0
+                prefetchedTrackID = next.id
+                prefetchedQueueRevision = expectedQueueRevision
+                prefetchedResourceLoader = prepared.loader
+            } catch {
+                guard !Task.isCancelled, playbackID == expectedPlaybackID else { return }
+                NSLog("Muzza could not prepare the next track for crossfade: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    private func beginCrossfadeIfNeeded(position: Double, duration: Double) {
+        let fadeDuration = min(configuredCrossfadeDuration, duration / 2)
+        guard !isCrossfading, !sleepAtTrackEnd, !MuzzaListenTogether.shared.isActive,
+              isPlaying, duration > 1, fadeDuration > 0,
+              position >= duration - fadeDuration,
+              let index = nextTrackIndexForCrossfade(),
+              queue.indices.contains(index),
+              prefetchedTrackID == queue[index].id,
+              prefetchedQueueRevision == queueRevision,
+              standbyPlayer.currentItem != nil else { return }
+
+        let expectedPlaybackID = playbackID
+        let expectedQueueRevision = queueRevision
+        let expectedTrackID = queue[index].id
+        let steps = max(1, Int(fadeDuration * 20))
+        isCrossfading = true
+        standbyPlayer.seek(to: .zero)
+        standbyPlayer.volume = 0
+        standbyPlayer.playImmediately(atRate: Float(playbackRate))
+        crossfadeTask = Task { @MainActor in
+            for step in 1...steps {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard !Task.isCancelled, playbackID == expectedPlaybackID,
+                      queueRevision == expectedQueueRevision, isCrossfading else { return }
+                let gains = MuzzaMediaRules.crossfadeGains(progress: Double(step) / Double(steps))
+                player.volume = Float(volume * gains.outgoing)
+                standbyPlayer.volume = Float(volume * gains.incoming)
+            }
+            guard !Task.isCancelled else { return }
+            finishCrossfade(
+                to: index,
+                trackID: expectedTrackID,
+                playbackID: expectedPlaybackID,
+                queueRevision: expectedQueueRevision
+            )
+        }
+    }
+
+    private func finishCrossfade(
+        to index: Int,
+        trackID: String,
+        playbackID expectedPlaybackID: UUID,
+        queueRevision expectedQueueRevision: Int
+    ) {
+        guard playbackID == expectedPlaybackID,
+              queueRevision == expectedQueueRevision,
+              queue.indices.contains(index),
+              queue[index].id == trackID,
+              prefetchedTrackID == trackID,
+              let incomingItem = standbyPlayer.currentItem else {
+            cancelCrossfade(resetIncoming: true)
+            return
+        }
+        let outgoingPlayer = player
+        let incomingLoader = prefetchedResourceLoader
+        clearItemObservers()
+        usesSecondaryPlayer.toggle()
+        outgoingPlayer.pause()
+        outgoingPlayer.replaceCurrentItem(with: nil)
+        outgoingPlayer.volume = Float(volume)
+        resourceLoader?.invalidate()
+        resourceLoader = incomingLoader
+        prefetchedResourceLoader = nil
+        prefetchedTrackID = nil
+        prefetchedQueueRevision = -1
+        isCrossfading = false
+        crossfadeTask = nil
+        queueIndex = index
+        queueRevision += 1
+        current = queue[index]
+        playbackID = UUID()
+        finishedPlaybackID = nil
+        recordedPlaybackID = nil
+        isLoadingAudio = false
+        player.volume = Float(volume)
+        let seconds = player.currentTime().seconds
+        progress.update(
+            position: seconds.isFinite ? max(0, seconds) : 0,
+            duration: Double(current?.duration ?? 0)
+        )
+        observe(incomingItem, playbackID: playbackID)
+        observePlayer()
+        persistQueue()
+        updateNowPlaying()
+    }
+
+    private func cancelCrossfade(resetIncoming: Bool) {
+        crossfadeTask?.cancel()
+        crossfadeTask = nil
+        isCrossfading = false
+        player.volume = Float(volume)
+        if resetIncoming {
+            standbyPlayer.pause()
+            standbyPlayer.seek(to: .zero)
+            standbyPlayer.volume = 0
+        }
+    }
+
+    private func clearItemObservers() {
+        itemObservation?.invalidate()
+        itemObservation = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
+        endObserver = nil
+        failureObserver = nil
+    }
+
     private func observe(_ item: AVPlayerItem, playbackID id: UUID) {
         itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor in
@@ -1540,6 +1828,7 @@ final class MuzzaPlayback: ObservableObject {
                     self.isLoadingAudio = false
                 case .failed:
                     self.isLoadingAudio = false
+                    self.cancelCrossfade(resetIncoming: true)
                     self.player.pause()
                     self.player.replaceCurrentItem(with: nil)
                     self.resourceLoader?.invalidate()
@@ -1570,6 +1859,7 @@ final class MuzzaPlayback: ObservableObject {
             Task { @MainActor in
                 guard let self, self.playbackID == id, self.player.currentItem === item else { return }
                 self.isLoadingAudio = false
+                self.cancelCrossfade(resetIncoming: true)
                 self.player.pause()
                 self.player.replaceCurrentItem(with: nil)
                 self.resourceLoader?.invalidate()
@@ -1585,9 +1875,17 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     private func observePlayer() {
-        playerObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+        playerObservation?.invalidate()
+        playerObservation = nil
+        if let timeObserver, let timeObserverPlayer {
+            timeObserverPlayer.removeTimeObserver(timeObserver)
+        }
+        timeObserver = nil
+        timeObserverPlayer = nil
+        let observedPlayer = player
+        playerObservation = observedPlayer.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.player === observedPlayer else { return }
                 self.isPlaying = player.timeControlStatus == .playing
                 if self.isPlaying, self.recordedPlaybackID != self.playbackID, let item = self.current {
                     self.recordedPlaybackID = self.playbackID
@@ -1596,15 +1894,15 @@ final class MuzzaPlayback: ObservableObject {
                 self.updateNowPlaying()
             }
         }
-        timeObserver = player.addPeriodicTimeObserver(
+        timeObserver = observedPlayer.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main
         ) { [weak self] time in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.player === observedPlayer else { return }
                 let seconds = time.seconds
                 let position = seconds.isFinite ? max(0, seconds) : 0
                 let metadataDuration = Double(self.current?.duration ?? 0)
-                let streamDuration = self.player.currentItem?.duration.seconds ?? 0
+                let streamDuration = observedPlayer.currentItem?.duration.seconds ?? 0
                 let duration = metadataDuration > 0
                     ? metadataDuration
                     : (streamDuration.isFinite && streamDuration > 0 ? streamDuration : self.duration)
@@ -1612,18 +1910,20 @@ final class MuzzaPlayback: ObservableObject {
                     position: duration > 0 ? min(position, duration) : position,
                     duration: duration
                 )
+                self.beginCrossfadeIfNeeded(position: position, duration: duration)
                 if metadataDuration > 0,
                    position >= metadataDuration - 0.1,
-                   self.isPlaying {
+                   self.isPlaying, !self.isCrossfading {
                     self.finishCurrentTrack(playbackID: self.playbackID)
                 }
                 self.updateNowPlaying()
             }
         }
+        timeObserverPlayer = observedPlayer
     }
 
     private func finishCurrentTrack(playbackID id: UUID) {
-        guard playbackID == id, finishedPlaybackID != id else { return }
+        guard playbackID == id, finishedPlaybackID != id, !isCrossfading else { return }
         finishedPlaybackID = id
         if sleepAtTrackEnd {
             cancelSleepTimer()
@@ -1635,7 +1935,16 @@ final class MuzzaPlayback: ObservableObject {
 
     private func record(_ item: MuzzaLiveItem) {
         guard !UserDefaults.standard.bool(forKey: "muzza.pauseListenHistory") else { return }
-        recentPlayedAt[item.id] = Date()
+        let playedAt = Date()
+        let playlistID = playlists.first(where: { $0.title == queueTitle })?.id
+        playEvents.append(MuzzaPlayEvent(item: item, playlistID: playlistID, playedAt: playedAt))
+        if playEvents.count > 2_000 {
+            playEvents.removeFirst(playEvents.count - 2_000)
+        }
+        if let data = try? JSONEncoder().encode(playEvents) {
+            UserDefaults.standard.set(data, forKey: Self.playEventsKey)
+        }
+        recentPlayedAt[item.id] = playedAt
         let timestampSnapshot = recentPlayedAt.reduce(into: [String: Double]()) { result, entry in
             result[entry.key] = entry.value.timeIntervalSince1970
         }

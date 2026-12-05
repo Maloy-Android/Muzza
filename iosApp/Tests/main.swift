@@ -80,10 +80,63 @@ func testQueueRules() {
     expect(MuzzaQueueRules.indexAfterRemoving(current: 0, count: 1, indices: IndexSet(integer: 0)) == nil, "removing all items")
 }
 
+func testMediaRules() {
+    let tracks = [
+        ["Main artist", "Track one feature"],
+        ["Main artist", "Track two feature"],
+        ["Main artist"]
+    ]
+    let albumArtists = MuzzaMediaRules.albumArtists(
+        explicit: Optional<[String]>.none,
+        trackArtists: tracks,
+        key: { $0 }
+    )
+    expect(albumArtists == ["Main artist"], "album fallback excludes track-specific features")
+    expect(
+        MuzzaMediaRules.albumArtists(
+            explicit: ["Album artist"],
+            trackArtists: tracks,
+            key: { $0 }
+        ) == ["Album artist"],
+        "explicit album artists take precedence"
+    )
+    expect(
+        MuzzaMediaRules.searchMatches(
+            query: " cafe ",
+            title: "Café session",
+            subtitle: "Live",
+            credits: ["Guest"]
+        ),
+        "playlist search matches diacritic-insensitive titles"
+    )
+    expect(
+        !MuzzaMediaRules.searchMatches(query: "missing", title: "Song", subtitle: "Artist"),
+        "playlist search excludes non-matching songs"
+    )
+    let ranking = MuzzaMediaRules.topItems(
+        from: ["b", "a", "a", "c"],
+        id: { $0 },
+        title: { $0 }
+    )
+    expect(ranking.map(\.item) == ["a", "b", "c"], "top item ranking counts plays and sorts ties")
+    expect(ranking.map(\.count) == [2, 1, 1], "top item ranking exposes play counts")
+    let start = MuzzaMediaRules.crossfadeGains(progress: 0)
+    let middle = MuzzaMediaRules.crossfadeGains(progress: 0.5)
+    let end = MuzzaMediaRules.crossfadeGains(progress: 1)
+    expect(start.outgoing == 1 && start.incoming == 0, "crossfade begins on outgoing track")
+    expect(abs(middle.outgoing - middle.incoming) < 0.0001, "crossfade uses equal-power midpoint")
+    expect(end.outgoing == 0 && end.incoming == 1, "crossfade ends on incoming track")
+    expect(MuzzaMediaRules.crossfadeDuration(seconds: 99) == 12, "crossfade duration is capped")
+    expect(MuzzaMediaRules.isValidCachedFile(indexedSize: 64, fileSize: 64), "intact cache entry is reused")
+    expect(!MuzzaMediaRules.isValidCachedFile(indexedSize: 64, fileSize: 31), "partial cache entry is invalidated")
+    expect(!MuzzaMediaRules.isValidCachedFile(indexedSize: 64, fileSize: nil), "missing cache file is invalidated")
+}
+
 testContentRangeValidation()
 testMediaHosts()
 testDownloadFilenamesStayInTheDownloadDirectory()
 testQueueRules()
+testMediaRules()
 do {
     try testLyricsParser()
     try testCookieSelection()

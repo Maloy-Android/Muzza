@@ -745,74 +745,23 @@ struct MuzzaSectionsSkeleton: View {
     }
 }
 
-struct MuzzaBrowseShimmer: View {
-    enum Style {
-        case sections
-        case grid
-        case clips
-    }
-
-    let style: Style
-
+struct MuzzaVideoBrowseShimmer: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 16) {
             ForEach(0..<3, id: \.self) { _ in
-                switch style {
-                case .sections:
-                    sectionRow
-                case .grid:
-                    skeletonBlock(170, 24)
-                    LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                        spacing: 14
-                    ) {
-                        ForEach(0..<4, id: \.self) { _ in
-                            card
-                        }
-                    }
-                case .clips:
-                    clipRow
+                VStack(alignment: .leading, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color(.tertiarySystemFill))
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .frame(maxWidth: .infinity)
+                        .muzzaShimmer()
+                    skeletonBlock(nil, 14, radius: 4)
+                    skeletonBlock(110, 12, radius: 4)
                 }
             }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private var sectionRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            skeletonBlock(180, 24)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 10) {
-                    ForEach(0..<3, id: \.self) { _ in card }
-                }
-            }
-            .disabled(true)
-        }
-    }
-
-    private var card: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            skeletonBlock(164, 164, radius: 10)
-            skeletonBlock(120, 14, radius: 4)
-            skeletonBlock(80, 12, radius: 4)
-        }
-    }
-
-    private var clipRow: some View {
-        HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(.tertiarySystemFill))
-                .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                .frame(maxWidth: 250)
-                .muzzaShimmer()
-            VStack(alignment: .leading, spacing: 8) {
-                skeletonBlock(150, 14, radius: 4)
-                skeletonBlock(110, 12, radius: 4)
-                skeletonBlock(90, 12, radius: 4)
-            }
-            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityHidden(true)
     }
 }
 

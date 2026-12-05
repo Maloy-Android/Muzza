@@ -60,7 +60,7 @@ struct ContentView: View {
     @AppStorage("muzza.accentColor") private var accentColor = MuzzaAccent.coral.rawValue
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        ZStack {
             Group {
                 MuzzaHomeView(
                     playback: playback,
@@ -78,12 +78,16 @@ struct ContentView: View {
                     .opacity(selectedTab == 2 ? 1 : 0)
                     .allowsHitTesting(selectedTab == 2)
             }
-            MuzzaBottomNavigation(selectedTab: $selectedTab)
-            if playback.current != nil {
-                MuzzaMiniPlayer(playback: playback) { showPlayer = true }
-                    .padding(.horizontal, 4)
-                    .padding(.bottom, 72)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if playback.current != nil {
+                    MuzzaMiniPlayer(playback: playback) { showPlayer = true }
+                        .padding(.horizontal, 4)
+                }
+                MuzzaBottomNavigation(selectedTab: $selectedTab)
             }
+            .background(.regularMaterial)
         }
         .tint(MuzzaAccent(rawValue: accentColor)?.color ?? MuzzaAccent.coral.color)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
@@ -310,7 +314,7 @@ private struct MuzzaHomeView: View {
                         MuzzaEmptyView(symbol: "music.note", message: "No recommendations are available.")
                     }
                 }
-                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 100)
+                .padding(.horizontal, 16).padding(.top, 12)
             }
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
@@ -397,7 +401,7 @@ private struct MuzzaExploreView: View {
                         MuzzaEmptyView(symbol: "safari", message: "No music is available to explore.")
                     }
                 }
-                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 100)
+                .padding(.horizontal, 16).padding(.top, 12)
             }
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)

@@ -209,7 +209,7 @@ private struct MuzzaLibraryCategoryView: View {
                         categoryContent
                     }
                 }
-                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 100)
+                .padding(.horizontal, 16).padding(.top, 12)
             }
             .coordinateSpace(name: "muzzaCategoryScroll")
             .onPreferenceChange(MuzzaScrollOffsetKey.self) { y in
@@ -233,7 +233,7 @@ private struct MuzzaLibraryCategoryView: View {
                             .shadow(radius: 4, y: 2)
                     }
                     .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-                    .padding(.trailing, 16).padding(.bottom, 100)
+                    .padding(.trailing, 16).padding(.bottom, 16)
                     .transition(.scale.combined(with: .opacity))
                     .accessibilityLabel("New playlist")
                 }
@@ -599,7 +599,7 @@ struct MuzzaLibraryView: View {
                         if !playback.artists.isEmpty { yourArtists }
                     }
                 }
-                .padding(.top, 8).padding(.bottom, 100)
+                .padding(.top, 8)
             }
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
@@ -1120,9 +1120,13 @@ struct MuzzaCollectionView: View {
         route.kind == "genre" && route.resourceID == "FEmusic_new_releases_videos"
     }
 
+    private var isNewAlbumsPage: Bool {
+        route.kind == "genre" && route.resourceID == "FEmusic_new_releases_albums"
+    }
+
     // Chip pages (genre/browse) scroll sections left to right; "see all" pages keep a vertical grid.
     private var usesVerticalGrid: Bool {
-        isBrowsePage && (!["genre", "browse"].contains(route.kind) || isMixesPage)
+        isBrowsePage && (isNewAlbumsPage || !["genre", "browse"].contains(route.kind) || isMixesPage)
     }
 
     private var isMixesPage: Bool {
@@ -1197,11 +1201,11 @@ struct MuzzaCollectionView: View {
                     if route.kind == "moodAndGenres" {
                         MuzzaGenreSkeleton()
                     } else if isNewClips {
-                        MuzzaBrowseShimmer(style: .clips)
+                        MuzzaVideoBrowseShimmer()
                     } else if usesVerticalGrid {
-                        MuzzaBrowseShimmer(style: .grid)
+                        MuzzaGridSkeleton(rows: 3)
                     } else {
-                        MuzzaBrowseShimmer(style: .sections)
+                        MuzzaSectionsSkeleton()
                     }
                 } else if isLoading && !isBrowsePage && resolvedCollection != nil && sections.isEmpty && songs.isEmpty {
                     MuzzaSongRowsSkeleton()
@@ -1231,7 +1235,6 @@ struct MuzzaCollectionView: View {
                 }
             }
             .padding(.horizontal, (isBrowsePage || route.kind == "artist") ? 8 : 16)
-            .padding(.bottom, 100)
         }
         .fileImporter(isPresented: $showLocalImporter, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }

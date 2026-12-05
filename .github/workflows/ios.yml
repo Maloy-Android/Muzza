@@ -35,6 +35,18 @@ jobs:
           xcrun swiftc -swift-version 5 iosApp/iosApp/MuzzaResourceLoader.swift iosApp/iosApp/MuzzaLyricsParser.swift iosApp/iosApp/MuzzaCookieFilter.swift iosApp/iosApp/MuzzaDownloadStore.swift iosApp/iosApp/MuzzaQueueRules.swift iosApp/iosApp/MuzzaMediaRules.swift iosApp/Tests/main.swift -o "$RUNNER_TEMP/ios-media-tests"
           "$RUNNER_TEMP/ios-media-tests"
 
+      - name: Build unsigned iOS Simulator app
+        run: |
+          xcodebuild \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -sdk iphonesimulator \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/ios-simulator-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
       - name: Skip unsigned signing setup
         id: signing
         run: |

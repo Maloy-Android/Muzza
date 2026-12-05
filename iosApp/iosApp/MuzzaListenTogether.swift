@@ -252,7 +252,6 @@ final class MuzzaListenTogether: ObservableObject {
         lastHostTrackId = nil
         hostTrackChanged()
         if playback.isPlaying { hostPlayStateChanged(force: true) }
-        _ = current
     }
 
     private func hostTrackChanged() {

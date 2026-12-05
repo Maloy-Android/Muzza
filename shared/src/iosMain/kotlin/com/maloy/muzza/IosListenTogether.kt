@@ -667,6 +667,13 @@ private object IosListenTogether {
             "create" -> { c.url?.let { serverUrl = it }; createRoom(c.username.orEmpty()) }
             "join" -> { c.url?.let { serverUrl = it }; joinRoom(c.roomCode.orEmpty(), c.username.orEmpty()) }
             "leave" -> leave()
+            "ensureConnected" -> {
+                if (role != "none" && roomCode != null && connection != "connected" && connection != "connecting") {
+                    attempts = 0
+                    connect()
+                }
+                return
+            }
             "approve" -> {
                 val id = c.userId ?: return
                 pendingJoins = pendingJoins.filter { it.userId != id }

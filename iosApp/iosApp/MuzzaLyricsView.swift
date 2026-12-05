@@ -22,7 +22,7 @@ struct MuzzaLyricsView: View {
         NavigationStack {
             Group {
                 if isLoading {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    MuzzaLyricsSkeleton()
                 } else if let loadError {
                     MuzzaErrorView(message: loadError) { Task { await load() } }.padding()
                 } else if lines.isEmpty {

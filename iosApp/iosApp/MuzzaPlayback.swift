@@ -1103,6 +1103,19 @@ final class MuzzaPlayback: ObservableObject {
         persistQueue()
     }
 
+    // Used by Listen Together guests to mirror the host's upcoming tracks without restarting playback.
+    func replaceUpcoming(with items: [MuzzaLiveItem]) {
+        guard queue.indices.contains(queueIndex), queue.count == queueTokens.count else { return }
+        let songs = items.filter { $0.kind == "song" }
+        guard songs.map(\.id) != queue.dropFirst(queueIndex + 1).map(\.id) else { return }
+        queue = Array(queue.prefix(queueIndex + 1)) + songs
+        queueTokens = Array(queueTokens.prefix(queueIndex + 1)) + songs.map { _ in UUID() }
+        originalQueue = queue
+        originalTokens = queueTokens
+        queueRevision += 1
+        persistQueue()
+    }
+
     func moveQueue(from offsets: IndexSet, to destination: Int) {
         guard !offsets.isEmpty, offsets.allSatisfy({ queue.indices.contains($0) }),
               destination >= 0, destination <= queue.count, queue.count == queueTokens.count,

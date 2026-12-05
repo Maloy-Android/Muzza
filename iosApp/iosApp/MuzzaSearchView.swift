@@ -81,7 +81,7 @@ struct MuzzaSearchView: View {
                     searchResults
                     }
                     if showResults && isLoading {
-                        ProgressView().frame(maxWidth: .infinity).padding()
+                        MuzzaSongRowsSkeleton(count: 8)
                     } else if let searchError {
                         MuzzaErrorView(message: searchError) { Task { await search() } }
                     } else if showResults && searched && items.isEmpty {
@@ -90,8 +90,7 @@ struct MuzzaSearchView: View {
                     if let pageError {
                         MuzzaErrorView(message: pageError) { Task { await loadMore() } }
                     } else if showResults && continuation != nil && !isLoading {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
+                        MuzzaSongRowsSkeleton(count: 2)
                             .onAppear { Task { await loadMore() } }
                     }
                 }

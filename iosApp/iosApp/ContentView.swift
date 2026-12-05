@@ -261,7 +261,7 @@ private struct MuzzaHomeView: View {
 
     var body: some View {
         NavigationStack {
-            MuzzaCollapsingScrollView(title: "Home", playback: playback, account: account, search: { showSearch = true }, settings: { showSettings = true }) {
+            MuzzaCollapsingScrollView(title: "Home", playback: playback, account: account, search: { showSearch = true }, settings: { showSettings = true }, onRefresh: { await reload() }) {
                 LazyVStack(alignment: .leading, spacing: 26) {
                     if !chips.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -319,7 +319,6 @@ private struct MuzzaHomeView: View {
                 if sections.isEmpty || loadedParams != selectedParams || loadedExplicit != hideExplicit { await reload() }
             }
             .onChange(of: account.profile?.name) { _ in Task { await reload() } }
-            .refreshable { await reload() }
         }
     }
 
@@ -381,14 +380,13 @@ private struct MuzzaExploreView: View {
 
     var body: some View {
         NavigationStack {
-            MuzzaCollapsingScrollView(title: "Explore", playback: playback, account: account, search: { showSearch = true }, settings: { showSettings = true }) {
+            MuzzaCollapsingScrollView(title: "Explore", playback: playback, account: account, search: { showSearch = true }, settings: { showSettings = true }, onRefresh: { await reload() }) {
                 LazyVStack(alignment: .leading, spacing: 26) {
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                         MuzzaMediaSectionView(
                             section: section,
                             playback: playback,
-                            layout: section.title == "New clips" ? .list : .horizontal,
-                            mediaAspectRatio: section.title == "New clips" ? 16.0 / 9.0 : 1
+                            layout: .horizontal
                         )
                     }
                     if isLoading && sections.isEmpty {
@@ -405,7 +403,6 @@ private struct MuzzaExploreView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
             .task(id: "\(hideExplicit)") { if sections.isEmpty || loadedExplicit != hideExplicit { await reload() } }
-            .refreshable { await reload() }
         }
     }
 

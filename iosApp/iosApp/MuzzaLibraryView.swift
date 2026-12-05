@@ -191,7 +191,7 @@ private struct MuzzaLibraryCategoryView: View {
                         }
                     }
                     if playback.isLibraryLoading && !playback.libraryLoaded {
-                        ProgressView().frame(maxWidth: .infinity).padding()
+                        MuzzaSongRowsSkeleton(count: 6)
                     } else if let error = playback.libraryError, !playback.libraryLoaded {
                         MuzzaErrorView(message: error) { Task { await playback.refreshLibrary() } }
                     } else {
@@ -556,10 +556,10 @@ struct MuzzaLibraryView: View {
 
     var body: some View {
         NavigationStack {
-            MuzzaCollapsingScrollView(title: "Library", playback: playback, account: account, search: { showSearch = true }, settings: { showSettings = true }) {
+            MuzzaCollapsingScrollView(title: "Library", playback: playback, account: account, search: { showSearch = true }, settings: { showSettings = true }, onRefresh: { await playback.refreshLibrary() }) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if playback.isLibraryLoading && !playback.libraryLoaded {
-                        ProgressView().frame(maxWidth: .infinity).padding()
+                        MuzzaLibrarySkeleton().padding(.horizontal, 16)
                     } else if let error = playback.libraryError, !playback.libraryLoaded {
                         MuzzaErrorView(message: error) { Task { await playback.refreshLibrary() } }
                     } else {
@@ -584,7 +584,6 @@ struct MuzzaLibraryView: View {
             .task(id: playback.libraryChangeToken) {
                 likedInfo = try? await MuzzaAPI.collection(likedRoute, hideExplicit: false).collection
             }
-            .refreshable { await playback.refreshLibrary() }
         }
     }
 
@@ -966,7 +965,11 @@ struct MuzzaCollectionView: View {
 
     // Chip pages (genre/browse) scroll sections left to right; "see all" pages keep a vertical grid.
     private var usesVerticalGrid: Bool {
-        isBrowsePage && !["genre", "browse"].contains(route.kind)
+        isBrowsePage && (!["genre", "browse"].contains(route.kind) || isMixesPage)
+    }
+
+    private var isMixesPage: Bool {
+        route.kind == "browse" && route.resourceID.hasPrefix("FEmusic_mixed_for_you")
     }
 
     private var collectionTitle: String {
@@ -1021,7 +1024,7 @@ struct MuzzaCollectionView: View {
                 } else if isLoading && !isBrowsePage && resolvedCollection != nil && sections.isEmpty && songs.isEmpty {
                     MuzzaSongRowsSkeleton()
                 } else if isLoading {
-                    ProgressView().frame(maxWidth: .infinity).padding()
+                    MuzzaSongRowsSkeleton(count: 3)
                 } else if let loadError {
                     MuzzaErrorView(message: loadError) { Task { await reload() } }
                 } else if songs.isEmpty && sections.isEmpty {
@@ -1035,15 +1038,13 @@ struct MuzzaCollectionView: View {
                         }
                     }
                 } else if relatedContinuation != nil && !isLoadingRelated {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
+                    MuzzaSongRowsSkeleton(count: 2)
                         .onAppear { Task { await loadRelated() } }
                 }
                 if let pageError {
                     MuzzaErrorView(message: pageError) { Task { await loadMore() } }
                 } else if continuation != nil && !isLoading {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
+                    MuzzaSongRowsSkeleton(count: 2)
                         .onAppear { Task { await loadMore() } }
                 }
             }

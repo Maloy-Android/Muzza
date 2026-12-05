@@ -80,7 +80,10 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
     @ObservedObject var account: MuzzaAccount
     let search: () -> Void
     let settings: () -> Void
+    var onRefresh: (() async -> Void)? = nil
     @ViewBuilder let content: () -> Content
+    @State private var isRefreshing = false
+    @State private var pull: CGFloat = 0
     @State private var showHistory = false
     @State private var showStats = false
     @AppStorage("muzza.pureBlack") private var pureBlack = false
@@ -117,7 +120,13 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                 }
             }
             .coordinateSpace(name: "muzzaTopBarScroll")
+            .refreshable {
+                isRefreshing = true
+                await onRefresh?()
+                isRefreshing = false
+            }
             .onPreferenceChange(MuzzaScrollOffsetKey.self) { y in
+                pull = max(0, y)
                 if y >= 0 {
                     offset = 0
                 } else {
@@ -133,6 +142,19 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                     let target: CGFloat = offset > -hide / 2 ? 0 : -hide
                     if offset != target { withAnimation(.easeOut(duration: 0.2)) { offset = target } }
                 }
+            }
+            if isRefreshing || pull > 12 {
+                Group {
+                    if isRefreshing {
+                        ProgressView()
+                    } else {
+                        ProgressView(value: min(1, pull / 80))
+                            .progressViewStyle(.circular)
+                    }
+                }
+                .padding(.top, headerHeight + 10)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .transition(.opacity)
             }
             MuzzaHeader(
                 title, search: search,
@@ -614,6 +636,32 @@ private func skeletonBlock(_ width: CGFloat? = nil, _ height: CGFloat, radius: C
         .muzzaShimmer()
 }
 
+struct MuzzaLibrarySkeleton: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            RoundedRectangle(cornerRadius: 14).fill(Color(.tertiarySystemFill))
+                .frame(height: 88).muzzaShimmer()
+            skeletonBlock(190, 24)
+            MuzzaGridSkeleton(rows: 3)
+        }
+        .padding(.top, 8)
+        .accessibilityHidden(true)
+    }
+}
+
+struct MuzzaLyricsSkeleton: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach(0..<9, id: \.self) { index in
+                skeletonBlock(CGFloat(140 + (index * 53) % 150), 22, radius: 6)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(24)
+        .accessibilityHidden(true)
+    }
+}
+
 struct MuzzaSongRowsSkeleton: View {
     var count = 6
 
@@ -904,7 +952,8 @@ struct MuzzaMediaSectionView: View {
                     .frame(height: 4 * 48 + 3 * 8)
                 }
             } else if usesSongGrid && layout == .horizontal
-                        && section.items.allSatisfy({ $0.kind == "song" && $0.isVideoSong != true }) {
+                        && section.items.allSatisfy({ $0.kind == "song" && $0.isVideoSong != true })
+                        && !(section.moreItem?.id.hasPrefix("MPLAUC") ?? false) {
                 MuzzaSongGrid(items: section.items, playback: playback, queueTitle: section.title)
             } else if layout == .grid {
                 LazyVGrid(

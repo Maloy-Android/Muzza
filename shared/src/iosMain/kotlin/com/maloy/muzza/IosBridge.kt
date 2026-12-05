@@ -2,6 +2,7 @@ package com.maloy.muzza
 
 import com.maloy.innertube.YouTube
 import com.maloy.innertube.models.AlbumItem
+import com.maloy.innertube.models.Artist
 import com.maloy.innertube.models.ArtistItem
 import com.maloy.innertube.models.BrowseEndpoint
 import com.maloy.innertube.models.GridRenderer
@@ -1079,7 +1080,10 @@ fun fetchIosCollection(
                                 ?.iosItems(hideExplicit)
                                 ?.takeIf { it.isNotEmpty() }
                         } else null
-                        val items = expanded ?: section.items.iosItems(hideExplicit)
+                        val owner = Artist(page.artist.title, page.artist.id)
+                        val items = expanded ?: section.items.map {
+                            if (it is AlbumItem && it.artists.isNullOrEmpty()) it.copy(artists = listOf(owner)) else it
+                        }.iosItems(hideExplicit)
                         items.takeIf { it.isNotEmpty() }?.let {
                             IosMediaSection(
                                 section.title,

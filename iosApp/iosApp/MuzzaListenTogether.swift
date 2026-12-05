@@ -83,6 +83,16 @@ final class MuzzaListenTogether: ObservableObject {
             Task { @MainActor in self?.receive(raw) }
         }
         sendConfig()
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isActive else { return }
+                self.command(["cmd": "ensureConnected"])
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if !self.isHost { self.requestSync() }
+            }
+        }
     }
 
     func attach(_ playback: MuzzaPlayback) {
@@ -317,6 +327,8 @@ final class MuzzaListenTogether: ObservableObject {
             }
             return
         }
+        playback.replaceUpcoming(with: snap.queue.map { item(from: $0) })
+        if playback.isLoadingAudio && !afterLoad { return }
         if abs(playback.position - target) > 1.5 || (!snap.isPlaying && afterLoad) {
             playback.seek(to: target)
         }

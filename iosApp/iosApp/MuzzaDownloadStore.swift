@@ -23,7 +23,7 @@ enum MuzzaDownloadError: LocalizedError {
     }
 }
 
-private final class MuzzaDownloadDelegate: NSObject, URLSessionTaskDelegate {
+final class MuzzaDownloadDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,

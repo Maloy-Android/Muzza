@@ -59,6 +59,8 @@ enum MuzzaMediaRules {
 
     static func crossfadeGains(progress: Double) -> (outgoing: Double, incoming: Double) {
         let bounded = min(max(progress.isFinite ? progress : 0, 0), 1)
+        if bounded == 0 { return (1, 0) }
+        if bounded == 1 { return (0, 1) }
         let angle = bounded * .pi / 2
         return (cos(angle), sin(angle))
     }

@@ -133,7 +133,8 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
         IosMediaItem(
             id = if (playlist.isLocal != 0L) playlist.id else playlist.browseId ?: playlist.id,
             title = playlist.name,
-            subtitle = if (playlist.isLocal != 0L) "$count ${if (count == 1L) "song" else "songs"}" else "Playlist",
+            subtitle = if (playlist.isLocal != 0L) "$count ${if (count == 1L) "song" else "songs"}"
+            else playlist.playlistAuthorName?.takeIf(String::isNotBlank) ?: "Playlist",
             thumbnail = playlist.thumbnailUrl.orEmpty(),
             kind = if (playlist.isLocal != 0L) "localPlaylist" else "playlist",
             isEditable = playlist.isEditable != 0L,
@@ -165,7 +166,7 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
         IosMediaItem(
             id = album.id,
             title = album.title,
-            subtitle = "Album",
+            subtitle = artists.joinToString { it.name }.ifBlank { "Album" },
             thumbnail = album.thumbnailUrl.orEmpty(),
             kind = "album",
             playlistId = album.playlistId,

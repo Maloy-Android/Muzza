@@ -35,3 +35,17 @@ fun List<List<Run>>.clean(): List<List<Run>> =
 fun List<Run>.oddElements() = filterIndexed { index, _ ->
     index % 2 == 0
 }
+
+// Album subtitles look like "Album • Artist, Artist • 2020"; artists live in the second segment.
+fun List<Run>?.albumArtists(): List<Artist> {
+    val runs = this ?: return emptyList()
+    val linked = runs.filter {
+        val id = it.navigationEndpoint?.browseEndpoint?.browseId
+        id != null && !id.startsWith("MPRE") && !id.startsWith("OLAK")
+    }
+    val picked = linked.ifEmpty {
+        runs.splitBySeparator().getOrNull(1).orEmpty().oddElements()
+            .filter { it.text.isNotBlank() && !it.text.matches(Regex("\\d{4}")) }
+    }
+    return picked.map { Artist(name = it.text, id = it.navigationEndpoint?.browseEndpoint?.browseId) }
+}

@@ -607,6 +607,95 @@ struct MuzzaCollectionLoadingSkeleton: View {
     }
 }
 
+private func skeletonBlock(_ width: CGFloat? = nil, _ height: CGFloat, radius: CGFloat = 6) -> some View {
+    RoundedRectangle(cornerRadius: radius)
+        .fill(Color(.tertiarySystemFill))
+        .frame(width: width, height: height)
+        .muzzaShimmer()
+}
+
+struct MuzzaSongRowsSkeleton: View {
+    var count = 6
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(0..<count, id: \.self) { _ in
+                HStack(spacing: 12) {
+                    skeletonBlock(52, 52, radius: 7)
+                    VStack(alignment: .leading, spacing: 8) {
+                        skeletonBlock(190, 14, radius: 4)
+                        skeletonBlock(130, 12, radius: 4)
+                    }
+                    Spacer()
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct MuzzaGridSkeleton: View {
+    var rows = 3
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 16) {
+            ForEach(0..<(rows * 2), id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 10).fill(Color(.tertiarySystemFill))
+                        .aspectRatio(1, contentMode: .fit).muzzaShimmer()
+                    skeletonBlock(120, 14, radius: 4)
+                    skeletonBlock(80, 12, radius: 4)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct MuzzaGenreSkeleton: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            ForEach(0..<2, id: \.self) { _ in
+                skeletonBlock(160, 24)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(0..<6, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemFill))
+                            .frame(height: 48).muzzaShimmer()
+                    }
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct MuzzaSectionsSkeleton: View {
+    var count = 3
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            ForEach(0..<count, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 10) {
+                    skeletonBlock(180, 24)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 10) {
+                            ForEach(0..<3, id: \.self) { _ in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    skeletonBlock(164, 164, radius: 10)
+                                    skeletonBlock(120, 14, radius: 4)
+                                    skeletonBlock(80, 12, radius: 4)
+                                }
+                            }
+                        }
+                    }
+                    .disabled(true)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 private func stripeColor(_ value: Int64?) -> Color {
     guard let value else { return .accentColor }
     let argb = UInt32(truncatingIfNeeded: value)
@@ -718,6 +807,7 @@ struct MuzzaMediaSectionView: View {
     enum Layout: Equatable {
         case horizontal
         case grid
+        case list
     }
 
     var body: some View {
@@ -827,6 +917,12 @@ struct MuzzaMediaSectionView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+            } else if layout == .list {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(section.items) { item in
+                        mediaItemView(item).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 10) {
@@ -859,11 +955,11 @@ struct MuzzaMediaSectionView: View {
     @ViewBuilder
     private func mediaItemView(_ item: MuzzaLiveItem) -> some View {
         let isVideo = item.isVideoSong == true
-        let size: CGFloat = layout == .grid ? 160 : (isVideo ? 164 * 16 / 9 : 164)
-        let aspectRatio = layout == .grid
-            ? mediaAspectRatio
+        let isGrid = layout != .horizontal
+        let size: CGFloat = isGrid ? 160 : (isVideo ? 164 * 16 / 9 : 164)
+        let aspectRatio = isGrid
+            ? (layout == .list && isVideo ? 16.0 / 9.0 : mediaAspectRatio)
             : (mediaAspectRatio == 1 && isVideo ? 16.0 / 9.0 : mediaAspectRatio)
-        let isGrid = layout == .grid
         let nowPlaying = playback.current?.id == item.id && playback.isPlaying
         if item.kind == "song" {
             Group {
@@ -885,7 +981,7 @@ struct MuzzaMediaSectionView: View {
                 }
             }
             .buttonStyle(.plain)
-            .frame(maxWidth: layout == .grid ? .infinity : nil, alignment: .leading)
+            .frame(maxWidth: isGrid ? .infinity : nil, alignment: .leading)
             .contextMenu {
                 Button {
                     playback.startRadio(item)
@@ -950,7 +1046,7 @@ struct MuzzaMediaSectionView: View {
                 )
             }
             .buttonStyle(.plain)
-            .frame(maxWidth: layout == .grid ? .infinity : nil, alignment: .leading)
+            .frame(maxWidth: isGrid ? .infinity : nil, alignment: .leading)
             .contextMenu {
                 if ["album", "artist", "playlist"].contains(item.kind) {
                     MuzzaCollectionPlaybackActions(item: item, playback: playback)
@@ -1111,15 +1207,20 @@ struct MuzzaMediaCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             artwork
-            Text(item.title)
-                .font(.subheadline.bold())
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40, alignment: .topLeading)
-            Text(item.subtitle.isEmpty ? " " : item.subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30, alignment: .topLeading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.subheadline.bold())
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
         .frame(width: fillsWidth ? nil : size, alignment: .leading)
@@ -1132,7 +1233,7 @@ struct MuzzaMediaCard: View {
                 artworkContent(size: geometry.size.width)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .aspectRatio(1, contentMode: .fit)
+            .aspectRatio(aspectRatio, contentMode: .fit)
         } else {
             artworkContent(size: size)
         }

@@ -186,7 +186,7 @@ private struct MuzzaHomeView: View {
     @State private var pageError: String?
     @State private var requestID = UUID()
     @State private var loadedParams: String?
-    @State private var loadedContinuations: Set<String> = []
+    @State private var loadedExplicit: Bool?
 
     init(
         playback: MuzzaPlayback,
@@ -205,7 +205,7 @@ private struct MuzzaHomeView: View {
     private var speedDialItems: [MuzzaLiveItem] {
         // Mirrors Android: API items plus a "keep listening" mix of library songs, albums, playlists and artists.
         let kinds = ["song", "album", "playlist", "artist"]
-        let home = sections.flatMap(\.items).filter { kinds.contains($0.kind) }
+        let home = (similar + sections).flatMap(\.items).filter { kinds.contains($0.kind) }
         let local: [[MuzzaLiveItem]] = [
             playback.recent.filter { !hideExplicit || !($0.explicit ?? false) },
             playback.albums, playback.playlists.filter { $0.kind == "playlist" }, playback.artists,
@@ -224,7 +224,13 @@ private struct MuzzaHomeView: View {
     }
 
     private var orderedSections: [MuzzaLiveSection] {
-        let all = sections.filter { $0.title.lowercased() != "speed dial" }
+        let similarTitles = Set(similar.map { $0.title.lowercased() })
+        var seenTitles = Set<String>()
+        let all = sections.filter { section in
+            let title = section.title.lowercased()
+            guard title != "speed dial", !similarTitles.contains(title) else { return false }
+            return seenTitles.insert("\(title)|\(section.moreItem?.id ?? "")").inserted
+        }
         guard selectedParams == nil else { return all }
         let keep = all.filter { ["keep listening", "продолжить слушать"].contains($0.title.lowercased()) }
         return keep + all.filter { s in !keep.contains { $0.title == s.title } }
@@ -278,7 +284,7 @@ private struct MuzzaHomeView: View {
                     if selectedParams == nil, let profile = account.profile, !recentActivity.isEmpty {
                         MuzzaRecentActivity(items: recentActivity, name: profile.name, playback: playback)
                     }
-                    if selectedParams == nil, !speedDialItems.isEmpty {
+                    if !speedDialItems.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Speed dial").font(.title2.bold())
                             MuzzaSpeedDial(items: speedDialItems, playback: playback)
@@ -296,19 +302,12 @@ private struct MuzzaHomeView: View {
                             onOpenLibrary: { selectedTab = 2 }
                         )
                     }
-                    if isLoading {
-                        ProgressView().frame(maxWidth: .infinity).padding()
+                    if isLoading && sections.isEmpty {
+                        MuzzaSectionsSkeleton()
                     } else if let loadError {
                         MuzzaErrorView(message: loadError) { Task { await reload() } }
                     } else if sections.isEmpty {
                         MuzzaEmptyView(symbol: "music.note", message: "No recommendations are available.")
-                    }
-                    if let pageError {
-                        MuzzaErrorView(message: pageError) { Task { await loadMore() } }
-                    } else if continuation != nil && !isLoading {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .onAppear { Task { await loadMore() } }
                     }
                 }
                 .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 100)
@@ -316,7 +315,10 @@ private struct MuzzaHomeView: View {
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
-            .task(id: "\(hideExplicit)-\(selectedParams ?? "")-\(account.revision)") { await reload() }
+            .task(id: "\(hideExplicit)-\(selectedParams ?? "")") {
+                if sections.isEmpty || loadedParams != selectedParams || loadedExplicit != hideExplicit { await reload() }
+            }
+            .onChange(of: account.profile?.name) { _ in Task { await reload() } }
             .refreshable { await reload() }
         }
     }
@@ -324,22 +326,27 @@ private struct MuzzaHomeView: View {
     private func reload() async {
         let id = UUID()
         requestID = id
-        let canPreserveLoadedSections = loadedParams == selectedParams
         isLoading = true
         loadError = nil
-        pageError = nil
-        if !canPreserveLoadedSections {
-            continuation = nil
-        }
         defer { if requestID == id { isLoading = false } }
         do {
             let response = try await MuzzaAPI.home(hideExplicit: hideExplicit, params: selectedParams, continuation: nil)
             guard !Task.isCancelled, requestID == id else { return }
-            sections = mergedSections(response.sections, preserving: canPreserveLoadedSections ? sections : [])
+            var fresh = response.sections
+            var token = response.continuation
+            var seen = Set<String>()
+            // Pull a few continuation pages so refresh brings the whole feed at once.
+            for _ in 0..<3 {
+                guard let current = token, seen.insert(current).inserted,
+                      let page = try? await MuzzaAPI.home(hideExplicit: hideExplicit, params: selectedParams, continuation: current),
+                      !Task.isCancelled, requestID == id else { break }
+                fresh = mergedSections(fresh, preserving: page.sections)
+                token = page.continuation
+            }
+            sections = fresh
             chips = response.chips
-            continuation = response.continuation
             loadedParams = selectedParams
-            loadedContinuations.removeAll()
+            loadedExplicit = hideExplicit
             if selectedParams == nil {
                 if account.profile != nil, let r = try? await MuzzaAPI.recentActivity(hideExplicit: hideExplicit) {
                     recentActivity = r.items
@@ -349,30 +356,6 @@ private struct MuzzaHomeView: View {
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             loadError = error.localizedDescription
-        }
-    }
-
-    private func loadMore() async {
-        guard !isLoading, let token = continuation, !loadedContinuations.contains(token) else { return }
-        let id = requestID
-        isLoading = true
-        pageError = nil
-        defer { if requestID == id { isLoading = false } }
-        do {
-            let response = try await MuzzaAPI.home(hideExplicit: hideExplicit, params: selectedParams, continuation: token)
-            guard !Task.isCancelled, requestID == id else { return }
-            loadedContinuations.insert(token)
-            sections = mergedSections(response.sections, preserving: sections)
-            if response.continuation == token || response.continuation.map({ loadedContinuations.contains($0) }) == true {
-                pageError = "YouTube returned an invalid continuation."
-                continuation = nil
-            } else {
-                isLoading = false
-                continuation = response.continuation
-            }
-        } catch {
-            guard !Task.isCancelled, requestID == id else { return }
-            pageError = error.localizedDescription
         }
     }
 }
@@ -387,6 +370,7 @@ private struct MuzzaExploreView: View {
     @State private var isLoading = true
     @State private var loadError: String?
     @State private var requestID = UUID()
+    @State private var loadedExplicit: Bool?
 
     init(playback: MuzzaPlayback, account: MuzzaAccount, showSearch: Binding<Bool>, showSettings: Binding<Bool>) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -403,12 +387,12 @@ private struct MuzzaExploreView: View {
                         MuzzaMediaSectionView(
                             section: section,
                             playback: playback,
-                            layout: .horizontal,
+                            layout: section.title == "New clips" ? .list : .horizontal,
                             mediaAspectRatio: section.title == "New clips" ? 16.0 / 9.0 : 1
                         )
                     }
-                    if isLoading {
-                        ProgressView().frame(maxWidth: .infinity).padding()
+                    if isLoading && sections.isEmpty {
+                        MuzzaSectionsSkeleton()
                     } else if let loadError {
                         MuzzaErrorView(message: loadError) { Task { await reload() } }
                     } else if sections.isEmpty {
@@ -420,7 +404,7 @@ private struct MuzzaExploreView: View {
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
-            .task(id: "\(hideExplicit)-\(account.revision)") { await reload() }
+            .task(id: "\(hideExplicit)") { if sections.isEmpty || loadedExplicit != hideExplicit { await reload() } }
             .refreshable { await reload() }
         }
     }
@@ -435,6 +419,7 @@ private struct MuzzaExploreView: View {
             let response = try await MuzzaAPI.explore(hideExplicit: hideExplicit)
             guard !Task.isCancelled, requestID == id else { return }
             sections = response.sections
+            loadedExplicit = hideExplicit
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             loadError = error.localizedDescription

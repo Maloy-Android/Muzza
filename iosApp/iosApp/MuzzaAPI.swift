@@ -32,6 +32,23 @@ struct MuzzaLiveItem: Codable, Identifiable, Hashable {
     var playedAt: String? = nil
 }
 
+extension MuzzaLiveItem {
+    func withSubtitle(_ subtitle: String) -> MuzzaLiveItem {
+        MuzzaLiveItem(
+            id: id, title: title, subtitle: subtitle, thumbnail: thumbnail, kind: kind, params: params,
+            explicit: explicit, duration: duration, entryId: entryId, downloadPath: downloadPath,
+            remoteLiked: remoteLiked, artists: artists, album: album, playlistId: playlistId,
+            playlistTitle: playlistTitle, isEditable: isEditable, isVideoSong: isVideoSong,
+            stripeColor: stripeColor, radioEndpoint: radioEndpoint, year: year, releaseDate: releaseDate,
+            description: description, songCountText: songCountText, authorAvatarUrl: authorAvatarUrl,
+            subscriberCountText: subscriberCountText, monthlyListenerCount: monthlyListenerCount,
+            banner: banner, playedAt: playedAt
+        )
+    }
+
+    var hasGenericSubtitle: Bool { ["", "Album", "Playlist", "Single", "EP"].contains(subtitle) }
+}
+
 struct MuzzaCollectionRoute: Identifiable, Hashable {
     let resourceID: String
     let kind: String

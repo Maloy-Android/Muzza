@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MuzzaCollectionTitleFramePreferenceKey: PreferenceKey {
     static var defaultValue: CGRect = .null
@@ -687,6 +688,16 @@ struct MuzzaLibraryView: View {
                     tile(icon: "chart.line.uptrend.xyaxis", title: "My top 50", subtitle: "Most played")
                 }
                 .buttonStyle(.plain)
+                NavigationLink(value: MuzzaCollectionRoute(id: "local", kind: "autoPlaylist")) {
+                    tile(icon: "iphone", title: "Local",
+                         subtitle: countText(playback.localSongs.count, "song", "songs"))
+                }
+                .buttonStyle(.plain)
+                NavigationLink(value: MuzzaCollectionRoute(id: "cached", kind: "autoPlaylist")) {
+                    tile(icon: "internaldrive.fill", title: "Cached",
+                         subtitle: countText(playback.cachedSongs.count, "song", "songs"))
+                }
+                .buttonStyle(.plain)
                 NavigationLink(value: MuzzaLibraryCategory.playlists) {
                     tile(icon: "music.note.list", title: "Playlists",
                          subtitle: countText(playback.playlists.count, "playlist", "playlists"))
@@ -943,13 +954,19 @@ struct MuzzaCollectionView: View {
     @State private var isLoadingRelated = false
     @State private var relatedError: String?
     @State private var showPlaylistEditor = false
+    @State private var showLocalImporter = false
 
     private var isBrowsePage: Bool {
         ["browse", "genre", "moodAndGenres", "newReleases", "artistItems"].contains(route.kind)
     }
 
+    private var isNewClips: Bool {
+        route.kind == "genre" && route.resourceID == "FEmusic_new_releases_videos"
+    }
+
+    // Chip pages (genre/browse) scroll sections left to right; "see all" pages keep a vertical grid.
     private var usesVerticalGrid: Bool {
-        isBrowsePage
+        isBrowsePage && !["genre", "browse"].contains(route.kind)
     }
 
     private var collectionTitle: String {
@@ -987,15 +1004,22 @@ struct MuzzaCollectionView: View {
                     MuzzaMediaSectionView(
                         section: section,
                         playback: playback,
-                        layout: usesVerticalGrid ? .grid : .horizontal,
-                        mediaAspectRatio: route.kind == "genre" && route.resourceID == "FEmusic_new_releases_videos"
-                            ? 16.0 / 9.0 : 1,
-                        showsTitle: !isBrowsePage || route.kind == "moodAndGenres",
-                        usesSongGrid: route.kind == "artist"
+                        layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
+                        mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
+                        showsTitle: !usesVerticalGrid || route.kind == "moodAndGenres",
+                        usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind)
                     )
                 }
                 if isLoading && isBrowsePage && songs.isEmpty && sections.isEmpty {
-                    MuzzaCollectionLoadingSkeleton(kind: route.kind)
+                    if route.kind == "moodAndGenres" {
+                        MuzzaGenreSkeleton()
+                    } else if usesVerticalGrid {
+                        MuzzaGridSkeleton()
+                    } else {
+                        MuzzaSectionsSkeleton()
+                    }
+                } else if isLoading && !isBrowsePage && resolvedCollection != nil && sections.isEmpty && songs.isEmpty {
+                    MuzzaSongRowsSkeleton()
                 } else if isLoading {
                     ProgressView().frame(maxWidth: .infinity).padding()
                 } else if let loadError {
@@ -1023,8 +1047,15 @@ struct MuzzaCollectionView: View {
                         .onAppear { Task { await loadMore() } }
                 }
             }
-            .padding(.horizontal, (usesVerticalGrid || route.kind == "artist") ? 8 : 16)
+            .padding(.horizontal, (isBrowsePage || route.kind == "artist") ? 8 : 16)
             .padding(.bottom, 100)
+        }
+        .fileImporter(isPresented: $showLocalImporter, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            Task {
+                _ = await MuzzaLocalLibrary.importFiles(urls)
+                await loadAutoPlaylist()
+            }
         }
         .coordinateSpace(name: "muzzaCollectionScroll")
         .onPreferenceChange(MuzzaCollectionTitleFramePreferenceKey.self) { frame in
@@ -1044,6 +1075,12 @@ struct MuzzaCollectionView: View {
         .refreshable { await reload() }
         .onChange(of: playback.libraryChangeToken) { _ in
             if route.kind == "autoPlaylist" { Task { await reload() } }
+        }
+        .onChange(of: playback.cachedSongs.count) { _ in
+            if route.kind == "autoPlaylist" && route.resourceID == "cached" { Task { await loadAutoPlaylist() } }
+        }
+        .onChange(of: playback.localSongs.count) { _ in
+            if route.kind == "autoPlaylist" && route.resourceID == "local" { Task { await loadAutoPlaylist() } }
         }
         .sheet(isPresented: $showPlaylistEditor) {
             if let playlist = resolvedCollection {
@@ -1104,6 +1141,18 @@ struct MuzzaCollectionView: View {
                 ),
                 size: UIScreen.main.bounds.width
             )
+            .overlay {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(0.55), location: 0),
+                        .init(color: .clear, location: 0.3),
+                        .init(color: .clear, location: 0.6),
+                        .init(color: .black.opacity(0.6), location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+            }
             Text(collection.title)
                 .font(.system(size: 32, weight: .bold))
                 .lineLimit(1)
@@ -1160,6 +1209,12 @@ struct MuzzaCollectionView: View {
                     .font(.largeTitle.bold())
                     .background { titleFrameReader }
                 collectionSubtitle(collection)
+            }
+            if route.kind == "autoPlaylist" && route.resourceID == "local" {
+                Button { showLocalImporter = true } label: {
+                    Label("Add songs from Files", systemImage: "plus.circle")
+                }
+                .buttonStyle(.bordered)
             }
             if let description = collection.description, !description.isEmpty {
                 Text(description)
@@ -1287,6 +1342,8 @@ struct MuzzaCollectionView: View {
         switch route.resourceID {
         case "downloaded": return "arrow.down.circle.fill"
         case "top": return "chart.line.uptrend.xyaxis"
+        case "cached": return "internaldrive.fill"
+        case "local": return "iphone"
         default: return "music.note.square.stack.fill"
         }
     }
@@ -1298,6 +1355,12 @@ struct MuzzaCollectionView: View {
         case "downloaded":
             title = "Downloads"
             items = playback.downloads
+        case "local":
+            title = "Local"
+            items = playback.localSongs
+        case "cached":
+            title = "Cached"
+            items = playback.cachedSongs
         case "top":
             title = "My top 50"
             items = (try? await MuzzaAPI.topSongs().items) ?? []

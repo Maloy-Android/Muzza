@@ -132,3 +132,203 @@ enum MuzzaDownloadStore {
         }
     }
 }
+
+// Keeps recently played tracks on disk so they replay offline; backs the "Cached" auto playlist.
+@MainActor
+enum MuzzaAudioCache {
+    private struct Entry: Codable {
+        var item: MuzzaLiveItem
+        var size: Int64
+        var lastUsed: Double
+    }
+
+    private static let indexKey = "muzza.audioCache.index"
+    private static var inFlight = Set<String>()
+    static let didChange = Notification.Name("muzza.audioCache.didChange")
+
+    static var limitBytes: Int64 {
+        let mb = UserDefaults.standard.object(forKey: "muzza.audioCacheMB") as? Int ?? 512
+        return Int64(max(0, mb)) * 1_024 * 1_024
+    }
+
+    private static var directory: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("MuzzaAudio", isDirectory: true)
+    }
+
+    private static func fileURL(_ id: String) -> URL? {
+        let safe = id.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        guard !safe.isEmpty, safe == id else { return nil }
+        return directory?.appendingPathComponent(safe + ".m4a")
+    }
+
+    private static var index: [String: Entry] {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: indexKey),
+                  let value = try? JSONDecoder().decode([String: Entry].self, from: data) else { return [:] }
+            return value
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) { UserDefaults.standard.set(data, forKey: indexKey) }
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+
+    static var items: [MuzzaLiveItem] {
+        index.values.sorted { $0.lastUsed > $1.lastUsed }.map(\.item)
+    }
+
+    static var totalSize: Int64 { index.values.reduce(0) { $0 + $1.size } }
+
+    static func cachedURL(for id: String) -> URL? {
+        guard var entry = index[id], let url = fileURL(id), FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
+        entry.lastUsed = Date().timeIntervalSince1970
+        index[id] = entry
+        return url
+    }
+
+    static func clear() {
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+        index = [:]
+    }
+
+    static func remove(id: String) {
+        if let url = fileURL(id) { try? FileManager.default.removeItem(at: url) }
+        var value = index
+        value[id] = nil
+        index = value
+    }
+
+    static func store(_ item: MuzzaLiveItem, url: URL, headers: [String: String], expectedLength: Int64?) {
+        let limit = limitBytes
+        guard limit > 0, item.kind == "song", index[item.id] == nil, !inFlight.contains(item.id),
+              MuzzaResourceLoader.isAllowed(url), !headers.keys.contains(where: { $0.lowercased() == "range" }),
+              let destination = fileURL(item.id), let directory else { return }
+        let hasRange = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.contains(where: { $0.name.lowercased() == "range" }) == true
+        if hasRange && (expectedLength ?? 0) <= 0 { return }
+        inFlight.insert(item.id)
+        Task.detached(priority: .utility) {
+            var size: Int64 = 0
+            do {
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.httpShouldSetCookies = false
+                configuration.urlCache = nil
+                let session = URLSession(configuration: configuration, delegate: MuzzaDownloadDelegate(), delegateQueue: nil)
+                defer { session.finishTasksAndInvalidate() }
+                var request = URLRequest(url: url)
+                for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+                let (temporary, response) = try await session.download(for: request)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw MuzzaDownloadError.invalidResponse }
+                let attributes = try FileManager.default.attributesOfItem(atPath: temporary.path)
+                size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+                if size <= 0 || (response.expectedContentLength > 0 && size != response.expectedContentLength)
+                    || (expectedLength ?? 0) > 0 && size != expectedLength {
+                    throw MuzzaDownloadError.incompleteFile
+                }
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try? FileManager.default.removeItem(at: destination)
+                try FileManager.default.moveItem(at: temporary, to: destination)
+            } catch {
+                await MainActor.run { _ = inFlight.remove(item.id) }
+                return
+            }
+            await MainActor.run {
+                inFlight.remove(item.id)
+                var value = index
+                value[item.id] = Entry(item: item, size: size, lastUsed: Date().timeIntervalSince1970)
+                var total = value.values.reduce(0) { $0 + $1.size }
+                for (id, entry) in value.sorted(by: { $0.value.lastUsed < $1.value.lastUsed }) where total > limit {
+                    if id == item.id { continue }
+                    if let url = fileURL(id) { try? FileManager.default.removeItem(at: url) }
+                    value[id] = nil
+                    total -= entry.size
+                }
+                index = value
+            }
+        }
+    }
+}
+
+// Songs the user imported from Files; backs the "Local" auto playlist like Android's on-device songs.
+@MainActor
+enum MuzzaLocalLibrary {
+    private static let indexKey = "muzza.local.index"
+    static let didChange = Notification.Name("muzza.local.didChange")
+
+    static var items: [MuzzaLiveItem] {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: indexKey),
+                  let value = try? JSONDecoder().decode([MuzzaLiveItem].self, from: data) else { return [] }
+            return value
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) { UserDefaults.standard.set(data, forKey: indexKey) }
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+
+    static func isLocal(_ item: MuzzaLiveItem) -> Bool { item.id.hasPrefix("local:") }
+
+    private static var directory: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Muzza", isDirectory: true)
+            .appendingPathComponent("Local", isDirectory: true)
+    }
+
+    static func fileURL(for id: String) -> URL? {
+        guard id.hasPrefix("local:"), let directory,
+              let name = (try? FileManager.default.contentsOfDirectory(atPath: directory.path))?
+                .first(where: { $0.hasPrefix(String(id.dropFirst(6)) + ".") }) else { return nil }
+        return directory.appendingPathComponent(name)
+    }
+
+    static func importFiles(_ urls: [URL]) async -> Int {
+        guard let directory else { return 0 }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var added = items
+        var count = 0
+        for source in urls {
+            let scoped = source.startAccessingSecurityScopedResource()
+            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+            let uuid = UUID().uuidString.lowercased()
+            let ext = source.pathExtension.isEmpty ? "m4a" : source.pathExtension.lowercased()
+            let destination = directory.appendingPathComponent("\(uuid).\(ext)")
+            do { try FileManager.default.copyItem(at: source, to: destination) } catch { continue }
+            let asset = AVURLAsset(url: destination)
+            guard (try? await asset.load(.isPlayable)) == true else {
+                try? FileManager.default.removeItem(at: destination)
+                continue
+            }
+            let metadata = (try? await asset.load(.commonMetadata)) ?? []
+            func text(_ identifier: AVMetadataIdentifier) async -> String? {
+                guard let entry = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: identifier).first else {
+                    return nil
+                }
+                return try? await entry.load(.stringValue)
+            }
+            let title = await text(.commonIdentifierTitle) ?? source.deletingPathExtension().lastPathComponent
+            let artist = await text(.commonIdentifierArtist) ?? ""
+            let seconds = (try? await asset.load(.duration)).map { CMTimeGetSeconds($0) } ?? 0
+            added.insert(
+                MuzzaLiveItem(
+                    id: "local:\(uuid)", title: title, subtitle: artist.isEmpty ? "Local" : artist, thumbnail: "",
+                    kind: "song", params: nil, explicit: false,
+                    duration: seconds.isFinite && seconds > 0 ? Int(seconds) : nil,
+                    entryId: nil, downloadPath: nil, remoteLiked: nil
+                ),
+                at: 0
+            )
+            count += 1
+        }
+        items = added
+        return count
+    }
+
+    static func remove(id: String) {
+        if let url = fileURL(for: id) { try? FileManager.default.removeItem(at: url) }
+        items = items.filter { $0.id != id }
+    }
+}

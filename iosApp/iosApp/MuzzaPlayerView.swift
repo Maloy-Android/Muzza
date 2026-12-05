@@ -575,6 +575,7 @@ struct MuzzaSettingsView: View {
     @AppStorage("muzza.pauseSearchHistory") private var pauseSearchHistory = false
     @AppStorage("muzza.cacheMemoryMB") private var cacheMemoryMB = 16
     @AppStorage("muzza.cacheDiskMB") private var cacheDiskMB = 100
+    @AppStorage("muzza.audioCacheMB") private var audioCacheMB = 512
     @State private var showListenTogether = false
     @State private var showBackupExporter = false
     @State private var showBackupImporter = false
@@ -592,146 +593,220 @@ struct MuzzaSettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    NavigationLink {
+                        MuzzaAccountView(account: account, playback: playback)
+                    } label: {
+                        Label(account.profile?.name ?? NSLocalizedString("Sign in", comment: ""), systemImage: "person.crop.circle")
+                    }
+                }
+                Section {
+                NavigationLink {
+                    Form {
+                    Section("Appearance") {
+                        Picker("Accent color", selection: $accentColor) {
+                            ForEach(MuzzaAccent.allCases, id: \.rawValue) { accent in
+                                HStack {
+                                    Circle().fill(accent.color).frame(width: 12, height: 12)
+                                    Text(accent.title)
+                                }
+                                .tag(accent.rawValue)
+                            }
+                        }
+                        Picker("Theme", selection: $themeMode) {
+                            Text("Follow system").tag("system")
+                            Text("Dark").tag("dark")
+                            Text("Light").tag("light")
+                        }
+                        Toggle("Pure black", isOn: $pureBlack)
+                    }
+                    }
+                    .navigationTitle("Appearance")
+                    .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    Label("Appearance", systemImage: "paintbrush")
+                }
+                NavigationLink {
+                    Form {
+                    Section("Content") {
+                        Toggle("Hide explicit content", isOn: $hideExplicit)
+                        TextField("Content language", text: $contentLanguage)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Content country", text: $contentCountry)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                        Text("Language and country are saved locally; content requests currently use service defaults.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    }
+                    .navigationTitle("Content")
+                    .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    Label("Content", systemImage: "globe")
+                }
+                NavigationLink {
+                    Form {
+                    Section("Playback") {
+                        Toggle("Persistent queue", isOn: $persistentQueue)
+                            .onChange(of: persistentQueue) { playback.queuePreferenceChanged($0) }
+                        Picker("Audio quality", selection: $audioQuality) {
+                            Text("Auto").tag("auto")
+                            Text("High").tag("high")
+                            Text("Standard").tag("standard")
+                            Text("Low").tag("low")
+                        }
+                        Toggle("Normalize audio", isOn: $normalizeAudio)
+                        Toggle("Skip silence", isOn: $skipSilence)
+                        Toggle("Autoplay on Bluetooth", isOn: $autoplayBluetooth)
+                        Toggle("Skip playback errors", isOn: $autoSkipError)
+                        Text("Quality, normalization and silence preferences are saved but aren't applied by the current iOS audio pipeline.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Picker("Playback speed", selection: Binding(
+                            get: { playback.playbackRate },
+                            set: { playback.setPlaybackRate($0) }
+                        )) {
+                            Text("0.5x").tag(0.5)
+                            Text("0.75x").tag(0.75)
+                            Text("1x").tag(1.0)
+                            Text("1.25x").tag(1.25)
+                            Text("1.5x").tag(1.5)
+                            Text("1.75x").tag(1.75)
+                            Text("2x").tag(2.0)
+                        }
+                    }
+                    Section("Recommendations") {
+                        Button("Reset local recommendation state", role: .destructive) {
+                            UserDefaults.standard.removeObject(forKey: "muzza.queue")
+                            UserDefaults.standard.removeObject(forKey: "muzza.shuffle")
+                        playback.clearQueue()
+                            playback.message = "Local recommendation state was reset. Refresh Home to load a fresh feed."
+                        }
+                        Text("Resets Muzza's local radio/queue state. Account-side YouTube recommendations are controlled by YouTube Music.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    }
+                    .navigationTitle("Player and audio")
+                    .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    Label("Player and audio", systemImage: "play.circle")
+                }
+                NavigationLink {
+                    Form {
+                    Section("Cache") {
+                        Picker("Memory cache", selection: $cacheMemoryMB) {
+                            Text("Off").tag(0)
+                            Text("16 MB").tag(16)
+                            Text("32 MB").tag(32)
+                            Text("64 MB").tag(64)
+                        }
+                        Picker("Disk cache", selection: $cacheDiskMB) {
+                            Text("Off").tag(0)
+                            Text("100 MB").tag(100)
+                            Text("250 MB").tag(250)
+                            Text("500 MB").tag(500)
+                        }
+                        Button("Clear cached web responses", role: .destructive) {
+                            URLCache.shared.removeAllCachedResponses()
+                        }
+                        Text("This cache is separate from songs you explicitly download.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Section("Audio cache") {
+                        Picker("Cached songs limit", selection: $audioCacheMB) {
+                            Text("Off").tag(0)
+                            Text("256 MB").tag(256)
+                            Text("512 MB").tag(512)
+                            Text("1 GB").tag(1024)
+                            Text("2 GB").tag(2048)
+                        }
+                        LabeledContent("Cached songs", value: "\(playback.cachedSongs.count)")
+                        Button("Clear cached songs", role: .destructive) { MuzzaAudioCache.clear() }
+                        Text("Songs you play are kept on disk so they replay without a connection. They appear in the Cached auto playlist.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Section("Downloads") {
+                        Text("Keep Muzza open while a song is downloading.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    }
+                    .navigationTitle("Storage")
+                    .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    Label("Storage", systemImage: "internaldrive")
+                }
+                NavigationLink {
+                    Form {
+                    Section("Privacy") {
+                        Toggle("Pause listening history", isOn: $pauseListenHistory)
+                        Toggle("Pause search history", isOn: $pauseSearchHistory)
+                        Button("Clear listening history", role: .destructive) {
+                            Task { _ = await playback.clearHistory() }
+                        }
+                        Button("Clear search history", role: .destructive) {
+                            Task { await MuzzaAPI.deleteSearchHistory(id: "") }
+                        }
+                    }
+                    }
+                    .navigationTitle("Privacy")
+                    .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    Label("Privacy", systemImage: "lock")
+                }
+                NavigationLink {
+                    Form {
+                    Section("Notifications") {
+                        Toggle("Playback notifications", isOn: $notificationsEnabled)
+                            .onChange(of: notificationsEnabled) { enabled in
+                                if enabled {
+                                    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                                        DispatchQueue.main.async {
+                                            notificationAuthorization = granted
+                                            notificationsEnabled = granted
+                                        }
+                                    }
+                                }
+                            }
+                        Text(notificationAuthorization
+                             ? "iOS notifications are authorized."
+                             : "iOS will ask for permission before notifications are enabled.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    }
+                    .navigationTitle("Notifications")
+                    .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    Label("Notifications", systemImage: "bell")
+                }
+                NavigationLink {
+                    Form {
+                    Section("Backup & Import") {
+                        Button("Export library backup") {
+                            do {
+                                backupData = try playback.exportBackup()
+                                showBackupExporter = true
+                            } catch {
+                                backupError = error.localizedDescription
+                            }
+                        }
+                        Button("Import backup, M3U or Spotify export") {
+                            showBackupImporter = true
+                        }
+                        Text("Backup includes queue, preferences and cached library metadata. Spotify imports support exported JSON/CSV track metadata and match tracks through Muzza.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    }
+                    .navigationTitle("Backup & Import")
+                    .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    Label("Backup & Import", systemImage: "arrow.up.arrow.down.circle")
+                }
                     Button { showListenTogether = true } label: {
                         Label("Listen Together", systemImage: "person.2.wave.2")
                     }
                 }
-                Section("Account") {
-                    NavigationLink {
-                        MuzzaAccountView(account: account, playback: playback)
-                    } label: {
-                        HStack {
-                            Image(systemName: "person.crop.circle")
-                            if let profile = account.profile {
-                                Text(profile.name)
-                            } else {
-                                Text("Sign in")
-                            }
-                        }
-                    }
-                }
-                Section("Appearance") {
-                    Picker("Accent color", selection: $accentColor) {
-                        ForEach(MuzzaAccent.allCases, id: \.rawValue) { accent in
-                            HStack {
-                                Circle().fill(accent.color).frame(width: 12, height: 12)
-                                Text(accent.title)
-                            }
-                            .tag(accent.rawValue)
-                        }
-                    }
-                    Picker("Theme", selection: $themeMode) {
-                        Text("Follow system").tag("system")
-                        Text("Dark").tag("dark")
-                        Text("Light").tag("light")
-                    }
-                    Toggle("Pure black", isOn: $pureBlack)
-                }
-                Section("Content") {
-                    Toggle("Hide explicit content", isOn: $hideExplicit)
-                    TextField("Content language", text: $contentLanguage)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Content country", text: $contentCountry)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                    Toggle("Pause search history", isOn: $pauseSearchHistory)
-                    Text("Language and country are saved locally; content requests currently use service defaults.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("Playback") {
-                    Toggle("Persistent queue", isOn: $persistentQueue)
-                        .onChange(of: persistentQueue) { playback.queuePreferenceChanged($0) }
-                    Picker("Audio quality", selection: $audioQuality) {
-                        Text("Auto").tag("auto")
-                        Text("High").tag("high")
-                        Text("Standard").tag("standard")
-                        Text("Low").tag("low")
-                    }
-                    Toggle("Normalize audio", isOn: $normalizeAudio)
-                    Toggle("Skip silence", isOn: $skipSilence)
-                    Toggle("Autoplay on Bluetooth", isOn: $autoplayBluetooth)
-                    Toggle("Skip playback errors", isOn: $autoSkipError)
-                    Toggle("Pause listening history", isOn: $pauseListenHistory)
-                    Text("Quality, normalization and silence preferences are saved but aren't applied by the current iOS audio pipeline.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Picker("Playback speed", selection: Binding(
-                        get: { playback.playbackRate },
-                        set: { playback.setPlaybackRate($0) }
-                    )) {
-                        Text("0.5x").tag(0.5)
-                        Text("0.75x").tag(0.75)
-                        Text("1x").tag(1.0)
-                        Text("1.25x").tag(1.25)
-                        Text("1.5x").tag(1.5)
-                        Text("1.75x").tag(1.75)
-                        Text("2x").tag(2.0)
-                    }
-                }
-                Section("Cache") {
-                    Picker("Memory cache", selection: $cacheMemoryMB) {
-                        Text("Off").tag(0)
-                        Text("16 MB").tag(16)
-                        Text("32 MB").tag(32)
-                        Text("64 MB").tag(64)
-                    }
-                    Picker("Disk cache", selection: $cacheDiskMB) {
-                        Text("Off").tag(0)
-                        Text("100 MB").tag(100)
-                        Text("250 MB").tag(250)
-                        Text("500 MB").tag(500)
-                    }
-                    Button("Clear cached web responses", role: .destructive) {
-                        URLCache.shared.removeAllCachedResponses()
-                    }
-                    Text("This cache is separate from songs you explicitly download.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("Downloads") {
-                    Text("Keep Muzza open while a song is downloading.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("Notifications") {
-                    Toggle("Playback notifications", isOn: $notificationsEnabled)
-                        .onChange(of: notificationsEnabled) { enabled in
-                            if enabled {
-                                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-                                    DispatchQueue.main.async {
-                                        notificationAuthorization = granted
-                                        notificationsEnabled = granted
-                                    }
-                                }
-                            }
-                        }
-                    Text(notificationAuthorization
-                         ? "iOS notifications are authorized."
-                         : "iOS will ask for permission before notifications are enabled.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("Recommendations") {
-                    Button("Reset local recommendation state", role: .destructive) {
-                        UserDefaults.standard.removeObject(forKey: "muzza.queue")
-                        UserDefaults.standard.removeObject(forKey: "muzza.shuffle")
-                    playback.clearQueue()
-                        playback.message = "Local recommendation state was reset. Refresh Home to load a fresh feed."
-                    }
-                    Text("Resets Muzza's local radio/queue state. Account-side YouTube recommendations are controlled by YouTube Music.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("Backup & Import") {
-                    Button("Export library backup") {
-                        do {
-                            backupData = try playback.exportBackup()
-                            showBackupExporter = true
-                        } catch {
-                            backupError = error.localizedDescription
-                        }
-                    }
-                    Button("Import backup, M3U or Spotify export") {
-                        showBackupImporter = true
-                    }
-                    Text("Backup includes queue, preferences and cached library metadata. Spotify imports support exported JSON/CSV track metadata and match tracks through Muzza.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                Section {
+                    LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                    Link("GitHub", destination: URL(string: "https://github.com/Maloy-Android/Muzza")!)
                 }
             }
             .onChange(of: cacheMemoryMB) { _ in MuzzaCacheSettings.apply() }

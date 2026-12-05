@@ -2,6 +2,7 @@ package com.maloy.innertube.pages
 
 import com.maloy.innertube.models.Album
 import com.maloy.innertube.models.AlbumItem
+import com.maloy.innertube.models.albumArtists
 import com.maloy.innertube.models.Artist
 import com.maloy.innertube.models.MusicResponsiveListItemRenderer
 import com.maloy.innertube.models.MusicTwoRowItemRenderer
@@ -85,7 +86,7 @@ data class ArtistItemsPage(
                         ?.content?.musicPlayButtonRenderer?.playNavigationEndpoint
                         ?.anyWatchEndpoint?.playlistId ?: return null,
                     title = renderer.title.runs?.firstOrNull()?.text ?: return null,
-                    artists = null,
+                    artists = renderer.subtitle?.runs.albumArtists().ifEmpty { null },
                     year = renderer.subtitle?.runs?.lastOrNull()?.text?.toIntOrNull(),
                     thumbnail = renderer.thumbnailRenderer.musicThumbnailRenderer?.getThumbnailUrl()
                         ?: return null,

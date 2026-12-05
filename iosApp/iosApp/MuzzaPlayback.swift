@@ -70,6 +70,8 @@ final class MuzzaPlayback: ObservableObject {
     @Published private(set) var albums: [MuzzaLiveItem] = []
     @Published private(set) var artists: [MuzzaLiveItem] = []
     @Published private(set) var downloads: [MuzzaLiveItem] = []
+    @Published private(set) var cachedSongs: [MuzzaLiveItem] = MuzzaAudioCache.items
+    @Published private(set) var localSongs: [MuzzaLiveItem] = MuzzaLocalLibrary.items
     @Published private(set) var downloading: Set<String> = []
     @Published private var likeOverrides: [String: Bool] = [:]
     @Published private var hasSignedInAccount = false
@@ -116,6 +118,12 @@ final class MuzzaPlayback: ObservableObject {
     private var nowPlayingArtworkKey: String?
 
     init() {
+        NotificationCenter.default.addObserver(forName: MuzzaLocalLibrary.didChange, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.localSongs = MuzzaLocalLibrary.items }
+        }
+        NotificationCenter.default.addObserver(forName: MuzzaAudioCache.didChange, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.cachedSongs = MuzzaAudioCache.items }
+        }
         isShuffling = UserDefaults.standard.bool(forKey: "muzza.shuffle")
         if let savedRate = UserDefaults.standard.object(forKey: "muzza.playbackRate") as? Double,
            savedRate >= 0.5, savedRate <= 2.0 {
@@ -705,10 +713,54 @@ final class MuzzaPlayback: ObservableObject {
         }
     }
 
+    private var creatorCache: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: "muzza.creatorCache") as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "muzza.creatorCache") }
+    }
+    private var creatorLookups = Set<String>()
+
+    private func withCreators(_ items: [MuzzaLiveItem]) -> [MuzzaLiveItem] {
+        let cache = creatorCache
+        return items.map { item in
+            guard ["album", "playlist"].contains(item.kind), item.hasGenericSubtitle else { return item }
+            if let names = item.artists?.map(\.name).filter({ !$0.isEmpty }), !names.isEmpty {
+                return item.withSubtitle(names.joined(separator: ", "))
+            }
+            return cache["\(item.kind):\(item.id)"].map(item.withSubtitle) ?? item
+        }
+    }
+
+    // Fills in creator names that the library database doesn't have yet, one collection at a time.
+    private func resolveMissingCreators() {
+        let missing = (albums + playlists).filter {
+            ["album", "playlist"].contains($0.kind) && $0.hasGenericSubtitle
+                && !creatorLookups.contains("\($0.kind):\($0.id)")
+        }
+        guard !missing.isEmpty else { return }
+        Task { [weak self] in
+            for item in missing.prefix(30) {
+                guard let self else { return }
+                let key = "\(item.kind):\(item.id)"
+                self.creatorLookups.insert(key)
+                guard let response = try? await MuzzaAPI.collection(MuzzaCollectionRoute(item: item), hideExplicit: false),
+                      let collection = response.collection else { continue }
+                var name = collection.artists?.map(\.name).filter { !$0.isEmpty }.joined(separator: ", ") ?? ""
+                if name.isEmpty, !collection.hasGenericSubtitle { name = collection.subtitle }
+                guard !name.isEmpty else { continue }
+                var cache = self.creatorCache
+                cache[key] = name
+                self.creatorCache = cache
+                self.albums = self.withCreators(self.albums)
+                self.playlists = self.withCreators(self.playlists)
+            }
+        }
+    }
+
     private func applyLibrary(_ response: MuzzaLiveResponse, includeRecent: Bool) {
         liked = response.items
-        playlists = response.playlists
-        albums = response.albums
+        playlists = withCreators(response.playlists)
+        albums = withCreators(response.albums)
+        defer { resolveMissingCreators() }
         artists = response.artists
         downloads = response.downloads
         if includeRecent { recent = response.recent }
@@ -1409,12 +1461,19 @@ final class MuzzaPlayback: ObservableObject {
 
         playbackTask = Task {
             do {
-                let download = try await MuzzaAPI.downloadInfo(id: item.id)
+                let isLocal = MuzzaLocalLibrary.isLocal(item)
+                var download: MuzzaLiveResponse?
+                if !isLocal { download = try await MuzzaAPI.downloadInfo(id: item.id) }
                 guard !Task.isCancelled, id == playbackID else { return }
                 let asset: AVURLAsset
-                if let stored = download.items.first {
+                if isLocal {
+                    guard let local = MuzzaLocalLibrary.fileURL(for: item.id) else { throw MuzzaDownloadError.missingFile }
+                    asset = AVURLAsset(url: local)
+                } else if let stored = download?.items.first {
                     guard let filename = stored.downloadPath else { throw MuzzaDownloadError.missingFile }
                     asset = AVURLAsset(url: try MuzzaDownloadStore.existingFileURL(for: filename))
+                } else if let cached = MuzzaAudioCache.cachedURL(for: item.id) {
+                    asset = AVURLAsset(url: cached)
                 } else {
                     let response = try await MuzzaAPI.audio(for: item)
                     guard !Task.isCancelled, id == playbackID else { return }
@@ -1422,6 +1481,7 @@ final class MuzzaPlayback: ObservableObject {
                           url.scheme?.lowercased() == "https" else {
                         throw MuzzaAPIError.invalidAudioURL
                     }
+                    MuzzaAudioCache.store(item, url: url, headers: response.headers, expectedLength: response.contentLength)
                     let userAgent = response.headers.first { $0.key.lowercased() == "user-agent" }?.value
                     let needsHeaders = response.headers.keys.contains { $0.lowercased() != "user-agent" }
                     if needsHeaders {
@@ -1569,6 +1629,7 @@ final class MuzzaPlayback: ObservableObject {
         if let data = try? JSONEncoder().encode(timestampSnapshot) {
             UserDefaults.standard.set(data, forKey: "muzza.recentPlayedAt")
         }
+        if MuzzaLocalLibrary.isLocal(item) { return }
         recentRevision += 1
         let revision = recentRevision
         Task {

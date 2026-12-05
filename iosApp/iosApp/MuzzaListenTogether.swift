@@ -92,6 +92,9 @@ final class MuzzaListenTogether: ObservableObject {
         playback.$current.dropFirst().sink { [weak self] _ in
             Task { @MainActor in self?.hostTrackChanged() }
         }.store(in: &bag)
+        playback.$queue.dropFirst().debounce(for: .milliseconds(600), scheduler: DispatchQueue.main).sink { [weak self] _ in
+            Task { @MainActor in self?.hostQueueChanged() }
+        }.store(in: &bag)
         playback.$isPlaying.dropFirst().sink { [weak self] _ in
             Task { @MainActor in self?.hostPlayStateChanged() }
         }.store(in: &bag)
@@ -110,6 +113,8 @@ final class MuzzaListenTogether: ObservableObject {
     private func receive(_ raw: String) {
         guard let value = try? decoder.decode(LtSnapshot.self, from: Data(raw.utf8)) else { return }
         let wasActive = isActive
+        let previousUsers = state.users.count
+        let wasHost = isHost
         state = value
         if value.messageSeq != lastMessageSeq {
             lastMessageSeq = value.messageSeq
@@ -117,6 +122,14 @@ final class MuzzaListenTogether: ObservableObject {
         }
         if isHost && !wasActive || (isHost && heartbeat == nil) { startHeartbeat() }
         if !isHost { stopHeartbeat() }
+        // A new room or newcomer has no track on the server yet, so push the full local state.
+        if isHost && (!wasHost || value.users.count > previousUsers) { pushHostState() }
+        if value.role == "guest" && !wasActive {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                self?.requestSync()
+            }
+        }
         if value.syncSeq != lastSyncSeq {
             lastSyncSeq = value.syncSeq
             if value.role == "guest" { applyAsGuest(afterLoad: false) }
@@ -194,12 +207,30 @@ final class MuzzaListenTogether: ObservableObject {
         command(f)
     }
 
+    private func upcomingTracks() -> [LtTrack] {
+        guard let playback else { return [] }
+        return playback.queue.dropFirst(playback.queueIndex + 1).prefix(50).map { track(from: $0) }
+    }
+
+    private func hostQueueChanged() {
+        guard isHost, playback?.current != nil, let queueObj = encodeObject(upcomingTracks()) else { return }
+        sendPlayback(["action": "sync_queue", "queue": queueObj])
+    }
+
+    private func pushHostState() {
+        guard isHost, let playback, let current = playback.current else { return }
+        lastHostTrackId = nil
+        hostTrackChanged()
+        if playback.isPlaying { hostPlayStateChanged(force: true) }
+        _ = current
+    }
+
     private func hostTrackChanged() {
         guard isHost, let playback, let current = playback.current, current.id != lastHostTrackId else { return }
         lastHostTrackId = current.id
-        let upcoming = playback.queue.dropFirst(playback.queueIndex + 1).prefix(50).map { track(from: $0) }
+        let upcoming = upcomingTracks()
         guard let trackObj = encodeObject(track(from: current)),
-              let queueObj = encodeObject(Array(upcoming)) else { return }
+              let queueObj = encodeObject(upcoming) else { return }
         var f: [String: Any] = ["action": "change_track", "trackId": current.id, "track": trackObj, "queue": queueObj]
         if let title = playback.queueTitle { f["queueTitle"] = title }
         sendPlayback(f)

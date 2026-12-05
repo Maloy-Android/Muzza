@@ -91,6 +91,15 @@ struct MuzzaMiniPlayer: View {
             .background(.regularMaterial)
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .padding(.horizontal)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24)
+                    .onEnded { value in
+                        guard value.translation.height > 64,
+                              value.translation.height > abs(value.translation.width) else { return }
+                        playback.clearQueue()
+                    }
+            )
+            .accessibilityAction(named: "Clear player") { playback.clearQueue() }
         }
     }
 }

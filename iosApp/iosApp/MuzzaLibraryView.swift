@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -29,6 +30,7 @@ private struct MuzzaLibraryCategoryView: View {
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
     let category: MuzzaLibraryCategory
+    @Environment(\.muzzaBottomOverlayInset) private var bottomOverlayInset
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @State private var showPlaylistDialog = false
     @State private var fabVisible = true
@@ -210,6 +212,7 @@ private struct MuzzaLibraryCategoryView: View {
                     }
                 }
                 .padding(.horizontal, 16).padding(.top, 12)
+                .padding(.bottom, bottomOverlayInset + 16)
             }
             .coordinateSpace(name: "muzzaCategoryScroll")
             .onPreferenceChange(MuzzaScrollOffsetKey.self) { y in
@@ -233,7 +236,7 @@ private struct MuzzaLibraryCategoryView: View {
                             .shadow(radius: 4, y: 2)
                     }
                     .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-                    .padding(.trailing, 16).padding(.bottom, 16)
+                    .padding(.trailing, 16).padding(.bottom, bottomOverlayInset + 16)
                     .transition(.scale.combined(with: .opacity))
                     .accessibilityLabel("New playlist")
                 }
@@ -1077,6 +1080,7 @@ private struct MuzzaSavedGrid: View {
 struct MuzzaCollectionView: View {
     let route: MuzzaCollectionRoute
     @ObservedObject var playback: MuzzaPlayback
+    @Environment(\.muzzaBottomOverlayInset) private var bottomOverlayInset
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @State private var songs: [MuzzaLiveItem] = []
     @State private var sections: [MuzzaLiveSection] = []
@@ -1134,7 +1138,11 @@ struct MuzzaCollectionView: View {
     }
 
     private var collectionTitle: String {
-        resolvedCollection?.title ?? sections.first?.title ?? ""
+        route.title ?? resolvedCollection?.title ?? sections.first?.title ?? ""
+    }
+
+    private var isSearchingPlaylist: Bool {
+        supportsPlaylistSearch && !playlistSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     init(route: MuzzaCollectionRoute, playback: MuzzaPlayback) {
@@ -1148,15 +1156,15 @@ struct MuzzaCollectionView: View {
                 if !isBrowsePage {
                     if isLoading && resolvedCollection == nil {
                         MuzzaCollectionLoadingSkeleton(kind: route.kind)
-                    } else if let collection = resolvedCollection {
+                    } else if let collection = resolvedCollection, !isSearchingPlaylist {
                         collectionHeader(collection)
                     }
-                } else if !songs.isEmpty {
+                } else if !songs.isEmpty && !isSearchingPlaylist {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) { playbackButtons(resolvedCollection) }
                     }
                 }
-                if supportsPlaylistSearch {
+                if supportsPlaylistSearch && !isLoading {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         TextField("Search in playlist", text: $playlistSearchText)
@@ -1187,17 +1195,19 @@ struct MuzzaCollectionView: View {
                 if supportsPlaylistSearch && !songs.isEmpty && visibleSongIndices.isEmpty {
                     MuzzaEmptyView(symbol: "magnifyingglass", message: "No matching songs.")
                 }
-                ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
-                    MuzzaMediaSectionView(
-                        section: section,
-                        playback: playback,
-                        layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
-                        mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
-                        showsTitle: !usesVerticalGrid || route.kind == "moodAndGenres",
-                        usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind)
-                    )
+                if !isSearchingPlaylist {
+                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                        MuzzaMediaSectionView(
+                            section: section,
+                            playback: playback,
+                            layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
+                            mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
+                            showsTitle: !usesVerticalGrid || route.kind == "moodAndGenres",
+                            usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind)
+                        )
+                    }
                 }
-                if isLoading && isBrowsePage && songs.isEmpty && sections.isEmpty {
+                if !isSearchingPlaylist && isLoading && isBrowsePage && songs.isEmpty && sections.isEmpty {
                     if route.kind == "moodAndGenres" {
                         MuzzaGenreSkeleton()
                     } else if isNewClips {
@@ -1207,34 +1217,36 @@ struct MuzzaCollectionView: View {
                     } else {
                         MuzzaSectionsSkeleton()
                     }
-                } else if isLoading && !isBrowsePage && resolvedCollection != nil && sections.isEmpty && songs.isEmpty {
+                } else if !isSearchingPlaylist && isLoading && !isBrowsePage && resolvedCollection != nil
+                            && sections.isEmpty && songs.isEmpty {
                     MuzzaSongRowsSkeleton()
-                } else if isLoading {
+                } else if !isSearchingPlaylist && isLoading {
                     MuzzaSongRowsSkeleton(count: 3)
-                } else if let loadError {
+                } else if !isSearchingPlaylist, let loadError {
                     MuzzaErrorView(message: loadError) { Task { await reload() } }
                 } else if songs.isEmpty && sections.isEmpty {
                     MuzzaEmptyView(symbol: "music.note.list", message: "There are no items here yet.")
                 }
-                if let relatedError {
+                if !isSearchingPlaylist, let relatedError {
                     HStack {
                         Text(relatedError).font(.footnote).foregroundStyle(.secondary)
                         if relatedContinuation != nil {
                             Button("Retry") { Task { await loadRelated() } }
                         }
                     }
-                } else if relatedContinuation != nil && !isLoadingRelated {
+                } else if !isSearchingPlaylist, relatedContinuation != nil && !isLoadingRelated {
                     MuzzaSongRowsSkeleton(count: 2)
                         .onAppear { Task { await loadRelated() } }
                 }
-                if let pageError {
+                if !isSearchingPlaylist, let pageError {
                     MuzzaErrorView(message: pageError) { Task { await loadMore() } }
-                } else if continuation != nil && !isLoading {
+                } else if !isSearchingPlaylist, continuation != nil && !isLoading {
                     MuzzaSongRowsSkeleton(count: 2)
                         .onAppear { Task { await loadMore() } }
                 }
             }
             .padding(.horizontal, (isBrowsePage || route.kind == "artist") ? 8 : 16)
+            .padding(.bottom, bottomOverlayInset + 16)
         }
         .fileImporter(isPresented: $showLocalImporter, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
@@ -1251,7 +1263,7 @@ struct MuzzaCollectionView: View {
             }
         }
         .modifier(MuzzaPageBackground())
-        .navigationTitle(isBrowsePage || !headerTitleVisible ? collectionTitle : "")
+        .navigationTitle(isBrowsePage ? collectionTitle : (!headerTitleVisible ? collectionTitle : ""))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .task(id: "\(route.kind)-\(route.id)-\(route.params ?? "")-\(hideExplicit)") {

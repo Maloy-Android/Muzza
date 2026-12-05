@@ -68,6 +68,17 @@ struct MuzzaScrollOffsetKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
+private struct MuzzaBottomOverlayInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    var muzzaBottomOverlayInset: CGFloat {
+        get { self[MuzzaBottomOverlayInsetKey.self] }
+        set { self[MuzzaBottomOverlayInsetKey.self] = newValue }
+    }
+}
+
 private struct MuzzaHeaderHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
@@ -92,6 +103,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
     @State private var offset: CGFloat = 0
     @State private var lastY: CGFloat = 0
     @State private var snapTask: Task<Void, Never>?
+    @Environment(\.muzzaBottomOverlayInset) private var bottomOverlayInset
 
     private var topInset: CGFloat {
         UIApplication.shared.connectedScenes
@@ -118,6 +130,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                         .hidden().allowsHitTesting(false)
                     content()
                 }
+                .padding(.bottom, bottomOverlayInset + 16)
             }
             .coordinateSpace(name: "muzzaTopBarScroll")
             .refreshable {
@@ -144,19 +157,6 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                     if offset != target { withAnimation(.easeOut(duration: 0.2)) { offset = target } }
                 }
             }
-            if isRefreshing || pull > 12 {
-                Group {
-                    if isRefreshing {
-                        ProgressView()
-                    } else {
-                        ProgressView(value: min(1, pull / 80))
-                            .progressViewStyle(.circular)
-                    }
-                }
-                .padding(.top, headerHeight + 10)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .transition(.opacity)
-            }
             MuzzaHeader(
                 title, search: search,
                 history: { showHistory = true }, stats: { showStats = true }, settings: settings
@@ -174,6 +174,22 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                     }
                 }
                 .offset(y: offset)
+            if isRefreshing || pull > 12 {
+                Group {
+                    if isRefreshing {
+                        ProgressView()
+                    } else {
+                        ProgressView(value: min(1, pull / 80))
+                            .progressViewStyle(.circular)
+                    }
+                }
+                .padding(8)
+                .background(.regularMaterial, in: Circle())
+                .padding(.top, headerHeight + 10)
+                .frame(maxWidth: .infinity, alignment: .top)
+                .transition(.opacity)
+                .zIndex(1)
+            }
         }
         .onPreferenceChange(MuzzaHeaderHeightKey.self) { headerHeight = $0 }
         .sheet(isPresented: $showHistory) {
@@ -907,7 +923,9 @@ struct MuzzaMediaSectionView: View {
                             }
                             .buttonStyle(.plain)
                         } else {
-                            NavigationLink(value: MuzzaCollectionRoute(item: moreItem)) {
+                            let title = ["browse", "genre", "moodAndGenres", "newReleases", "artistItems"]
+                                .contains(moreItem.kind) ? section.title : nil
+                            NavigationLink(value: MuzzaCollectionRoute(item: moreItem, title: title)) {
                                 seeAllLabel
                             }
                         }

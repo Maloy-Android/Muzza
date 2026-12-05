@@ -1,6 +1,21 @@
 import Foundation
 import SwiftUI
 
+private struct MuzzaBottomOverlayMetrics: Equatable {
+    var tabBarHeight: CGFloat = 0
+    var miniPlayerHeight: CGFloat = 0
+}
+
+private struct MuzzaBottomOverlayMetricsKey: PreferenceKey {
+    static var defaultValue = MuzzaBottomOverlayMetrics()
+
+    static func reduce(value: inout MuzzaBottomOverlayMetrics, nextValue: () -> MuzzaBottomOverlayMetrics) {
+        let next = nextValue()
+        if next.tabBarHeight > 0 { value.tabBarHeight = next.tabBarHeight }
+        if next.miniPlayerHeight > 0 { value.miniPlayerHeight = next.miniPlayerHeight }
+    }
+}
+
 enum MuzzaAccent: String, CaseIterable {
     case coral, blue, green, purple, orange, pink
 
@@ -15,7 +30,7 @@ enum MuzzaAccent: String, CaseIterable {
         case .orange: return .orange
         case .pink: return .pink
         }
-    }
+}
 }
 
 enum MuzzaThemePreference {
@@ -51,6 +66,7 @@ enum MuzzaCacheSettings {
 
 struct ContentView: View {
     @State private var selectedTab = 0
+    @State private var bottomOverlayInset: CGFloat = 0
     @State private var showSearch = false
     @State private var showSettings = false
     @State private var showPlayer = false
@@ -60,7 +76,7 @@ struct ContentView: View {
     @AppStorage("muzza.accentColor") private var accentColor = MuzzaAccent.coral.rawValue
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .bottom) {
             Group {
                 MuzzaHomeView(
                     playback: playback,
@@ -78,17 +94,34 @@ struct ContentView: View {
                     .opacity(selectedTab == 2 ? 1 : 0)
                     .allowsHitTesting(selectedTab == 2)
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                if playback.current != nil {
-                    MuzzaMiniPlayer(playback: playback) { showPlayer = true }
-                        .padding(.horizontal, 4)
+            MuzzaBottomNavigation(selectedTab: $selectedTab)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: MuzzaBottomOverlayMetricsKey.self,
+                            value: MuzzaBottomOverlayMetrics(tabBarHeight: geometry.size.height)
+                        )
+                    }
                 }
-                MuzzaBottomNavigation(selectedTab: $selectedTab)
+            if playback.current != nil {
+                MuzzaMiniPlayer(playback: playback) { showPlayer = true }
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(
+                                key: MuzzaBottomOverlayMetricsKey.self,
+                                value: MuzzaBottomOverlayMetrics(miniPlayerHeight: geometry.size.height)
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 72)
             }
-            .background(.regularMaterial)
         }
+        .onPreferenceChange(MuzzaBottomOverlayMetricsKey.self) { metrics in
+            let inset = max(metrics.tabBarHeight, metrics.miniPlayerHeight > 0 ? metrics.miniPlayerHeight + 72 : 0)
+            if bottomOverlayInset != inset { bottomOverlayInset = inset }
+        }
+        .environment(\.muzzaBottomOverlayInset, bottomOverlayInset)
         .tint(MuzzaAccent(rawValue: accentColor)?.color ?? MuzzaAccent.coral.color)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
         .onAppear { MuzzaCacheSettings.apply(); MuzzaListenTogether.shared.attach(playback) }

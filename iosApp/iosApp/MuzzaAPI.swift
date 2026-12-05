@@ -54,19 +54,22 @@ struct MuzzaCollectionRoute: Identifiable, Hashable {
     let resourceID: String
     let kind: String
     let params: String?
+    let title: String?
 
-    var id: String { "\(kind):\(resourceID):\(params ?? "")" }
+    var id: String { "\(kind):\(resourceID):\(params ?? ""):\(title ?? "")" }
 
-    init(item: MuzzaLiveItem) {
+    init(item: MuzzaLiveItem, title: String? = nil) {
         resourceID = item.id
         kind = item.kind
         params = item.params
+        self.title = title
     }
 
-    init(id: String, kind: String, params: String? = nil) {
+    init(id: String, kind: String, params: String? = nil, title: String? = nil) {
         resourceID = id
         self.kind = kind
         self.params = params
+        self.title = title
     }
 }
 

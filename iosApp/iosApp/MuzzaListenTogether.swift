@@ -401,7 +401,8 @@ struct MuzzaListenTogetherView: View {
                 TextField("Server", text: $manager.serverURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Text(manager.state.connection).font(.footnote).foregroundStyle(.secondary)
+                Text(LocalizedStringKey(manager.state.connection.capitalized))
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Section("Create room") {
                 Button("Create room") { manager.create() }
@@ -430,9 +431,10 @@ struct MuzzaListenTogetherView: View {
                         .buttonStyle(.borderless)
                         .disabled(displayRoomCode == "Waiting for room code…")
                 }
-                Text(manager.isHost ? "You are the host" : "You are a guest")
+                Text(LocalizedStringKey(manager.isHost ? "You are the host" : "You are a guest"))
                     .font(.footnote).foregroundStyle(.secondary)
-                Text(manager.state.connection).font(.footnote).foregroundStyle(.secondary)
+                Text(LocalizedStringKey(manager.state.connection.capitalized))
+                    .font(.footnote).foregroundStyle(.secondary)
                 if let track = manager.state.currentTrack {
                     VStack(alignment: .leading) {
                         Text(track.title).font(.headline)

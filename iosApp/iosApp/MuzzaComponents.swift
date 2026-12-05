@@ -185,7 +185,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                 }
                 .padding(8)
                 .background(.regularMaterial, in: Circle())
-                .padding(.top, headerHeight + 10)
+                .padding(.top, headerHeight * 1.5 + 10)
                 .frame(maxWidth: .infinity, alignment: .top)
                 .transition(.opacity)
                 .zIndex(1)
@@ -291,8 +291,10 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
 
     @ViewBuilder
     private func menu(_ item: MuzzaLiveItem) -> some View {
-        Button { playback.startRadio(item) } label: {
-            Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+        if !MuzzaLocalLibrary.isLocal(item) {
+            Button { playback.startRadio(item) } label: {
+                Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+            }
         }
         Button { playback.enqueue(item, playNext: true) } label: {
             Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
@@ -306,11 +308,13 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                       systemImage: playback.isLiked(item) ? "heart.slash" : "heart")
             }
             .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-            Button {
-                if playback.isDownloaded(item) { Task { _ = await playback.removeDownload(item) } }
-                else { playback.download(item) }
-            } label: {
-                Label(playback.isDownloaded(item) ? "Remove download" : "Download", systemImage: "arrow.down.circle")
+            if !MuzzaLocalLibrary.isLocal(item) {
+                Button {
+                    if playback.isDownloaded(item) { Task { _ = await playback.removeDownload(item) } }
+                    else { playback.download(item) }
+                } label: {
+                    Label(playback.isDownloaded(item) ? "Remove download" : "Download", systemImage: "arrow.down.circle")
+                }
             }
         }
         let targets = muzzaNavigationTargets(for: item)
@@ -888,6 +892,7 @@ struct MuzzaMediaSectionView: View {
     var usesSongGrid = false
     var isSimilar = false
     var onOpenLibrary: (() -> Void)? = nil
+    var fallbackArtistName: String? = nil
 
     enum Layout: Equatable {
         case horizontal
@@ -923,9 +928,13 @@ struct MuzzaMediaSectionView: View {
                             }
                             .buttonStyle(.plain)
                         } else {
-                            let title = ["browse", "genre", "moodAndGenres", "newReleases", "artistItems"]
+                            let browseTitle = ["browse", "genre", "moodAndGenres", "newReleases", "artistItems"]
                                 .contains(moreItem.kind) ? section.title : nil
-                            NavigationLink(value: MuzzaCollectionRoute(item: moreItem, title: title)) {
+                            NavigationLink(value: MuzzaCollectionRoute(
+                                item: moreItem,
+                                title: browseTitle,
+                                fallbackArtistName: fallbackArtistName
+                            )) {
                                 seeAllLabel
                             }
                         }
@@ -962,29 +971,30 @@ struct MuzzaMediaSectionView: View {
                     }
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHGrid(
-                            rows: Array(repeating: GridItem(.fixed(48), spacing: 8), count: 4),
-                            alignment: .top,
-                            spacing: 8
-                        ) {
-                            ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
-                                NavigationLink(value: MuzzaCollectionRoute(item: item)) {
-                                    HStack(spacing: 0) {
-                                        Rectangle()
-                                            .fill(stripeColor(item.stripeColor))
-                                            .frame(width: 4)
-                                        Text(item.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .lineLimit(1)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.leading, 8)
-                                            .padding(.trailing, 12)
+                        HStack(alignment: .top, spacing: 8) {
+                            ForEach(Array(stride(from: 0, to: section.items.count, by: 4)), id: \.self) { start in
+                                VStack(spacing: 8) {
+                                    ForEach(start..<min(start + 4, section.items.count), id: \.self) { index in
+                                        let item = section.items[index]
+                                        NavigationLink(value: MuzzaCollectionRoute(item: item)) {
+                                            HStack(spacing: 0) {
+                                                Rectangle()
+                                                    .fill(stripeColor(item.stripeColor))
+                                                    .frame(width: 4)
+                                                Text(item.title)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .lineLimit(1)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                    .padding(.leading, 8)
+                                                    .padding(.trailing, 12)
+                                            }
+                                            .frame(width: 180, height: 48)
+                                            .background(Color(.secondarySystemFill))
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .frame(width: 180, height: 48)
-                                    .background(Color(.secondarySystemFill))
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -1044,6 +1054,7 @@ struct MuzzaMediaSectionView: View {
     private func mediaItemView(_ item: MuzzaLiveItem) -> some View {
         let isVideo = item.isVideoSong == true
         let isGrid = layout != .horizontal
+        let cardItem = displayItem(item, fallbackArtistName: fallbackArtistName)
         let size: CGFloat = isGrid ? 160 : (isVideo ? 164 * 16 / 9 : 164)
         let aspectRatio = isGrid
             ? (layout == .list && isVideo ? 16.0 / 9.0 : mediaAspectRatio)
@@ -1054,7 +1065,7 @@ struct MuzzaMediaSectionView: View {
                 if !isVideo, let albumID = item.album?.id {
                     NavigationLink(value: MuzzaCollectionRoute(id: albumID, kind: "album")) {
                         MuzzaMediaCard(
-                            item: item, size: size, aspectRatio: aspectRatio, fillsWidth: isGrid,
+                            item: cardItem, size: size, aspectRatio: aspectRatio, fillsWidth: isGrid,
                             isNowPlaying: nowPlaying,
                             onPlay: { playSong(item) }
                         )
@@ -1062,7 +1073,7 @@ struct MuzzaMediaSectionView: View {
                 } else {
                     Button { playSong(item) } label: {
                         MuzzaMediaCard(
-                            item: item, size: size, aspectRatio: aspectRatio,
+                            item: cardItem, size: size, aspectRatio: aspectRatio,
                             fillsWidth: isGrid, isNowPlaying: nowPlaying
                         )
                     }
@@ -1071,10 +1082,12 @@ struct MuzzaMediaSectionView: View {
             .buttonStyle(.plain)
             .frame(maxWidth: isGrid ? .infinity : nil, alignment: .leading)
             .contextMenu {
-                Button {
-                    playback.startRadio(item)
-                } label: {
-                    Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+                if !MuzzaLocalLibrary.isLocal(item) {
+                    Button {
+                        playback.startRadio(item)
+                    } label: {
+                        Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+                    }
                 }
                 Button {
                     playback.enqueue(item, playNext: true)
@@ -1095,17 +1108,19 @@ struct MuzzaMediaSectionView: View {
                     )
                 }
                 .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-                if playback.isDownloaded(item) {
-                    Button(role: .destructive) {
-                        Task { _ = await playback.removeDownload(item) }
-                    } label: {
-                        Label("Remove download", systemImage: "arrow.down.circle")
-                    }
-                } else {
-                    Button {
-                        playback.download(item)
-                    } label: {
-                        Label("Download", systemImage: "arrow.down.circle")
+                if !MuzzaLocalLibrary.isLocal(item) {
+                    if playback.isDownloaded(item) {
+                        Button(role: .destructive) {
+                            Task { _ = await playback.removeDownload(item) }
+                        } label: {
+                            Label("Remove download", systemImage: "arrow.down.circle")
+                        }
+                    } else {
+                        Button {
+                            playback.download(item)
+                        } label: {
+                            Label("Download", systemImage: "arrow.down.circle")
+                        }
                     }
                 }
                 let navigationTargets = muzzaNavigationTargets(for: item)
@@ -1124,7 +1139,7 @@ struct MuzzaMediaSectionView: View {
         } else {
             NavigationLink(value: MuzzaCollectionRoute(item: item)) {
                 MuzzaMediaCard(
-                    item: item,
+                    item: cardItem,
                     size: size,
                     aspectRatio: aspectRatio,
                     fillsWidth: isGrid,
@@ -1159,6 +1174,12 @@ struct MuzzaMediaSectionView: View {
             }
         }
     }
+}
+
+private func displayItem(_ item: MuzzaLiveItem, fallbackArtistName: String?) -> MuzzaLiveItem {
+    guard item.kind == "album", item.hasGenericSubtitle,
+          let fallbackArtistName, !fallbackArtistName.isEmpty else { return item }
+    return item.withSubtitle(fallbackArtistName)
 }
 
 struct MuzzaCollectionPlaybackActions: View {
@@ -1475,10 +1496,12 @@ struct MuzzaSongRow: View {
 
     @ViewBuilder
     private var songMenuActions: some View {
-        Button {
-            playback.startRadio(item)
-        } label: {
-            Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+        if !MuzzaLocalLibrary.isLocal(item) {
+            Button {
+                playback.startRadio(item)
+            } label: {
+                Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+            }
         }
         Button {
             playback.enqueue(item, playNext: true)
@@ -1530,20 +1553,22 @@ struct MuzzaSongRow: View {
             }
             .disabled(playback.isLibraryBusy)
         }
-        if playback.isDownloaded(item) {
-            Button(role: .destructive) {
-                Task { _ = await playback.removeDownload(item) }
-            } label: {
-                Label("Remove download", systemImage: "arrow.down.circle")
+        if !MuzzaLocalLibrary.isLocal(item) {
+            if playback.isDownloaded(item) {
+                Button(role: .destructive) {
+                    Task { _ = await playback.removeDownload(item) }
+                } label: {
+                    Label("Remove download", systemImage: "arrow.down.circle")
+                }
+                .disabled(playback.isLibraryBusy)
+            } else {
+                Button {
+                    playback.download(item)
+                } label: {
+                    Label("Download", systemImage: "arrow.down.circle")
+                }
+                .disabled(!playback.libraryLoaded || playback.isLibraryBusy || playback.downloading.contains(item.id))
             }
-            .disabled(playback.isLibraryBusy)
-        } else {
-            Button {
-                playback.download(item)
-            } label: {
-                Label("Download", systemImage: "arrow.down.circle")
-            }
-            .disabled(!playback.libraryLoaded || playback.isLibraryBusy || playback.downloading.contains(item.id))
         }
         if let playlist {
             Button(role: .destructive) {

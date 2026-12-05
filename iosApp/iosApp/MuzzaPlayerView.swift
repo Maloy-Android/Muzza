@@ -29,6 +29,8 @@ struct MuzzaMiniPlayer: View {
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject private var timeline: MuzzaPlaybackProgress
     let open: () -> Void
+    @GestureState private var dismissalDrag: CGFloat = 0
+    @State private var isClearingQueue = false
 
     init(playback: MuzzaPlayback, open: @escaping () -> Void) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -90,13 +92,29 @@ struct MuzzaMiniPlayer: View {
             }
             .background(.regularMaterial)
             .clipShape(RoundedRectangle(cornerRadius: 16))
+            .offset(y: isClearingQueue ? 92 : dismissalDrag)
+            .scaleEffect(1 - min(dismissalDrag, 100) / 1200)
+            .opacity(isClearingQueue ? 0 : 1)
+            .animation(.interactiveSpring(response: 0.32, dampingFraction: 0.84), value: dismissalDrag)
+            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: isClearingQueue)
             .padding(.horizontal)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 24)
+                    .updating($dismissalDrag) { value, state, _ in
+                        guard value.translation.height > 0,
+                              value.translation.height > abs(value.translation.width) else { return }
+                        state = value.translation.height
+                    }
                     .onEnded { value in
                         guard value.translation.height > 64,
                               value.translation.height > abs(value.translation.width) else { return }
-                        playback.clearQueue()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            isClearingQueue = true
+                        }
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 180_000_000)
+                            playback.clearQueue()
+                        }
                     }
             )
             .accessibilityAction(named: "Clear player") { playback.clearQueue() }
@@ -110,6 +128,8 @@ struct MuzzaPlayerView: View {
     @State private var showQueue = false
     @State private var showLyrics = false
     @State private var showPlayerMenu = false
+    @GestureState private var artworkDragX: CGFloat = 0
+    @State private var artworkSwipeOffset: CGFloat = 0
 
     init(playback: MuzzaPlayback) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -124,7 +144,8 @@ struct MuzzaPlayerView: View {
                             Button { dismiss() } label: { Image(systemName: "chevron.down").font(.title3.bold()) }
                                 .accessibilityLabel("Close player")
                             Spacer()
-                            Text(playback.queueTitle ?? "Now playing").font(.headline).lineLimit(1)
+                            Text(LocalizedStringKey(playback.queueTitle ?? "Now playing"))
+                                .font(.headline).lineLimit(1)
                             Spacer()
                             Button { showQueue = true } label: { Image(systemName: "list.bullet").font(.title3) }
                                 .accessibilityLabel("Queue")
@@ -135,17 +156,37 @@ struct MuzzaPlayerView: View {
                                 .contentShape(Rectangle())
                                 .simultaneousGesture(
                                     DragGesture(minimumDistance: 28)
+                                        .updating($artworkDragX) { value, state, _ in
+                                            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                                            state = value.translation.width
+                                        }
                                         .onEnded { value in
                                             let horizontal = value.translation.width
                                             guard abs(horizontal) > 60,
                                                   abs(horizontal) > abs(value.translation.height) else { return }
-                                            if horizontal < 0 {
-                                                if playback.canAdvance { playback.next() }
-                                            } else {
-                                                playback.previous()
+                                            let direction: CGFloat = horizontal < 0 ? -1 : 1
+                                            withAnimation(.easeOut(duration: 0.16)) {
+                                                artworkSwipeOffset = direction * min(geometry.size.width, 420)
+                                            }
+                                            Task { @MainActor in
+                                                try? await Task.sleep(nanoseconds: 160_000_000)
+                                                if direction < 0 {
+                                                    if playback.canAdvance { playback.next() }
+                                                } else {
+                                                    playback.previous()
+                                                }
+                                                var transaction = Transaction(animation: nil)
+                                                withTransaction(transaction) {
+                                                    artworkSwipeOffset = -direction * 24
+                                                }
+                                                withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                                                    artworkSwipeOffset = 0
+                                                }
                                             }
                                         }
                                 )
+                                .offset(x: artworkSwipeOffset + artworkDragX * 0.35)
+                                .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.84), value: artworkDragX)
                                 .accessibilityAction(named: "Previous track") { playback.previous() }
                                 .accessibilityAction(named: "Next track") {
                                     if playback.canAdvance { playback.next() }
@@ -245,15 +286,17 @@ struct MuzzaPlayerView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Lyrics")
-                                Button { playback.startRadio(item) } label: {
-                                    Image(systemName: "dot.radiowaves.left.and.right")
+                                if !MuzzaLocalLibrary.isLocal(item) {
+                                    Button { playback.startRadio(item) } label: {
+                                        Image(systemName: "dot.radiowaves.left.and.right")
+                                    }
+                                    .disabled(playback.isLoadingRadio)
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                                    .background(Color(.secondarySystemFill))
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Start radio")
                                 }
-                                .disabled(playback.isLoadingRadio)
-                                .frame(maxWidth: .infinity, minHeight: 48)
-                                .background(Color(.secondarySystemFill))
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Start radio")
                             }
                         } else {
                             MuzzaEmptyView(symbol: "music.note", message: "No song selected.")
@@ -341,12 +384,25 @@ private struct MuzzaPlayerActionsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Playback") {
+                Section("Queue") {
                     NavigationLink {
                         MuzzaQueueView(playback: playback)
                     } label: {
                         Label("Queue", systemImage: "list.bullet")
                     }
+                    Button {
+                        playback.enqueue(item, playNext: true)
+                    } label: {
+                        Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                    }
+                    Button {
+                        playback.enqueue(item, playNext: false)
+                    } label: {
+                        Label("Add to queue", systemImage: "text.badge.plus")
+                    }
+                }
+
+                Section("Playback") {
                     HStack {
                         Label("Playback speed", systemImage: "speedometer")
                         Spacer()
@@ -393,43 +449,38 @@ private struct MuzzaPlayerActionsView: View {
                         )
                         .accessibilityLabel("Volume")
                     }
-                    Button {
-                        playback.startRadio(item)
-                    } label: {
-                        Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
-                    }
-                    Button {
-                        playback.enqueue(item, playNext: true)
-                    } label: {
-                        Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
-                    }
-                    Button {
-                        playback.enqueue(item, playNext: false)
-                    } label: {
-                        Label("Add to queue", systemImage: "text.badge.plus")
-                    }
-                    if let url = URL(string: "https://music.youtube.com/watch?v=\(item.id)") {
-                        ShareLink(item: url) {
-                            Label("Share", systemImage: "square.and.arrow.up")
-                        }
-                    }
-                    if playback.isDownloaded(item) {
-                        Button(role: .destructive) {
-                            Task { _ = await playback.removeDownload(item) }
-                        } label: {
-                            Label("Remove download", systemImage: "arrow.down.circle")
-                        }
-                        .disabled(playback.isLibraryBusy)
-                    } else {
+                }
+
+                if !MuzzaLocalLibrary.isLocal(item) {
+                    Section("Track") {
                         Button {
-                            playback.download(item)
+                            playback.startRadio(item)
                         } label: {
-                            Label(
-                                playback.downloading.contains(item.id) ? "Downloading…" : "Download / cache",
-                                systemImage: "arrow.down.circle"
-                            )
+                            Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
                         }
-                        .disabled(!playback.libraryLoaded || playback.isLibraryBusy || playback.downloading.contains(item.id))
+                        if let url = URL(string: "https://music.youtube.com/watch?v=\(item.id)") {
+                            ShareLink(item: url) {
+                                Label("Share", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                        if playback.isDownloaded(item) {
+                            Button(role: .destructive) {
+                                Task { _ = await playback.removeDownload(item) }
+                            } label: {
+                                Label("Remove download", systemImage: "arrow.down.circle")
+                            }
+                            .disabled(playback.isLibraryBusy)
+                        } else {
+                            Button {
+                                playback.download(item)
+                            } label: {
+                                Label(
+                                    playback.downloading.contains(item.id) ? "Downloading…" : "Download / cache",
+                                    systemImage: "arrow.down.circle"
+                                )
+                            }
+                            .disabled(!playback.libraryLoaded || playback.isLibraryBusy || playback.downloading.contains(item.id))
+                        }
                     }
                 }
 
@@ -462,7 +513,10 @@ private struct MuzzaPlayerActionsView: View {
                                     }
                                 }
                             } label: {
-                                Label("Add to \(playlist.title)", systemImage: "text.badge.plus")
+                                Label(
+                                    String(format: NSLocalizedString("Add to %@", comment: ""), playlist.title),
+                                    systemImage: "text.badge.plus"
+                                )
                             }
                             .disabled(playback.isLibraryBusy)
                         }
@@ -804,8 +858,8 @@ struct MuzzaSettingsView: View {
                                 }
                             }
                         Text(notificationAuthorization
-                             ? "iOS notifications are authorized."
-                             : "iOS will ask for permission before notifications are enabled.")
+                             ? LocalizedStringKey("iOS notifications are authorized.")
+                             : LocalizedStringKey("iOS will ask for permission before notifications are enabled."))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     }

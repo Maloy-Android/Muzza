@@ -2,6 +2,32 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+private func muzzaLocalizedCount(
+    _ count: Int,
+    singular: String,
+    few: String,
+    plural: String
+) -> String {
+    let wordKey: String
+    if Locale.current.languageCode == "ru" {
+        let lastTwo = abs(count) % 100
+        let last = lastTwo % 10
+        if (11...14).contains(lastTwo) {
+            wordKey = plural
+        } else if last == 1 {
+            wordKey = singular
+        } else if (2...4).contains(last) {
+            wordKey = few
+        } else {
+            wordKey = plural
+        }
+    } else {
+        wordKey = count == 1 ? singular : plural
+    }
+    let word = NSLocalizedString(wordKey, comment: "")
+    return String.localizedStringWithFormat(NSLocalizedString("%lld %@", comment: ""), Int64(count), word)
+}
+
 struct MuzzaCollectionTitleFramePreferenceKey: PreferenceKey {
     static var defaultValue: CGRect = .null
 
@@ -47,6 +73,7 @@ private struct MuzzaLibraryCategoryView: View {
     @State private var selectedIDs: Set<String> = []
     @State private var navigationDestination: MuzzaCollectionRoute?
     @State private var playlistSearchText = ""
+    @State private var librarySearchText = ""
 
     init(category: MuzzaLibraryCategory, playback: MuzzaPlayback, account: MuzzaAccount) {
         self.category = category
@@ -81,6 +108,18 @@ private struct MuzzaLibraryCategoryView: View {
 
     private var sortedArtists: [MuzzaLiveItem] {
         sortMode == .recent ? playback.artists : sortByTitle(playback.artists)
+    }
+
+    private var filteredAlbums: [MuzzaLiveItem] {
+        sortedAlbums.filter {
+            MuzzaMediaRules.searchMatches(query: librarySearchText, title: $0.title, subtitle: $0.subtitle)
+        }
+    }
+
+    private var filteredArtists: [MuzzaLiveItem] {
+        sortedArtists.filter {
+            MuzzaMediaRules.searchMatches(query: librarySearchText, title: $0.title, subtitle: $0.subtitle)
+        }
     }
 
     private var sortedPlaylists: [MuzzaLiveItem] {
@@ -188,7 +227,7 @@ private struct MuzzaLibraryCategoryView: View {
                                 if !addablePlaylists.isEmpty {
                                     Menu {
                                         ForEach(addablePlaylists) { playlist in
-                                            Button("Add to \(playlist.title)") {
+                                            Button(String(format: NSLocalizedString("Add to %@", comment: ""), playlist.title)) {
                                                 batchAdd(to: playlist)
                                             }
                                         }
@@ -418,9 +457,21 @@ private struct MuzzaLibraryCategoryView: View {
                 }
             }
         case .albums:
-            MuzzaSavedGrid(items: sortedAlbums, playback: playback, symbol: "square.stack", emptyMessage: "No saved albums yet.")
+            searchableSavedItems(
+                filteredAlbums,
+                symbol: "square.stack",
+                placeholder: "Search albums",
+                emptyMessage: "No saved albums yet.",
+                noResultsMessage: "No albums match your search."
+            )
         case .artists:
-            MuzzaSavedGrid(items: sortedArtists, playback: playback, symbol: "person", emptyMessage: "No saved artists yet.")
+            searchableSavedItems(
+                filteredArtists,
+                symbol: "person",
+                placeholder: "Search artists",
+                emptyMessage: "No saved artists yet.",
+                noResultsMessage: "No artists match your search."
+            )
         case .downloads:
             let items = sortedDownloads
             if items.isEmpty {
@@ -436,7 +487,7 @@ private struct MuzzaLibraryCategoryView: View {
             } else {
                 let groups = historyGroups(sortedRecent)
                 ForEach(groups, id: \.title) { group in
-                    Text(group.title).font(.title2.bold()).foregroundStyle(Color.accentColor)
+                    Text(LocalizedStringKey(group.title)).font(.title2.bold()).foregroundStyle(Color.accentColor)
                         .padding(.top, 8)
                     ForEach(group.items) { item in
                         if let index = sortedRecent.firstIndex(where: { $0.id == item.id }) {
@@ -447,6 +498,42 @@ private struct MuzzaLibraryCategoryView: View {
             }
         case .stats:
             MuzzaListeningStatsView(playback: playback)
+        }
+    }
+
+    private func searchableSavedItems(
+        _ items: [MuzzaLiveItem],
+        symbol: String,
+        placeholder: String,
+        emptyMessage: String,
+        noResultsMessage: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(LocalizedStringKey(placeholder), text: $librarySearchText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !librarySearchText.isEmpty {
+                    Button { librarySearchText = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(12)
+            .background(Color(.secondarySystemFill))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+            if items.isEmpty {
+                MuzzaEmptyView(
+                    symbol: symbol,
+                    message: librarySearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? emptyMessage : noResultsMessage
+                )
+            } else {
+                MuzzaSavedGrid(items: items, playback: playback, symbol: symbol, emptyMessage: emptyMessage)
+            }
         }
     }
 
@@ -578,8 +665,8 @@ struct MuzzaLibraryView: View {
         likedInfo.map(\.title).flatMap { $0.isEmpty ? nil : $0 } ?? "Liked Songs"
     }
 
-    private func countText(_ count: Int, _ singular: String, _ plural: String) -> String {
-        "\(count) \(count == 1 ? singular : plural)"
+    private func countText(_ count: Int, _ singular: String, _ few: String, _ plural: String) -> String {
+        muzzaLocalizedCount(count, singular: singular, few: few, plural: plural)
     }
 
 
@@ -636,7 +723,7 @@ struct MuzzaLibraryView: View {
                 if let author = likedInfo?.artists?.first?.name {
                     Text(author).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
-                Text(countText(liked.count, "song", "songs")).font(.subheadline)
+                Text(countText(liked.count, "song", "songs few", "songs")).font(.subheadline)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
@@ -703,13 +790,13 @@ struct MuzzaLibraryView: View {
         VStack(spacing: 8) {
             NavigationLink(value: MuzzaCollectionRoute(id: "library", kind: "autoPlaylist")) {
                 tile(icon: "music.note.square.stack.fill", title: "Songs from library",
-                     subtitle: countText(liked.count, "song", "songs"))
+                     subtitle: countText(liked.count, "song", "songs few", "songs"))
             }
             .buttonStyle(.plain)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 NavigationLink(value: MuzzaCollectionRoute(id: "downloaded", kind: "autoPlaylist")) {
                     tile(icon: "arrow.down.circle.fill", title: "Downloads",
-                         subtitle: countText(playback.downloads.count, "song", "songs"))
+                         subtitle: countText(playback.downloads.count, "song", "songs few", "songs"))
                 }
                 .buttonStyle(.plain)
                 NavigationLink(value: MuzzaCollectionRoute(id: "top", kind: "autoPlaylist")) {
@@ -718,22 +805,22 @@ struct MuzzaLibraryView: View {
                 .buttonStyle(.plain)
                 NavigationLink(value: MuzzaCollectionRoute(id: "local", kind: "autoPlaylist")) {
                     tile(icon: "iphone", title: "Local",
-                         subtitle: countText(playback.localSongs.count, "song", "songs"))
+                         subtitle: countText(playback.localSongs.count, "song", "songs few", "songs"))
                 }
                 .buttonStyle(.plain)
                 NavigationLink(value: MuzzaCollectionRoute(id: "cached", kind: "autoPlaylist")) {
                     tile(icon: "internaldrive.fill", title: "Cached",
-                         subtitle: countText(playback.cachedSongs.count, "song", "songs"))
+                         subtitle: countText(playback.cachedSongs.count, "song", "songs few", "songs"))
                 }
                 .buttonStyle(.plain)
                 NavigationLink(value: MuzzaLibraryCategory.playlists) {
                     tile(icon: "music.note.list", title: "Playlists",
-                         subtitle: countText(playback.playlists.count, "playlist", "playlists"))
+                         subtitle: countText(playback.playlists.count, "playlist", "playlists few", "playlists"))
                 }
                 .buttonStyle(.plain)
                 NavigationLink(value: MuzzaLibraryCategory.albums) {
                     tile(icon: "opticaldisc.fill", title: "Albums",
-                         subtitle: countText(playback.albums.count, "album", "albums"))
+                         subtitle: countText(playback.albums.count, "album", "albums few", "albums"))
                 }
                 .buttonStyle(.plain)
             }
@@ -783,7 +870,7 @@ struct MuzzaLibraryView: View {
                                 Text(artist.title).font(.subheadline.bold()).lineLimit(1)
                                 HStack(spacing: 4) {
                                     Image(systemName: "heart.fill").foregroundStyle(.pink)
-                                    Text(countText(count, "song", "songs"))
+                                    Text(countText(count, "song", "songs few", "songs"))
                                 }
                                 .font(.caption).foregroundStyle(.secondary)
                             }
@@ -839,12 +926,6 @@ private struct MuzzaListeningStatsView: View {
         playback.statisticsItems(withinDays: period.days)
     }
 
-    private var listenedDuration: Int {
-        periodItems.reduce(0) { total, item in
-            total + max(item.duration ?? 0, 0)
-        }
-    }
-
     private var topTracks: [(item: MuzzaLiveItem, count: Int)] {
         MuzzaMediaRules.topItems(from: periodItems, id: \.id, title: \.title)
     }
@@ -860,7 +941,7 @@ private struct MuzzaListeningStatsView: View {
                 item: muzzaCollectionItem(
                     id: album.id,
                     title: album.title,
-                    subtitle: "\(entry.count) plays",
+                    subtitle: playCountText(entry.count),
                     thumbnail: album.thumbnail ?? entry.item.thumbnail,
                     kind: "album"
                 ),
@@ -880,7 +961,7 @@ private struct MuzzaListeningStatsView: View {
                 item: muzzaCollectionItem(
                     id: entry.item.id ?? entry.item.name,
                     title: entry.item.name,
-                    subtitle: "\(entry.count) plays",
+                    subtitle: playCountText(entry.count),
                     thumbnail: entry.item.thumbnail ?? "",
                     kind: "artist"
                 ),
@@ -903,38 +984,21 @@ private struct MuzzaListeningStatsView: View {
         .map { $0 }
     }
 
+    private func playCountText(_ count: Int) -> String {
+        String.localizedStringWithFormat(NSLocalizedString("%lld plays", comment: ""), Int64(count))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Picker("Period", selection: $period) {
                 ForEach(MuzzaStatsPeriod.allCases, id: \.self) { value in
-                    Text(value.rawValue).tag(value)
+                    Text(LocalizedStringKey(value.rawValue)).tag(value)
                 }
             }
             .pickerStyle(.segmented)
 
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                MuzzaStatCard(
-                    title: "Liked",
-                    value: "\(playback.liked.count)",
-                    icon: "heart.fill"
-                )
-                MuzzaStatCard(
-                    title: "Period tracks",
-                    value: "\(periodItems.count)",
-                    icon: "clock.fill"
-                )
-                MuzzaStatCard(
-                    title: "Downloads",
-                    value: "\(playback.downloads.count)",
-                    icon: "arrow.down.circle.fill"
-                )
-                MuzzaStatCard(
-                    title: "Period minutes",
-                    value: "\(listenedDuration / 60)",
-                    icon: "headphones"
-                )
-            }
-
+            rankedCardSection("Top artists", items: topArtists)
+            rankedCardSection("Top albums", items: topAlbums)
             rankedSection("Top tracks", items: topTracks) { index, _ in
                 playback.play(
                     topTracks[index].item,
@@ -943,9 +1007,39 @@ private struct MuzzaListeningStatsView: View {
                     queueTitle: "Top tracks"
                 )
             }
-            rankedSection("Top albums", items: topAlbums)
-            rankedSection("Top artists", items: topArtists)
-            rankedSection("Top playlists", items: topPlaylists)
+            rankedCardSection("Top playlists", items: topPlaylists)
+        }
+    }
+
+    @ViewBuilder
+    private func rankedCardSection(
+        _ title: String,
+        items: [(item: MuzzaLiveItem, count: Int)]
+    ) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(LocalizedStringKey(title)).font(.title2.bold()).foregroundStyle(Color.accentColor)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, entry in
+                            NavigationLink(value: MuzzaCollectionRoute(item: entry.item)) {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    MuzzaArtwork(item: entry.item, size: 164)
+                                    Text(entry.item.title)
+                                        .font(.headline)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    Text(playCountText(entry.count))
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(width: 164, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -957,9 +1051,11 @@ private struct MuzzaListeningStatsView: View {
     ) -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.headline)
+                Text(LocalizedStringKey(title)).font(.title2.bold()).foregroundStyle(Color.accentColor)
                 ForEach(Array(items.enumerated()), id: \.offset) { index, entry in
-                    let item = entry.item.withSubtitle("\(entry.count) plays • \(entry.item.subtitle)")
+                    let item = entry.item.withSubtitle(
+                        "\(playCountText(entry.count)) • \(entry.item.subtitle)"
+                    )
                     Group {
                         if let onSelect {
                             Button { onSelect(index, entry.item) } label: {
@@ -982,33 +1078,15 @@ private struct MuzzaListeningStatsView: View {
         HStack(spacing: 10) {
             Text("\(position)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .frame(width: 20)
-            MuzzaArtwork(item: item, size: 48)
+            MuzzaArtwork(item: item, size: 62)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(item.title).font(.headline).lineLimit(1)
+                Text(item.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
         .contentShape(Rectangle())
-    }
-}
-
-private struct MuzzaStatCard: View {
-    let title: String
-    let value: String
-    let icon: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Image(systemName: icon).font(.title3).foregroundStyle(Color.accentColor)
-            Text(value).font(.title.bold()).monospacedDigit()
-            Text(title).font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
-        .padding()
-        .background(Color(.secondarySystemFill))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -1203,7 +1281,9 @@ struct MuzzaCollectionView: View {
                             layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
                             mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
                             showsTitle: !usesVerticalGrid || route.kind == "moodAndGenres",
-                            usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind)
+                            usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind),
+                            fallbackArtistName: route.kind == "artist"
+                                ? resolvedCollection?.title : route.fallbackArtistName
                         )
                     }
                 }
@@ -1576,7 +1656,12 @@ struct MuzzaCollectionView: View {
         relatedContinuation = nil
         resolvedCollection = muzzaCollectionItem(
             id: route.resourceID, title: NSLocalizedString(title, comment: ""),
-            subtitle: "\(items.count) \(items.count == 1 ? "song" : "songs")",
+            subtitle: muzzaLocalizedCount(
+                items.count,
+                singular: "song",
+                few: "songs few",
+                plural: "songs"
+            ),
             thumbnail: "", kind: "autoPlaylist"
         )
         loadError = nil

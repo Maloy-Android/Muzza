@@ -145,6 +145,8 @@ final class MuzzaPlayback: ObservableObject {
     private static let playEventsKey = "muzza.playEvents"
     private var nowPlayingArtworkTask: Task<Void, Never>?
     private var nowPlayingArtworkKey: String?
+    private var loadedNowPlayingArtworkKey: String?
+    private var nowPlayingArtworkImage: UIImage?
     private var prefetchedTrackID: String?
     private var prefetchedQueueRevision = -1
     private var prefetchedResourceLoader: MuzzaResourceLoader?
@@ -2014,6 +2016,8 @@ final class MuzzaPlayback: ObservableObject {
             nowPlayingArtworkTask?.cancel()
             nowPlayingArtworkTask = nil
             nowPlayingArtworkKey = nil
+            loadedNowPlayingArtworkKey = nil
+            nowPlayingArtworkImage = nil
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
         }
@@ -2026,10 +2030,14 @@ final class MuzzaPlayback: ObservableObject {
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         let artworkURL = URL(string: current.thumbnail)
         let artworkKey = artworkURL.map { "\(current.id)|\($0.absoluteString)" }
-        if let artworkURL,
-           artworkURL.scheme?.lowercased() == "https",
-           let cached = Self.nowPlayingArtworkCache.object(forKey: artworkURL.absoluteString as NSString) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
+        if let artworkURL, artworkURL.scheme?.lowercased() == "https" {
+            let cached = Self.nowPlayingArtworkCache.object(forKey: artworkURL.absoluteString as NSString)
+            let image = cached ?? (loadedNowPlayingArtworkKey == artworkKey ? nowPlayingArtworkImage : nil)
+            if let image {
+                loadedNowPlayingArtworkKey = artworkKey
+                nowPlayingArtworkImage = image
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         loadNowPlayingArtwork(for: current, url: artworkURL, key: artworkKey)
@@ -2040,12 +2048,16 @@ final class MuzzaPlayback: ObservableObject {
             nowPlayingArtworkTask?.cancel()
             nowPlayingArtworkTask = nil
             nowPlayingArtworkKey = nil
+            loadedNowPlayingArtworkKey = nil
+            nowPlayingArtworkImage = nil
             return
         }
         guard nowPlayingArtworkKey != key else { return }
         nowPlayingArtworkKey = key
         nowPlayingArtworkTask?.cancel()
         if let cached = Self.nowPlayingArtworkCache.object(forKey: url.absoluteString as NSString) {
+            loadedNowPlayingArtworkKey = key
+            nowPlayingArtworkImage = cached
             var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -2059,6 +2071,8 @@ final class MuzzaPlayback: ObservableObject {
                       self.nowPlayingArtworkKey == key,
                       let image = UIImage(data: data) else { return }
                 Self.nowPlayingArtworkCache.setObject(image, forKey: url.absoluteString as NSString)
+                self.loadedNowPlayingArtworkKey = key
+                self.nowPlayingArtworkImage = image
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                 info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info

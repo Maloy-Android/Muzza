@@ -19,7 +19,7 @@ private struct MuzzaBottomOverlayMetricsKey: PreferenceKey {
 enum MuzzaAccent: String, CaseIterable {
     case coral, blue, green, purple, orange, pink
 
-    var title: String { rawValue.capitalized }
+    var title: LocalizedStringKey { LocalizedStringKey(rawValue.capitalized) }
 
     var color: Color {
         switch self {
@@ -261,16 +261,29 @@ private struct MuzzaHomeView: View {
     }
 
     private var orderedSections: [MuzzaLiveSection] {
-        let similarTitles = Set(similar.map { $0.title.lowercased() })
+        let visibleSimilar = selectedParams == nil ? orderedSimilarSections : []
+        let similarTitles = Set(visibleSimilar.map { $0.title.lowercased() })
+        let similarContents = Set(visibleSimilar.map(sectionContentKey))
         var seenTitles = Set<String>()
         let all = sections.filter { section in
             let title = section.title.lowercased()
-            guard title != "speed dial", !similarTitles.contains(title) else { return false }
-            return seenTitles.insert("\(title)|\(section.moreItem?.id ?? "")").inserted
+            guard title != "speed dial",
+                  !similarTitles.contains(title),
+                  !similarContents.contains(sectionContentKey(section)) else { return false }
+            return seenTitles.insert(title).inserted
         }
         guard selectedParams == nil else { return all }
         let keep = all.filter { ["keep listening", "продолжить слушать"].contains($0.title.lowercased()) }
         return keep + all.filter { s in !keep.contains { $0.title == s.title } }
+    }
+
+    private var orderedSimilarSections: [MuzzaLiveSection] {
+        var seen = Set<String>()
+        return similar.filter { seen.insert(sectionContentKey($0)).inserted }
+    }
+
+    private func sectionContentKey(_ section: MuzzaLiveSection) -> String {
+        section.items.map { "\($0.kind):\($0.id)" }.sorted().joined(separator: "|")
     }
 
     private func mergedSections(_ fresh: [MuzzaLiveSection], preserving old: [MuzzaLiveSection]) -> [MuzzaLiveSection] {
@@ -328,7 +341,7 @@ private struct MuzzaHomeView: View {
                         }
                     }
                     if selectedParams == nil {
-                        ForEach(Array(similar.enumerated()), id: \.offset) { _, section in
+                        ForEach(Array(orderedSimilarSections.enumerated()), id: \.offset) { _, section in
                             MuzzaMediaSectionView(section: section, playback: playback, isSimilar: true)
                         }
                     }

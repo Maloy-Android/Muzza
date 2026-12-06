@@ -892,6 +892,7 @@ struct MuzzaMediaSectionView: View {
     var usesSongGrid = false
     var isSimilar = false
     var onOpenLibrary: (() -> Void)? = nil
+    var fallbackArtistName: String? = nil
 
     enum Layout: Equatable {
         case horizontal
@@ -1049,7 +1050,7 @@ struct MuzzaMediaSectionView: View {
     private func mediaItemView(_ item: MuzzaLiveItem) -> some View {
         let isVideo = item.isVideoSong == true
         let isGrid = layout != .horizontal
-        let cardItem = displayItem(item)
+        let cardItem = displayItem(item, fallbackArtistName: fallbackArtistName)
         let size: CGFloat = isGrid ? 160 : (isVideo ? 164 * 16 / 9 : 164)
         let aspectRatio = isGrid
             ? (layout == .list && isVideo ? 16.0 / 9.0 : mediaAspectRatio)
@@ -1140,7 +1141,6 @@ struct MuzzaMediaSectionView: View {
                     fillsWidth: isGrid,
                     isNowPlaying: playback.isPlaying && muzzaIsCollectionActive(item, playback: playback),
                     onPlay: ["album", "playlist", "localPlaylist"].contains(item.kind)
-                        || (isGrid && item.kind == "artist")
                         ? { muzzaToggleCollectionPlayback(item, playback: playback) } : nil
                 )
             }
@@ -1172,7 +1172,7 @@ struct MuzzaMediaSectionView: View {
     }
 }
 
-private func displayItem(_ item: MuzzaLiveItem) -> MuzzaLiveItem {
+private func displayItem(_ item: MuzzaLiveItem, fallbackArtistName: String?) -> MuzzaLiveItem {
     guard item.kind == "album" else { return item }
     let releaseYear: String? = {
         if let releaseDate = item.releaseDate, !releaseDate.isEmpty {
@@ -1183,6 +1183,9 @@ private func displayItem(_ item: MuzzaLiveItem) -> MuzzaLiveItem {
         return item.year.map(String.init)
     }()
     if let releaseYear { return item.withSubtitle(releaseYear) }
+    if item.hasGenericSubtitle, let fallbackArtistName, !fallbackArtistName.isEmpty {
+        return item.withSubtitle(fallbackArtistName)
+    }
     return item.hasGenericSubtitle ? item.withSubtitle("") : item
 }
 
@@ -1471,11 +1474,14 @@ struct MuzzaSongRow: View {
                     ProgressView().frame(width: 36, height: 44)
                 } else {
                     Image(systemName: "ellipsis.vertical")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
+                        .symbolRenderingMode(.monochrome)
+                        .font(.body.weight(.bold))
+                        .foregroundColor(Color.primary)
+                        .frame(width: 40, height: 40)
+                        .background(Color(.tertiarySystemFill), in: Circle())
                 }
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("Song actions")
         }
         .contextMenu {

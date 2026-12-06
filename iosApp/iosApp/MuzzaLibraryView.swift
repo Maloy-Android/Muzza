@@ -943,6 +943,7 @@ struct MuzzaLibraryDetailSheet: View {
 private struct MuzzaListeningStatsView: View {
     let playback: MuzzaPlayback
     @State private var period: MuzzaStatsPeriod = .month
+    @State private var navigationDestination: MuzzaCollectionRoute?
 
     private enum MuzzaStatsPeriod: String, CaseIterable {
         case week = "7 days"
@@ -962,10 +963,6 @@ private struct MuzzaListeningStatsView: View {
 
     private var periodItems: [MuzzaLiveItem] {
         playback.statisticsItems(withinDays: period.days)
-    }
-
-    private var cardSize: CGFloat {
-        min(UIScreen.main.bounds.width * 0.62, 260)
     }
 
     private var topTracks: [(item: MuzzaLiveItem, count: Int)] {
@@ -1039,10 +1036,13 @@ private struct MuzzaListeningStatsView: View {
             }
             .pickerStyle(.segmented)
 
-            rankedCardSection("Top artists", items: topArtists)
-            rankedCardSection("Top albums", items: topAlbums)
             rankedTrackSection
-            rankedCardSection("Top playlists", items: topPlaylists)
+            rankedCardSection("Top artists", items: topArtists, allowsPlayback: false)
+            rankedCardSection("Top albums", items: topAlbums, allowsPlayback: true)
+            rankedCardSection("Top playlists", items: topPlaylists, allowsPlayback: true)
+        }
+        .fullScreenCover(item: $navigationDestination) { route in
+            MuzzaCollectionScreenCover(route: route, playback: playback)
         }
     }
 
@@ -1069,28 +1069,58 @@ private struct MuzzaListeningStatsView: View {
     @ViewBuilder
     private func rankedCardSection(
         _ title: String,
-        items: [(item: MuzzaLiveItem, count: Int)]
+        items: [(item: MuzzaLiveItem, count: Int)],
+        allowsPlayback: Bool
     ) -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text(LocalizedStringKey(title)).font(.title2.bold()).foregroundStyle(Color.accentColor)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, entry in
-                            NavigationLink(value: MuzzaCollectionRoute(item: entry.item)) {
-                                VStack(alignment: .leading, spacing: 7) {
-                                    MuzzaArtwork(item: entry.item, size: cardSize)
-                                    Text(entry.item.title)
-                                        .font(.headline)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                    Text(playCountText(entry.count))
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .frame(width: cardSize, alignment: .leading)
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                    alignment: .leading,
+                    spacing: 12
+                ) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, entry in
+                        let cardItem = entry.item.withSubtitle(playCountText(entry.count))
+                        NavigationLink(value: MuzzaCollectionRoute(item: entry.item)) {
+                            MuzzaMediaCard(
+                                item: cardItem,
+                                size: 150,
+                                aspectRatio: 1,
+                                fillsWidth: true,
+                                isNowPlaying: allowsPlayback && playback.isPlaying
+                                    && muzzaIsCollectionActive(entry.item, playback: playback),
+                                onPlay: allowsPlayback
+                                    ? { muzzaToggleCollectionPlayback(entry.item, playback: playback) }
+                                    : nil
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            if allowsPlayback {
+                                MuzzaCollectionPlaybackActions(item: entry.item, playback: playback)
                             }
-                            .buttonStyle(.plain)
+                            Button {
+                                playback.toggleSaved(entry.item)
+                            } label: {
+                                Label(
+                                    playback.isSaved(entry.item) ? "Remove from library" : "Save",
+                                    systemImage: playback.isSaved(entry.item) ? "bookmark.slash" : "bookmark"
+                                )
+                            }
+                            .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
+                            let targets = muzzaNavigationTargets(for: entry.item)
+                            if !targets.isEmpty {
+                                Section("Navigate") {
+                                    ForEach(targets) { target in
+                                        Button {
+                                            navigationDestination = MuzzaCollectionRoute(item: target.item)
+                                        } label: {
+                                            Label(target.title, systemImage: target.systemImage)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1216,14 +1246,14 @@ struct MuzzaCollectionView: View {
         route.kind == "genre" && route.resourceID == "FEmusic_new_releases_albums"
     }
 
-    // Artist and "see all" pages use a vertical grid; chip pages stay horizontal.
+    // Chip pages scroll horizontally; "see all" pages use a vertical grid.
     private var usesVerticalGrid: Bool {
-        route.kind == "artist" || (isBrowsePage && (
+        isBrowsePage && (
             isNewAlbumsPage
                 || !["genre", "browse"].contains(route.kind)
                 || isMixesPage
                 || isListenAgainPage
-        ))
+        )
     }
 
     private var isMixesPage: Bool {
@@ -1236,58 +1266,6 @@ struct MuzzaCollectionView: View {
 
     private var collectionTitle: String {
         route.title ?? resolvedCollection?.title ?? sections.first?.title ?? ""
-    }
-
-    private var orderedCollectionSections: [MuzzaLiveSection] {
-        guard route.kind == "artist" else { return sections }
-        return sections.enumerated().sorted { left, right in
-            let leftPriority = artistSectionPriority(left.element)
-            let rightPriority = artistSectionPriority(right.element)
-            return leftPriority == rightPriority ? left.offset < right.offset : leftPriority < rightPriority
-        }.map(\.element)
-    }
-
-    private func artistSectionPriority(_ section: MuzzaLiveSection) -> Int {
-        switch section.items.first?.kind {
-        case "song": return 0
-        case "artist": return 1
-        case "album": return 2
-        case "playlist": return 3
-        default: return 4
-        }
-    }
-
-    @ViewBuilder
-    private func collectionSection(_ section: MuzzaLiveSection) -> some View {
-        if route.kind == "artist", !section.items.isEmpty,
-           section.items.allSatisfy({ $0.kind == "song" }) {
-            VStack(alignment: .leading, spacing: 12) {
-                if !section.title.isEmpty {
-                    Text(LocalizedStringKey(section.title))
-                        .font(.title2.bold())
-                        .foregroundStyle(Color.accentColor)
-                }
-                ForEach(Array(section.items.enumerated()), id: \.offset) { index, item in
-                    MuzzaSongRow(
-                        item: item,
-                        playback: playback,
-                        queue: section.items,
-                        queueIndex: index,
-                        queueTitle: section.title,
-                        compact: true
-                    )
-                }
-            }
-        } else {
-            MuzzaMediaSectionView(
-                section: section,
-                playback: playback,
-                layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
-                mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
-                showsTitle: !usesVerticalGrid || ["moodAndGenres", "artist"].contains(route.kind),
-                usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind),
-            )
-        }
     }
 
     private var isSearchingPlaylist: Bool {
@@ -1345,8 +1323,16 @@ struct MuzzaCollectionView: View {
                     MuzzaEmptyView(symbol: "magnifyingglass", message: "No matching songs.")
                 }
                 if !isSearchingPlaylist {
-                    ForEach(Array(orderedCollectionSections.enumerated()), id: \.offset) { _, section in
-                        collectionSection(section)
+                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                        MuzzaMediaSectionView(
+                            section: section,
+                            playback: playback,
+                            layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
+                            mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
+                            showsTitle: !usesVerticalGrid || route.kind == "moodAndGenres",
+                            usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind),
+                            fallbackArtistName: route.kind == "artist" ? resolvedCollection?.title : nil
+                        )
                     }
                 }
                 if !isSearchingPlaylist && isLoading && isBrowsePage && songs.isEmpty && sections.isEmpty {
@@ -1469,7 +1455,11 @@ struct MuzzaCollectionView: View {
 
     // Regular artists get a full-width cover header; profiles keep the round avatar.
     private func isArtistBanner(_ collection: MuzzaLiveItem) -> Bool {
-        route.kind == "artist" && collection.artists?.first?.isProfile != true && !collection.thumbnail.isEmpty
+        route.kind == "artist" && !isArtistProfile(collection) && !collection.thumbnail.isEmpty
+    }
+
+    private func isArtistProfile(_ collection: MuzzaLiveItem) -> Bool {
+        route.kind == "artist" && collection.artists?.first?.isProfile == true
     }
 
     private func artistBanner(_ collection: MuzzaLiveItem) -> some View {
@@ -1506,10 +1496,56 @@ struct MuzzaCollectionView: View {
         .padding(.horizontal, -8)
     }
 
+    private func profileArtistBanner(_ collection: MuzzaLiveItem) -> some View {
+        let bannerURL = URL(string: collection.banner ?? collection.thumbnail)
+        let height = UIScreen.main.bounds.height
+        return ZStack {
+            if let bannerURL {
+                AsyncImage(url: bannerURL) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Rectangle().fill(Color(.secondarySystemBackground))
+                }
+                .frame(width: UIScreen.main.bounds.width, height: height)
+                .clipped()
+            } else {
+                Rectangle().fill(Color(.secondarySystemBackground))
+            }
+            LinearGradient(
+                colors: [.black.opacity(0.52), .clear, .black.opacity(0.68)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            VStack(spacing: 12) {
+                MuzzaArtwork(item: collection, size: 144)
+                    .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 2))
+                    .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
+                Text(collection.title)
+                    .font(.system(size: 32, weight: .bold))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .foregroundStyle(.white)
+                    .background { titleFrameReader }
+                if !collection.subtitle.isEmpty {
+                    Text(collection.subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .padding(.horizontal, 24)
+        }
+        .frame(width: UIScreen.main.bounds.width, height: height)
+        .clipped()
+        .padding(.horizontal, -8)
+    }
+
     @ViewBuilder
     private func collectionHeader(_ collection: MuzzaLiveItem) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if isArtistBanner(collection) {
+            if isArtistProfile(collection) {
+                profileArtistBanner(collection)
+            } else if isArtistBanner(collection) {
                 artistBanner(collection)
             } else if route.kind == "artist", let banner = collection.banner, let url = URL(string: banner) {
                 AsyncImage(url: url) { image in
@@ -1536,7 +1572,7 @@ struct MuzzaCollectionView: View {
                     Spacer()
                 }
                 .padding(.top, 8)
-            } else if !collection.thumbnail.isEmpty && !isArtistBanner(collection) {
+            } else if !collection.thumbnail.isEmpty && !isArtistBanner(collection) && !isArtistProfile(collection) {
                 HStack {
                     Spacer()
                     MuzzaArtwork(item: collection, size: 220)
@@ -1544,7 +1580,7 @@ struct MuzzaCollectionView: View {
                 }
                 .padding(.top, 8)
             }
-            if !isArtistBanner(collection) {
+            if !isArtistBanner(collection) && !isArtistProfile(collection) {
                 Text(collection.title)
                     .font(.largeTitle.bold())
                     .background { titleFrameReader }

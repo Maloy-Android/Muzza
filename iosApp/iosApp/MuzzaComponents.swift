@@ -1462,7 +1462,10 @@ struct MuzzaSongRow: View {
                 if playback.downloading.contains(item.id) {
                     ProgressView().frame(width: 36, height: 44)
                 } else {
-                    Image(systemName: "ellipsis.vertical").frame(width: 36, height: 44)
+                    Image(systemName: "ellipsis.vertical")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 44)
                 }
             }
             .accessibilityLabel("Song actions")

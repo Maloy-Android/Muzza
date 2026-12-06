@@ -926,6 +926,10 @@ private struct MuzzaListeningStatsView: View {
         playback.statisticsItems(withinDays: period.days)
     }
 
+    private var cardSize: CGFloat {
+        min(UIScreen.main.bounds.width * 0.48, 220)
+    }
+
     private var topTracks: [(item: MuzzaLiveItem, count: Int)] {
         MuzzaMediaRules.topItems(from: periodItems, id: \.id, title: \.title)
     }
@@ -999,15 +1003,31 @@ private struct MuzzaListeningStatsView: View {
 
             rankedCardSection("Top artists", items: topArtists)
             rankedCardSection("Top albums", items: topAlbums)
-            rankedSection("Top tracks", items: topTracks) { index, _ in
-                playback.play(
-                    topTracks[index].item,
-                    in: topTracks.map(\.item),
-                    startingAt: index,
-                    queueTitle: "Top tracks"
-                )
-            }
+            rankedTrackSection
             rankedCardSection("Top playlists", items: topPlaylists)
+        }
+    }
+
+    @ViewBuilder
+    private var rankedTrackSection: some View {
+        if !topTracks.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Top tracks")
+                    .font(.title2.bold())
+                    .foregroundStyle(Color.accentColor)
+                ForEach(Array(topTracks.enumerated()), id: \.offset) { index, entry in
+                    MuzzaSongRow(
+                        item: entry.item.withSubtitle(
+                            "\(playCountText(entry.count)) • \(entry.item.subtitle)"
+                        ),
+                        playback: playback,
+                        queue: topTracks.map(\.item),
+                        queueIndex: index,
+                        queueTitle: "Top tracks",
+                        compact: true
+                    )
+                }
+            }
         }
     }
 
@@ -1024,7 +1044,7 @@ private struct MuzzaListeningStatsView: View {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, entry in
                             NavigationLink(value: MuzzaCollectionRoute(item: entry.item)) {
                                 VStack(alignment: .leading, spacing: 7) {
-                                    MuzzaArtwork(item: entry.item, size: 164)
+                                    MuzzaArtwork(item: entry.item, size: cardSize)
                                     Text(entry.item.title)
                                         .font(.headline)
                                         .lineLimit(2)
@@ -1033,7 +1053,7 @@ private struct MuzzaListeningStatsView: View {
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                 }
-                                .frame(width: 164, alignment: .leading)
+                                .frame(width: cardSize, alignment: .leading)
                             }
                             .buttonStyle(.plain)
                         }
@@ -1043,51 +1063,6 @@ private struct MuzzaListeningStatsView: View {
         }
     }
 
-    @ViewBuilder
-    private func rankedSection(
-        _ title: String,
-        items: [(item: MuzzaLiveItem, count: Int)],
-        onSelect: ((Int, MuzzaLiveItem) -> Void)? = nil
-    ) -> some View {
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(LocalizedStringKey(title)).font(.title2.bold()).foregroundStyle(Color.accentColor)
-                ForEach(Array(items.enumerated()), id: \.offset) { index, entry in
-                    let item = entry.item.withSubtitle(
-                        "\(playCountText(entry.count)) • \(entry.item.subtitle)"
-                    )
-                    Group {
-                        if let onSelect {
-                            Button { onSelect(index, entry.item) } label: {
-                                rankedRow(item, position: index + 1)
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            NavigationLink(value: MuzzaCollectionRoute(item: entry.item)) {
-                                rankedRow(item, position: index + 1)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func rankedRow(_ item: MuzzaLiveItem, position: Int) -> some View {
-        HStack(spacing: 10) {
-            Text("\(position)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                .frame(width: 20)
-            MuzzaArtwork(item: item, size: 62)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(.headline).lineLimit(1)
-                Text(item.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .contentShape(Rectangle())
-    }
 }
 
 private struct MuzzaSavedGrid: View {
@@ -1642,12 +1617,18 @@ struct MuzzaCollectionView: View {
 
     // Album pages sometimes omit the header artists; fall back to the track credits.
     private func displayArtists(for collection: MuzzaLiveItem) -> [MuzzaArtistMetadata] {
-        guard route.kind == "album" else { return [] }
-        return MuzzaMediaRules.albumArtists(
-            explicit: collection.artists,
-            trackArtists: songs.map { $0.artists ?? [] },
-            key: { $0.id ?? $0.name }
-        )
+        switch route.kind {
+        case "album":
+            return MuzzaMediaRules.albumArtists(
+                explicit: collection.artists,
+                trackArtists: songs.map { $0.artists ?? [] },
+                key: { $0.id ?? $0.name }
+            )
+        case "playlist", "likedPlaylist":
+            return collection.artists ?? []
+        default:
+            return []
+        }
     }
 
     private func collectionSubtitleDetails(for collection: MuzzaLiveItem, artists: [MuzzaArtistMetadata]) -> String {

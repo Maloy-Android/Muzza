@@ -34,11 +34,14 @@ struct MuzzaLiveItem: Codable, Identifiable, Hashable {
 }
 
 extension MuzzaLiveItem {
-    func withSubtitle(_ subtitle: String) -> MuzzaLiveItem {
+    func withSubtitle(
+        _ subtitle: String,
+        artists: [MuzzaArtistMetadata]? = nil
+    ) -> MuzzaLiveItem {
         MuzzaLiveItem(
             id: id, title: title, subtitle: subtitle, thumbnail: thumbnail, kind: kind, params: params,
             explicit: explicit, duration: duration, entryId: entryId, downloadPath: downloadPath,
-            remoteLiked: remoteLiked, artists: artists, album: album, playlistId: playlistId,
+            remoteLiked: remoteLiked, artists: artists ?? self.artists, album: album, playlistId: playlistId,
             playlistTitle: playlistTitle, isEditable: isEditable, isVideoSong: isVideoSong,
             stripeColor: stripeColor, radioEndpoint: radioEndpoint, year: year, releaseDate: releaseDate,
             description: description, songCountText: songCountText, authorAvatarUrl: authorAvatarUrl,

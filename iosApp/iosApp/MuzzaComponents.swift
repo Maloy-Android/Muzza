@@ -1049,7 +1049,8 @@ struct MuzzaMediaSectionView: View {
     private var isFromLibrarySection: Bool {
         let title = section.title.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-        return section.moreItem?.kind == "library"
+        return section.moreItem?.id.hasPrefix("MPLAUC") == true
+            || section.moreItem?.kind == "library"
             || title == "from your library"
             || title == "is from your library"
     }

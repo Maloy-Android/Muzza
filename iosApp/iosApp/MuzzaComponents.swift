@@ -893,6 +893,7 @@ struct MuzzaMediaSectionView: View {
     var isSimilar = false
     var onOpenLibrary: (() -> Void)? = nil
     var fallbackArtistName: String? = nil
+    var showsAlbumReleaseYearForLibrarySection = false
 
     enum Layout: Equatable {
         case horizontal
@@ -1062,7 +1063,7 @@ struct MuzzaMediaSectionView: View {
         let cardItem = displayItem(
             item,
             fallbackArtistName: fallbackArtistName,
-            showsReleaseYear: !isFromLibrarySection
+            showsReleaseYear: !isFromLibrarySection || showsAlbumReleaseYearForLibrarySection
         )
         let size: CGFloat = isGrid ? 160 : (isVideo ? 164 * 16 / 9 : 164)
         let aspectRatio = isGrid
@@ -1491,12 +1492,11 @@ struct MuzzaSongRow: View {
                 if playback.downloading.contains(item.id) {
                     ProgressView().frame(width: 36, height: 44)
                 } else {
-                    Image(systemName: "ellipsis.vertical")
-                        .symbolRenderingMode(.monochrome)
-                        .font(.body.weight(.bold))
-                        .foregroundColor(Color.primary)
-                        .frame(width: 40, height: 40)
-                        .background(Color(.tertiarySystemFill), in: Circle())
+                    Text("⋮")
+                        .font(.system(size: 25, weight: .bold, design: .rounded))
+                        .foregroundColor(Color(uiColor: .label))
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
                 }
             }
             .buttonStyle(.plain)

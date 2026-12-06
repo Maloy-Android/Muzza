@@ -1208,11 +1208,20 @@ struct MuzzaCollectionView: View {
 
     // Chip pages (genre/browse) scroll sections left to right; "see all" pages keep a vertical grid.
     private var usesVerticalGrid: Bool {
-        isBrowsePage && (isNewAlbumsPage || !["genre", "browse"].contains(route.kind) || isMixesPage)
+        isBrowsePage && (
+            isNewAlbumsPage
+                || !["genre", "browse"].contains(route.kind)
+                || isMixesPage
+                || isListenAgainPage
+        )
     }
 
     private var isMixesPage: Bool {
         route.kind == "browse" && route.resourceID.hasPrefix("FEmusic_mixed_for_you")
+    }
+
+    private var isListenAgainPage: Bool {
+        route.kind == "browse" && route.resourceID.hasPrefix("FEmusic_listen_again")
     }
 
     private var collectionTitle: String {

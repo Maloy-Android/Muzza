@@ -999,17 +999,6 @@ struct MuzzaMediaSectionView: View {
                         && section.items.allSatisfy({ $0.kind == "song" && $0.isVideoSong != true })
                         && !(section.moreItem?.id.hasPrefix("MPLAUC") ?? false) {
                 MuzzaSongGrid(items: section.items, playback: playback, queueTitle: section.title)
-            } else if layout == .horizontal && isKeepListeningSection {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHGrid(
-                        rows: [GridItem(.fixed(245), spacing: 10), GridItem(.fixed(245), spacing: 10)],
-                        alignment: .top,
-                        spacing: 10
-                    ) {
-                        ForEach(section.items) { item in mediaItemView(item) }
-                    }
-                    .frame(height: 500)
-                }
             } else if layout == .grid {
                 LazyVGrid(
                     columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
@@ -1045,13 +1034,6 @@ struct MuzzaMediaSectionView: View {
             if playback.isPlaying { playback.pause() } else { playback.resume() }
         } else {
             playback.play(item, in: section.items, queueTitle: section.title)
-        }
-    }
-
-    private var isKeepListeningSection: Bool {
-        let title = section.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ["Keep listening", "Продолжить слушать"].contains {
-            title.compare($0, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
         }
     }
 

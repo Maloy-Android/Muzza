@@ -553,6 +553,8 @@ private fun SectionListRenderer.Content.toIosMediaSection(
                 browseEndpoint.isArtistEndpoint || browseEndpoint.isProfile -> "artist"
                 browseEndpoint.params != null && browseEndpoint.browseId.startsWith("FEmusic_new_releases") ->
                     "newReleases"
+                browseEndpoint.params != null && browseEndpoint.browseId.startsWith("FEmusic_listen_again") ->
+                    "browse"
                 browseEndpoint.params != null && browseEndpoint.browseId.startsWith("FEmusic_library") ->
                     "library"
                 browseEndpoint.params != null && isYouTubePlaylists -> "moodAndGenres"

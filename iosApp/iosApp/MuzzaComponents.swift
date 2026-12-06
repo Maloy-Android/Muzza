@@ -1046,11 +1046,23 @@ struct MuzzaMediaSectionView: View {
         .font(.subheadline.weight(.semibold))
     }
 
+    private var isFromLibrarySection: Bool {
+        let title = section.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        return section.moreItem?.kind == "library"
+            || title == "from your library"
+            || title == "is from your library"
+    }
+
     @ViewBuilder
     private func mediaItemView(_ item: MuzzaLiveItem) -> some View {
         let isVideo = item.isVideoSong == true
         let isGrid = layout != .horizontal
-        let cardItem = displayItem(item, fallbackArtistName: fallbackArtistName)
+        let cardItem = displayItem(
+            item,
+            fallbackArtistName: fallbackArtistName,
+            showsReleaseYear: !isFromLibrarySection
+        )
         let size: CGFloat = isGrid ? 160 : (isVideo ? 164 * 16 / 9 : 164)
         let aspectRatio = isGrid
             ? (layout == .list && isVideo ? 16.0 / 9.0 : mediaAspectRatio)
@@ -1172,9 +1184,14 @@ struct MuzzaMediaSectionView: View {
     }
 }
 
-private func displayItem(_ item: MuzzaLiveItem, fallbackArtistName: String?) -> MuzzaLiveItem {
+private func displayItem(
+    _ item: MuzzaLiveItem,
+    fallbackArtistName: String?,
+    showsReleaseYear: Bool
+) -> MuzzaLiveItem {
     guard item.kind == "album" else { return item }
     let releaseYear: String? = {
+        guard showsReleaseYear else { return nil }
         if let releaseDate = item.releaseDate, !releaseDate.isEmpty {
             let year = releaseDate.range(of: #"\b(?:19|20)\d{2}\b"#, options: .regularExpression)
                 .map { String(releaseDate[$0]) }

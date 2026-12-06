@@ -788,21 +788,18 @@ final class MuzzaPlayback: ObservableObject {
     private func withCreators(_ items: [MuzzaLiveItem]) -> [MuzzaLiveItem] {
         let cache = creatorCache
         return items.map { item in
-            guard ["album", "playlist"].contains(item.kind) else { return item }
+            guard ["album", "playlist"].contains(item.kind), item.hasGenericSubtitle else { return item }
             if let names = item.artists?.map(\.name).filter({ !$0.isEmpty }), !names.isEmpty {
-                return item.hasGenericSubtitle ? item.withSubtitle(names.joined(separator: ", ")) : item
+                return item.withSubtitle(names.joined(separator: ", "))
             }
-            return item.hasGenericSubtitle
-                ? (cache["\(item.kind):\(item.id)"].map { item.withSubtitle($0) } ?? item)
-                : item
+            return cache["\(item.kind):\(item.id)"].map(item.withSubtitle) ?? item
         }
     }
 
-    // Fills in creator links when the library database only has a display name.
+    // Fills in creator names that the library database doesn't have yet, one collection at a time.
     private func resolveMissingCreators() {
         let missing = (albums + playlists).filter {
-            ["album", "playlist"].contains($0.kind)
-                && ($0.artists?.contains(where: { $0.id != nil }) != true || $0.hasGenericSubtitle)
+            ["album", "playlist"].contains($0.kind) && $0.hasGenericSubtitle
                 && !creatorLookups.contains("\($0.kind):\($0.id)")
         }
         guard !missing.isEmpty else { return }
@@ -813,23 +810,12 @@ final class MuzzaPlayback: ObservableObject {
                 self.creatorLookups.insert(key)
                 guard let response = try? await MuzzaAPI.collection(MuzzaCollectionRoute(item: item), hideExplicit: false),
                       let collection = response.collection else { continue }
-                let resolvedArtists = collection.artists?.isEmpty == false ? collection.artists : item.artists
-                var name = resolvedArtists?.map(\.name).filter { !$0.isEmpty }.joined(separator: ", ") ?? ""
+                var name = collection.artists?.map(\.name).filter { !$0.isEmpty }.joined(separator: ", ") ?? ""
                 if name.isEmpty, !collection.hasGenericSubtitle { name = collection.subtitle }
                 guard !name.isEmpty else { continue }
                 var cache = self.creatorCache
                 cache[key] = name
                 self.creatorCache = cache
-                self.albums = self.albums.map {
-                    $0.id == item.id && $0.kind == item.kind
-                        ? $0.withSubtitle(name, artists: resolvedArtists)
-                        : $0
-                }
-                self.playlists = self.playlists.map {
-                    $0.id == item.id && $0.kind == item.kind
-                        ? $0.withSubtitle(name, artists: resolvedArtists)
-                        : $0
-                }
                 self.albums = self.withCreators(self.albums)
                 self.playlists = self.withCreators(self.playlists)
             }

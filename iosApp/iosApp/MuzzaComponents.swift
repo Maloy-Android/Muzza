@@ -1140,6 +1140,7 @@ struct MuzzaMediaSectionView: View {
                     fillsWidth: isGrid,
                     isNowPlaying: playback.isPlaying && muzzaIsCollectionActive(item, playback: playback),
                     onPlay: ["album", "playlist", "localPlaylist"].contains(item.kind)
+                        || (isGrid && item.kind == "artist")
                         ? { muzzaToggleCollectionPlayback(item, playback: playback) } : nil
                 )
             }

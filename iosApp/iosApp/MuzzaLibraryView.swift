@@ -965,7 +965,7 @@ private struct MuzzaListeningStatsView: View {
     }
 
     private var cardSize: CGFloat {
-        min(UIScreen.main.bounds.width * 0.48, 220)
+        min(UIScreen.main.bounds.width * 0.62, 260)
     }
 
     private var topTracks: [(item: MuzzaLiveItem, count: Int)] {
@@ -1216,14 +1216,14 @@ struct MuzzaCollectionView: View {
         route.kind == "genre" && route.resourceID == "FEmusic_new_releases_albums"
     }
 
-    // Chip pages (genre/browse) scroll sections left to right; "see all" pages keep a vertical grid.
+    // Artist and "see all" pages use a vertical grid; chip pages stay horizontal.
     private var usesVerticalGrid: Bool {
-        isBrowsePage && (
+        route.kind == "artist" || (isBrowsePage && (
             isNewAlbumsPage
                 || !["genre", "browse"].contains(route.kind)
                 || isMixesPage
                 || isListenAgainPage
-        )
+        ))
     }
 
     private var isMixesPage: Bool {
@@ -1284,7 +1284,7 @@ struct MuzzaCollectionView: View {
                 playback: playback,
                 layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
                 mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
-                showsTitle: !usesVerticalGrid || route.kind == "moodAndGenres",
+                showsTitle: !usesVerticalGrid || ["moodAndGenres", "artist"].contains(route.kind),
                 usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind),
             )
         }

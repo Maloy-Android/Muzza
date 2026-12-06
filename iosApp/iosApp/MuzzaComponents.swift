@@ -1294,7 +1294,8 @@ func muzzaNavigationTargets(for item: MuzzaLiveItem) -> [MuzzaNavigationTarget] 
         }
     case "playlist":
         guard let creator = artists.first(where: { $0.id != nil }),
-              let creatorId = creator.id else { return [] }
+              let creatorId = creator.id,
+              !creatorId.isEmpty else { return [] }
         return [MuzzaNavigationTarget(
             item: muzzaCollectionItem(
                 id: creatorId, title: creator.name, subtitle: "Artist",
@@ -1392,6 +1393,7 @@ struct MuzzaSongRow: View {
     var playlist: MuzzaLiveItem? = nil
     var onPlaylistChange: (([MuzzaLiveItem]) -> Void)? = nil
     var compact = false
+    var subtitleOverride: String? = nil
     @State private var duplicatePlaylist: MuzzaLiveItem?
     @State private var showDuplicate = false
     @State private var navigationDestination: MuzzaCollectionRoute?
@@ -1409,9 +1411,11 @@ struct MuzzaSongRow: View {
         queueTitle: String? = nil,
         playlist: MuzzaLiveItem? = nil,
         onPlaylistChange: (([MuzzaLiveItem]) -> Void)? = nil,
-        compact: Bool = false
+        compact: Bool = false,
+        subtitleOverride: String? = nil
     ) {
         self.compact = compact
+        self.subtitleOverride = subtitleOverride
         self.item = item
         self.playback = playback
         self.queue = queue
@@ -1448,7 +1452,10 @@ struct MuzzaSongRow: View {
                         }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(subtitleOverride ?? item.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }
@@ -1462,7 +1469,10 @@ struct MuzzaSongRow: View {
                 if playback.downloading.contains(item.id) {
                     ProgressView().frame(width: 36, height: 44)
                 } else {
-                    Image(systemName: "ellipsis.vertical").frame(width: 36, height: 44)
+                    Image(systemName: "ellipsis.vertical")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
                 }
             }
             .accessibilityLabel("Song actions")

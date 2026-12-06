@@ -72,6 +72,7 @@ private struct MuzzaLibraryCategoryView: View {
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
     @State private var navigationDestination: MuzzaCollectionRoute?
+    @State private var playlistCreatorError: String?
     @State private var playlistSearchText = ""
     @State private var librarySearchText = ""
 
@@ -291,6 +292,17 @@ private struct MuzzaLibraryCategoryView: View {
             .fullScreenCover(item: $navigationDestination) { destination in
                 MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
+            .alert(
+                "Could not open playlist creator",
+                isPresented: Binding(
+                    get: { playlistCreatorError != nil },
+                    set: { if !$0 { playlistCreatorError = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) { playlistCreatorError = nil }
+            } message: {
+                Text(playlistCreatorError ?? "Playlist creator information is unavailable.")
+            }
         .sheet(isPresented: $showPlaylistDialog) {
             NavigationStack {
                 Form {
@@ -421,6 +433,12 @@ private struct MuzzaLibraryCategoryView: View {
                                             Label(target.title, systemImage: target.systemImage)
                                         }
                                     }
+                                }
+                            } else if playlist.kind == "playlist" {
+                                Button {
+                                    Task { await openPlaylistCreator(for: playlist) }
+                                } label: {
+                                    Label("Go to playlist creator", systemImage: "person")
                                 }
                             }
                             if playlist.kind == "localPlaylist" {
@@ -568,6 +586,26 @@ private struct MuzzaLibraryCategoryView: View {
             }
         }
         return result
+    }
+
+    @MainActor
+    private func openPlaylistCreator(for playlist: MuzzaLiveItem) async {
+        do {
+            let response = try await MuzzaAPI.collection(
+                MuzzaCollectionRoute(item: playlist),
+                hideExplicit: false
+            )
+            guard let creator = response.collection?.artists?.first(where: {
+                guard let id = $0.id else { return false }
+                return !id.isEmpty
+            }), let id = creator.id else {
+                playlistCreatorError = "Playlist creator information is unavailable."
+                return
+            }
+            navigationDestination = MuzzaCollectionRoute(id: id, kind: "artist", title: creator.name)
+        } catch {
+            playlistCreatorError = error.localizedDescription
+        }
     }
 
     @ViewBuilder
@@ -1003,15 +1041,28 @@ private struct MuzzaListeningStatsView: View {
 
             rankedCardSection("Top artists", items: topArtists)
             rankedCardSection("Top albums", items: topAlbums)
-            rankedSection("Top tracks", items: topTracks) { index, _ in
-                playback.play(
-                    topTracks[index].item,
-                    in: topTracks.map(\.item),
-                    startingAt: index,
-                    queueTitle: "Top tracks"
-                )
-            }
+            rankedTrackSection
             rankedCardSection("Top playlists", items: topPlaylists)
+        }
+    }
+
+    @ViewBuilder
+    private var rankedTrackSection: some View {
+        if !topTracks.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Top tracks").font(.title2.bold()).foregroundStyle(Color.accentColor)
+                ForEach(Array(topTracks.enumerated()), id: \.offset) { index, entry in
+                    MuzzaSongRow(
+                        item: entry.item,
+                        playback: playback,
+                        queue: topTracks.map(\.item),
+                        queueIndex: index,
+                        queueTitle: "Top tracks",
+                        compact: true,
+                        subtitleOverride: "\(playCountText(entry.count)) • \(entry.item.subtitle)"
+                    )
+                }
+            }
         }
     }
 
@@ -1047,51 +1098,6 @@ private struct MuzzaListeningStatsView: View {
         }
     }
 
-    @ViewBuilder
-    private func rankedSection(
-        _ title: String,
-        items: [(item: MuzzaLiveItem, count: Int)],
-        onSelect: ((Int, MuzzaLiveItem) -> Void)? = nil
-    ) -> some View {
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(LocalizedStringKey(title)).font(.title2.bold()).foregroundStyle(Color.accentColor)
-                ForEach(Array(items.enumerated()), id: \.offset) { index, entry in
-                    let item = entry.item.withSubtitle(
-                        "\(playCountText(entry.count)) • \(entry.item.subtitle)"
-                    )
-                    Group {
-                        if let onSelect {
-                            Button { onSelect(index, entry.item) } label: {
-                                rankedRow(item, position: index + 1)
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            NavigationLink(value: MuzzaCollectionRoute(item: entry.item)) {
-                                rankedRow(item, position: index + 1)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func rankedRow(_ item: MuzzaLiveItem, position: Int) -> some View {
-        HStack(spacing: 10) {
-            Text("\(position)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                .frame(width: 20)
-            MuzzaArtwork(item: item, size: 78)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(.title3.weight(.semibold)).lineLimit(1)
-                Text(item.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .contentShape(Rectangle())
-    }
 }
 
 private struct MuzzaSavedGrid: View {
@@ -1618,7 +1624,7 @@ struct MuzzaCollectionView: View {
                     .clipShape(Circle())
                 }
                 ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
-                    if let id = artist.id {
+                    if let id = artist.id, !id.isEmpty {
                         NavigationLink(
                             value: MuzzaCollectionRoute(id: id, kind: "artist")
                         ) {
@@ -1646,12 +1652,14 @@ struct MuzzaCollectionView: View {
 
     // Album pages sometimes omit the header artists; fall back to the track credits.
     private func displayArtists(for collection: MuzzaLiveItem) -> [MuzzaArtistMetadata] {
-        guard route.kind == "album" else { return [] }
-        return MuzzaMediaRules.albumArtists(
-            explicit: collection.artists,
-            trackArtists: songs.map { $0.artists ?? [] },
-            key: { $0.id ?? $0.name }
-        )
+        if route.kind == "album" {
+            return MuzzaMediaRules.albumArtists(
+                explicit: collection.artists,
+                trackArtists: songs.map { $0.artists ?? [] },
+                key: { $0.id ?? $0.name }
+            )
+        }
+        return ["playlist", "likedPlaylist"].contains(route.kind) ? collection.artists ?? [] : []
     }
 
     private func collectionSubtitleDetails(for collection: MuzzaLiveItem, artists: [MuzzaArtistMetadata]) -> String {

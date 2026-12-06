@@ -203,6 +203,9 @@
 "Low" = "Низкое";
 "Memory cache" = "Кэш в памяти";
 "Navigate" = "Перейти";
+"Go to playlist creator" = "Перейти к автору плейлиста";
+"Could not open playlist creator" = "Не удалось открыть автора плейлиста";
+"Playlist creator information is unavailable." = "Информация об авторе плейлиста недоступна.";
 "No matching songs." = "Совпадающие песни не найдены.";
 "Normalize audio" = "Нормализация громкости";
 "Notifications" = "Уведомления";

@@ -926,6 +926,10 @@ private struct MuzzaListeningStatsView: View {
         playback.statisticsItems(withinDays: period.days)
     }
 
+    private var cardSize: CGFloat {
+        min(UIScreen.main.bounds.width * 0.48, 220)
+    }
+
     private var topTracks: [(item: MuzzaLiveItem, count: Int)] {
         MuzzaMediaRules.topItems(from: periodItems, id: \.id, title: \.title)
     }
@@ -1024,7 +1028,7 @@ private struct MuzzaListeningStatsView: View {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, entry in
                             NavigationLink(value: MuzzaCollectionRoute(item: entry.item)) {
                                 VStack(alignment: .leading, spacing: 7) {
-                                    MuzzaArtwork(item: entry.item, size: 164)
+                                    MuzzaArtwork(item: entry.item, size: cardSize)
                                     Text(entry.item.title)
                                         .font(.headline)
                                         .lineLimit(2)
@@ -1033,7 +1037,7 @@ private struct MuzzaListeningStatsView: View {
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                 }
-                                .frame(width: 164, alignment: .leading)
+                                .frame(width: cardSize, alignment: .leading)
                             }
                             .buttonStyle(.plain)
                         }
@@ -1078,10 +1082,10 @@ private struct MuzzaListeningStatsView: View {
         HStack(spacing: 10) {
             Text("\(position)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .frame(width: 20)
-            MuzzaArtwork(item: item, size: 62)
+            MuzzaArtwork(item: item, size: 78)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(.headline).lineLimit(1)
+                Text(item.title).font(.title3.weight(.semibold)).lineLimit(1)
                 Text(item.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)

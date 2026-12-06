@@ -47,18 +47,17 @@ struct MuzzaMiniPlayer: View {
         if let item = playback.current {
             ZStack(alignment: .bottom) {
                 HStack(spacing: 10) {
-                    Button(action: open) {
-                        HStack(spacing: 10) {
-                            MuzzaArtwork(item: item, size: 44)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
+                    HStack(spacing: 10) {
+                        MuzzaArtwork(item: item, size: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        .contentShape(Rectangle())
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.plain)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: open)
+                    .accessibilityAddTraits(.isButton)
                     Button { playback.toggleLike(item) } label: {
                         Image(systemName: playback.isLiked(item) ? "heart.fill" : "heart")
                     }
@@ -113,11 +112,16 @@ struct MuzzaMiniPlayer: View {
                         }
                         Task { @MainActor in
                             try? await Task.sleep(nanoseconds: 180_000_000)
-                            playback.clearQueue()
+                            if playback.current?.id == item.id {
+                                playback.clearQueue()
+                            }
                         }
                     }
             )
             .accessibilityAction(named: "Clear player") { playback.clearQueue() }
+            .onChange(of: playback.current?.id) { _ in
+                isClearingQueue = false
+            }
         }
     }
 }

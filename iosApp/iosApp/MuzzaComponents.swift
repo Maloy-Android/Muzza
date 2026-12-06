@@ -185,7 +185,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                 }
                 .padding(8)
                 .background(.regularMaterial, in: Circle())
-                .padding(.top, headerHeight * 1.5 + 10)
+                .padding(.top, headerHeight + 44)
                 .frame(maxWidth: .infinity, alignment: .top)
                 .transition(.opacity)
                 .zIndex(1)
@@ -892,7 +892,6 @@ struct MuzzaMediaSectionView: View {
     var usesSongGrid = false
     var isSimilar = false
     var onOpenLibrary: (() -> Void)? = nil
-    var fallbackArtistName: String? = nil
 
     enum Layout: Equatable {
         case horizontal
@@ -930,11 +929,7 @@ struct MuzzaMediaSectionView: View {
                         } else {
                             let browseTitle = ["browse", "genre", "moodAndGenres", "newReleases", "artistItems"]
                                 .contains(moreItem.kind) ? section.title : nil
-                            NavigationLink(value: MuzzaCollectionRoute(
-                                item: moreItem,
-                                title: browseTitle,
-                                fallbackArtistName: fallbackArtistName
-                            )) {
+                            NavigationLink(value: MuzzaCollectionRoute(item: moreItem, title: browseTitle)) {
                                 seeAllLabel
                             }
                         }
@@ -1004,6 +999,17 @@ struct MuzzaMediaSectionView: View {
                         && section.items.allSatisfy({ $0.kind == "song" && $0.isVideoSong != true })
                         && !(section.moreItem?.id.hasPrefix("MPLAUC") ?? false) {
                 MuzzaSongGrid(items: section.items, playback: playback, queueTitle: section.title)
+            } else if layout == .horizontal && isKeepListeningSection {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHGrid(
+                        rows: [GridItem(.fixed(245), spacing: 10), GridItem(.fixed(245), spacing: 10)],
+                        alignment: .top,
+                        spacing: 10
+                    ) {
+                        ForEach(section.items) { item in mediaItemView(item) }
+                    }
+                    .frame(height: 500)
+                }
             } else if layout == .grid {
                 LazyVGrid(
                     columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
@@ -1042,6 +1048,13 @@ struct MuzzaMediaSectionView: View {
         }
     }
 
+    private var isKeepListeningSection: Bool {
+        let title = section.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["Keep listening", "Продолжить слушать"].contains {
+            title.compare($0, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        }
+    }
+
     private var seeAllLabel: some View {
         HStack(spacing: 5) {
             Text("See all")
@@ -1054,7 +1067,7 @@ struct MuzzaMediaSectionView: View {
     private func mediaItemView(_ item: MuzzaLiveItem) -> some View {
         let isVideo = item.isVideoSong == true
         let isGrid = layout != .horizontal
-        let cardItem = displayItem(item, fallbackArtistName: fallbackArtistName)
+        let cardItem = displayItem(item)
         let size: CGFloat = isGrid ? 160 : (isVideo ? 164 * 16 / 9 : 164)
         let aspectRatio = isGrid
             ? (layout == .list && isVideo ? 16.0 / 9.0 : mediaAspectRatio)
@@ -1176,10 +1189,18 @@ struct MuzzaMediaSectionView: View {
     }
 }
 
-private func displayItem(_ item: MuzzaLiveItem, fallbackArtistName: String?) -> MuzzaLiveItem {
-    guard item.kind == "album", item.hasGenericSubtitle,
-          let fallbackArtistName, !fallbackArtistName.isEmpty else { return item }
-    return item.withSubtitle(fallbackArtistName)
+private func displayItem(_ item: MuzzaLiveItem) -> MuzzaLiveItem {
+    guard item.kind == "album" else { return item }
+    let releaseYear: String? = {
+        if let releaseDate = item.releaseDate, !releaseDate.isEmpty {
+            let year = releaseDate.range(of: #"\b(?:19|20)\d{2}\b"#, options: .regularExpression)
+                .map { String(releaseDate[$0]) }
+            return year ?? releaseDate
+        }
+        return item.year.map(String.init)
+    }()
+    if let releaseYear { return item.withSubtitle(releaseYear) }
+    return item.hasGenericSubtitle ? item.withSubtitle("") : item
 }
 
 struct MuzzaCollectionPlaybackActions: View {
@@ -1459,7 +1480,7 @@ struct MuzzaSongRow: View {
                 if playback.downloading.contains(item.id) {
                     ProgressView().frame(width: 36, height: 44)
                 } else {
-                    Image(systemName: "ellipsis").frame(width: 36, height: 44)
+                    Image(systemName: "ellipsis.vertical").frame(width: 36, height: 44)
                 }
             }
             .accessibilityLabel("Song actions")

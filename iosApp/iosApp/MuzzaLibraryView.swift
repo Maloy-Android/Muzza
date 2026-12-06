@@ -1219,6 +1219,58 @@ struct MuzzaCollectionView: View {
         route.title ?? resolvedCollection?.title ?? sections.first?.title ?? ""
     }
 
+    private var orderedCollectionSections: [MuzzaLiveSection] {
+        guard route.kind == "artist" else { return sections }
+        return sections.enumerated().sorted { left, right in
+            let leftPriority = artistSectionPriority(left.element)
+            let rightPriority = artistSectionPriority(right.element)
+            return leftPriority == rightPriority ? left.offset < right.offset : leftPriority < rightPriority
+        }.map(\.element)
+    }
+
+    private func artistSectionPriority(_ section: MuzzaLiveSection) -> Int {
+        switch section.items.first?.kind {
+        case "song": return 0
+        case "artist": return 1
+        case "album": return 2
+        case "playlist": return 3
+        default: return 4
+        }
+    }
+
+    @ViewBuilder
+    private func collectionSection(_ section: MuzzaLiveSection) -> some View {
+        if route.kind == "artist", !section.items.isEmpty,
+           section.items.allSatisfy({ $0.kind == "song" }) {
+            VStack(alignment: .leading, spacing: 12) {
+                if !section.title.isEmpty {
+                    Text(LocalizedStringKey(section.title))
+                        .font(.title2.bold())
+                        .foregroundStyle(Color.accentColor)
+                }
+                ForEach(Array(section.items.enumerated()), id: \.offset) { index, item in
+                    MuzzaSongRow(
+                        item: item,
+                        playback: playback,
+                        queue: section.items,
+                        queueIndex: index,
+                        queueTitle: section.title,
+                        compact: true
+                    )
+                }
+            }
+        } else {
+            MuzzaMediaSectionView(
+                section: section,
+                playback: playback,
+                layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
+                mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
+                showsTitle: !usesVerticalGrid || route.kind == "moodAndGenres",
+                usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind),
+            )
+        }
+    }
+
     private var isSearchingPlaylist: Bool {
         supportsPlaylistSearch && !playlistSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -1274,17 +1326,8 @@ struct MuzzaCollectionView: View {
                     MuzzaEmptyView(symbol: "magnifyingglass", message: "No matching songs.")
                 }
                 if !isSearchingPlaylist {
-                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
-                        MuzzaMediaSectionView(
-                            section: section,
-                            playback: playback,
-                            layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
-                            mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
-                            showsTitle: !usesVerticalGrid || route.kind == "moodAndGenres",
-                            usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind),
-                            fallbackArtistName: route.kind == "artist"
-                                ? resolvedCollection?.title : route.fallbackArtistName
-                        )
+                    ForEach(Array(orderedCollectionSections.enumerated()), id: \.offset) { _, section in
+                        collectionSection(section)
                     }
                 }
                 if !isSearchingPlaylist && isLoading && isBrowsePage && songs.isEmpty && sections.isEmpty {

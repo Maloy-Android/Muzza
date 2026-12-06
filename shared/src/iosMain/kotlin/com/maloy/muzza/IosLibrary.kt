@@ -562,7 +562,9 @@ fun fetchIosSimilar(hideExplicit: Boolean, completion: (String) -> Unit) = iosRe
                     page.sections.lastOrNull()?.items.orEmpty()
                 val header = IosMediaItem(
                     id = artist.id!!, title = artist.name, subtitle = "",
-                    thumbnail = page.artist.thumbnail.toIosArtworkUrl(), kind = "artist",
+                    thumbnail = (page.artist.thumbnail.takeIf { it.isNotBlank() } ?: artist.thumbnail.orEmpty())
+                        .toIosArtworkUrl(),
+                    kind = "artist",
                 )
                 items.iosItems(hideExplicit).shuffled().takeIf { it.isNotEmpty() }
                     ?.let { IosMediaSection(artist.name, it, header) }

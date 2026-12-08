@@ -106,7 +106,11 @@ class IosLibraryTest {
             db.saveSong(item)
             db.playlistSongMapQueries.insert("LP_test", item.id, 0)
             db.playlistSongMapQueries.insert("LP_test", item.id, 1)
-            val entries = db.localPlaylistResponse("LP_test").items
+            val playlistResponse = db.localPlaylistResponse("LP_test")
+            val entries = playlistResponse.items
+            assertEquals("Test", playlistResponse.collection?.title)
+            assertEquals("2 songs", playlistResponse.collection?.subtitle)
+            assertEquals("localPlaylist", playlistResponse.collection?.kind)
             assertEquals(listOf(item.id, item.id), entries.map { it.id })
             val firstEntry = requireNotNull(entries.first().entryId)
             val secondEntry = requireNotNull(entries.last().entryId)

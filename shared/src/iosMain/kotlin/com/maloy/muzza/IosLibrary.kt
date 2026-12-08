@@ -205,7 +205,19 @@ internal fun MuzzaDatabase.localPlaylistResponse(id: String): IosBridgeResponse 
         songQueries.selectById(entry.songId).executeAsOneOrNull()?.toModel()
             ?.let { songToIosMediaItem(it) }?.copy(entryId = entry.id)
     }
-    return IosBridgeResponse(items = songs)
+    val songCount = songs.size
+    return IosBridgeResponse(
+        items = songs,
+        collection = IosMediaItem(
+            id = playlist.id,
+            title = playlist.name,
+            subtitle = "$songCount ${if (songCount == 1) "song" else "songs"}",
+            thumbnail = playlist.thumbnailUrl.orEmpty(),
+            kind = "localPlaylist",
+            isEditable = playlist.isEditable != 0L,
+            playlistTitle = playlist.name,
+        ),
+    )
 }
 
 fun fetchIosLibrary(completion: (String) -> Unit) = iosRequest(completion) {

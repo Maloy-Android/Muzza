@@ -262,48 +262,56 @@ private struct MuzzaHomeView: View {
 
     private var orderedSections: [MuzzaLiveSection] {
         let visibleSimilar = selectedParams == nil ? orderedSimilarSections : []
-        let similarTitles = Set(visibleSimilar.map { normalizedSectionTitle($0.title) })
-        let similarContents = Set(visibleSimilar.map(sectionContentKey))
-        var seenTitles = Set<String>()
-        let all = sections.filter { section in
-            let title = normalizedSectionTitle(section.title)
-            guard title != "speed dial",
-                  !similarTitles.contains(title),
-                  !similarContents.contains(sectionContentKey(section)) else { return false }
-            return seenTitles.insert(title).inserted
+        var accepted: [MuzzaLiveSection] = []
+        for section in sections {
+            guard canonicalSectionTitle(section.title) != "speed dial",
+                  !visibleSimilar.contains(where: { sectionsAreDuplicates(section, $0) }),
+                  !accepted.contains(where: { sectionsAreDuplicates(section, $0) }) else { continue }
+            accepted.append(section)
         }
+        let all = accepted
         guard selectedParams == nil else { return all }
-        let keep = all.filter { ["keep listening", "продолжить слушать"].contains(normalizedSectionTitle($0.title)) }
-        return keep + all.filter { s in !keep.contains { $0.title == s.title } }
+        let keep = all.filter { canonicalSectionTitle($0.title) == "keep listening" }
+        return keep + all.filter { section in canonicalSectionTitle(section.title) != "keep listening" }
     }
 
     private func normalizedSectionTitle(_ title: String) -> String {
         title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private var orderedSimilarSections: [MuzzaLiveSection] {
-        var seen = Set<String>()
-        return similar.filter { section in
-            guard !isDuplicateSimilarSection(section) else { return false }
-            return seen.insert(sectionContentKey(section)).inserted
+    private func canonicalSectionTitle(_ title: String) -> String {
+        let normalized = normalizedSectionTitle(title)
+        if ["keep listening", "continue listening", "продолжить слушать"]
+            .contains(normalized) {
+            return "keep listening"
         }
+        if normalized == "similar" || normalized.hasPrefix("similar to ")
+            || normalized == "похожие" || normalized.hasPrefix("похожие ") {
+            return "similar"
+        }
+        return normalized
+    }
+
+    private var orderedSimilarSections: [MuzzaLiveSection] {
+        var accepted: [MuzzaLiveSection] = []
+        for section in similar {
+            guard !isDuplicateSimilarSection(section),
+                  !accepted.contains(where: { sectionsAreDuplicates(section, $0) }) else { continue }
+            accepted.append(section)
+        }
+        return accepted
     }
 
     private func isDuplicateSimilarSection(_ candidate: MuzzaLiveSection) -> Bool {
-        let title = normalizedSectionTitle(candidate.title)
-        let candidateItems = Set(candidate.items.map { "\($0.kind):\($0.id)" })
-        guard !candidateItems.isEmpty else { return false }
-        return sections.contains { existing in
-            let existingTitle = normalizedSectionTitle(existing.title)
-            if title == existingTitle { return true }
-            let existingItems = Set(existing.items.map { "\($0.kind):\($0.id)" })
-            let overlap = candidateItems.intersection(existingItems).count
-            return overlap > 0 && overlap == min(candidateItems.count, existingItems.count)
-        }
+        sections.contains { sectionsAreDuplicates(candidate, $0) }
     }
 
-    private func sectionContentKey(_ section: MuzzaLiveSection) -> String {
-        section.items.map { "\($0.kind):\($0.id)" }.sorted().joined(separator: "|")
+    private func sectionsAreDuplicates(_ lhs: MuzzaLiveSection, _ rhs: MuzzaLiveSection) -> Bool {
+        if canonicalSectionTitle(lhs.title) == canonicalSectionTitle(rhs.title) { return true }
+        let leftItems = Set(lhs.items.map { "\($0.kind):\($0.id)" })
+        let rightItems = Set(rhs.items.map { "\($0.kind):\($0.id)" })
+        guard !leftItems.isEmpty, !rightItems.isEmpty else { return false }
+        return leftItems.intersection(rightItems).count == min(leftItems.count, rightItems.count)
     }
 
     private func mergedSections(_ fresh: [MuzzaLiveSection], preserving old: [MuzzaLiveSection]) -> [MuzzaLiveSection] {

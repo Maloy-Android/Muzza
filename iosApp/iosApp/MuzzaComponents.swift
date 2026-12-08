@@ -1304,6 +1304,9 @@ func muzzaNavigationTargets(for item: MuzzaLiveItem) -> [MuzzaNavigationTarget] 
         }
         return targets
     case "album":
+        if item.subtitle.range(of: #"^(?:19|20)\d{2}$"#, options: .regularExpression) != nil {
+            return []
+        }
         return artists.compactMap { artist in
             guard let id = artist.id else { return nil }
             return MuzzaNavigationTarget(
@@ -1492,10 +1495,11 @@ struct MuzzaSongRow: View {
                 if playback.downloading.contains(item.id) {
                     ProgressView().frame(width: 36, height: 44)
                 } else {
-                    Text("⋮")
-                        .font(.system(size: 25, weight: .bold, design: .rounded))
-                        .foregroundColor(Color(uiColor: .label))
-                        .frame(width: 40, height: 44)
+                    Image(systemName: "ellipsis")
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 38, height: 38)
+                        .background(Color(.secondarySystemFill))
+                        .clipShape(Circle())
                         .contentShape(Rectangle())
                 }
             }

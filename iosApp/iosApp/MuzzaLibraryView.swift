@@ -1075,60 +1075,48 @@ private struct MuzzaListeningStatsView: View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text(LocalizedStringKey(title)).font(.title2.bold()).foregroundStyle(Color.accentColor)
-                let rows = stride(from: 0, to: items.count, by: 2).map {
-                    Array(items[$0..<min($0 + 2, items.count)])
-                }
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        HStack(alignment: .top, spacing: 10) {
-                            ForEach(Array(row.enumerated()), id: \.offset) { _, entry in
-                                let cardItem = entry.item.withSubtitle(playCountText(entry.count))
-                                NavigationLink(value: MuzzaCollectionRoute(item: entry.item)) {
-                                    MuzzaMediaCard(
-                                        item: cardItem,
-                                        size: 150,
-                                        aspectRatio: 1,
-                                        fillsWidth: true,
-                                        isNowPlaying: allowsPlayback && playback.isPlaying
-                                            && muzzaIsCollectionActive(entry.item, playback: playback),
-                                        onPlay: allowsPlayback
-                                            ? { muzzaToggleCollectionPlayback(entry.item, playback: playback) }
-                                            : nil
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, entry in
+                            let cardItem = entry.item.withSubtitle(playCountText(entry.count))
+                            NavigationLink(value: MuzzaCollectionRoute(item: entry.item)) {
+                                MuzzaMediaCard(
+                                    item: cardItem,
+                                    size: 128,
+                                    aspectRatio: 1,
+                                    isNowPlaying: allowsPlayback && playback.isPlaying
+                                        && muzzaIsCollectionActive(entry.item, playback: playback),
+                                    onPlay: allowsPlayback
+                                        ? { muzzaToggleCollectionPlayback(entry.item, playback: playback) }
+                                        : nil
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                if allowsPlayback {
+                                    MuzzaCollectionPlaybackActions(item: entry.item, playback: playback)
+                                }
+                                Button {
+                                    playback.toggleSaved(entry.item)
+                                } label: {
+                                    Label(
+                                        playback.isSaved(entry.item) ? "Remove from library" : "Save",
+                                        systemImage: playback.isSaved(entry.item) ? "bookmark.slash" : "bookmark"
                                     )
                                 }
-                                .buttonStyle(.plain)
-                                .frame(maxWidth: .infinity, alignment: .topLeading)
-                                .contextMenu {
-                                    if allowsPlayback {
-                                        MuzzaCollectionPlaybackActions(item: entry.item, playback: playback)
-                                    }
-                                    Button {
-                                        playback.toggleSaved(entry.item)
-                                    } label: {
-                                        Label(
-                                            playback.isSaved(entry.item) ? "Remove from library" : "Save",
-                                            systemImage: playback.isSaved(entry.item) ? "bookmark.slash" : "bookmark"
-                                        )
-                                    }
-                                    .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-                                    let targets = muzzaNavigationTargets(for: entry.item)
-                                    if !targets.isEmpty {
-                                        Section("Navigate") {
-                                            ForEach(targets) { target in
-                                                Button {
-                                                    navigationDestination = MuzzaCollectionRoute(item: target.item)
-                                                } label: {
-                                                    Label(target.title, systemImage: target.systemImage)
-                                                }
+                                .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
+                                let targets = muzzaNavigationTargets(for: entry.item)
+                                if !targets.isEmpty {
+                                    Section("Navigate") {
+                                        ForEach(targets) { target in
+                                            Button {
+                                                navigationDestination = MuzzaCollectionRoute(item: target.item)
+                                            } label: {
+                                                Label(target.title, systemImage: target.systemImage)
                                             }
                                         }
                                     }
                                 }
-                            }
-                            if row.count == 1 {
-                                Color.clear
-                                    .frame(maxWidth: .infinity)
-                                    .accessibilityHidden(true)
                             }
                         }
                     }
@@ -1571,6 +1559,21 @@ struct MuzzaCollectionView: View {
                 HStack {
                     Spacer()
                     Image(systemName: autoPlaylistIcon)
+                        .font(.system(size: 80, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 220, height: 220)
+                        .background(LinearGradient(
+                            colors: [Color.accentColor, Color.accentColor.opacity(0.45)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        ))
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    Spacer()
+                }
+                .padding(.top, 8)
+            } else if route.kind == "localPlaylist" && collection.thumbnail.isEmpty {
+                HStack {
+                    Spacer()
+                    Image(systemName: "music.note.list")
                         .font(.system(size: 80, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 220, height: 220)

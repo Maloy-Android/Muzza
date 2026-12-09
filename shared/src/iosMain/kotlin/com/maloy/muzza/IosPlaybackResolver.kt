@@ -20,18 +20,38 @@ private val iosExtractor by lazy {
     )
 }
 
-fun fetchIosPlayerUrl(videoId: String, isExplicit: Boolean, completion: (String) -> Unit) =
+fun fetchIosPlayerUrl(videoId: String, isExplicit: Boolean, quality: String?, completion: (String) -> Unit) =
     iosRequest(completion) {
         require(videoId.isNotBlank()) { "Missing song identifier." }
-        val stream = iosExtractor.extract(
+        // "standard"/"auto" keep the MP4 (AAC) default: AVPlayer cannot rely on WebM/Opus
+        // returned for HIGH/AUTO, so a non-MP4 result falls back to the best MP4 stream.
+        val requested = when (quality?.lowercase()) {
+            "high" -> AudioQuality.HIGH
+            "low" -> AudioQuality.LOW
+            else -> AudioQuality.MP4
+        }
+        suspend fun extract(quality: AudioQuality) = iosExtractor.extract(
             videoId = videoId,
             hints = ContentHints(isExplicit = isExplicit).withStreamCapabilities(
                 allowHls = false,
                 allowSabr = false,
                 allowBoundedRange = false,
             ),
-            audioQuality = AudioQuality.MP4,
-        ) ?: throw IllegalStateException("YouTube did not return a playable audio stream.")
+            audioQuality = quality,
+        )
+        var stream = extract(requested)
+        if (stream != null && requested != AudioQuality.MP4 &&
+            !stream.mimeType.lowercase().contains("mp4")
+        ) {
+            stream = extract(AudioQuality.MP4) ?: stream
+        }
+        val stream = stream ?: throw IllegalStateException("YouTube did not return a playable audio stream.")
         check(!stream.requireBoundedRange) { "This audio stream requires an unsupported transport." }
-        IosBridgeResponse(audioUrl = stream.audioUrl, headers = stream.headers, contentLength = stream.contentLengthBytes)
+        IosBridgeResponse(
+            audioUrl = stream.audioUrl,
+            headers = stream.headers,
+            contentLength = stream.contentLengthBytes,
+            loudnessDb = stream.loudnessDb?.toDouble(),
+            perceptualLoudnessDb = stream.perceptualLoudnessDb?.toDouble(),
+        )
     }

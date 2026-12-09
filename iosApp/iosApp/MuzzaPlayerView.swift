@@ -1,4 +1,5 @@
 import Foundation
+import Shared
 import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
@@ -675,6 +676,15 @@ struct MuzzaSettingsView: View {
         _account = ObservedObject(wrappedValue: account)
     }
 
+    private func applyContentLocale() {
+        let country = contentCountry.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let language = contentLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+        IosBridgeKt.configureIosLocale(
+            gl: country.isEmpty ? "US" : country,
+            hl: language.isEmpty ? "en" : language
+        )
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -721,9 +731,11 @@ struct MuzzaSettingsView: View {
                         TextField("Content country", text: $contentCountry)
                             .textInputAutocapitalization(.characters)
                             .autocorrectionDisabled()
-                        Text("Language and country are saved locally; content requests currently use service defaults.")
+                        Text("Changes apply to content requests immediately.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    .onChange(of: contentLanguage) { _ in applyContentLocale() }
+                    .onChange(of: contentCountry) { _ in applyContentLocale() }
                     }
                     .navigationTitle("Content")
                     .navigationBarTitleDisplayMode(.inline)
@@ -745,7 +757,7 @@ struct MuzzaSettingsView: View {
                         Toggle("Skip silence", isOn: $skipSilence)
                         Toggle("Autoplay on Bluetooth", isOn: $autoplayBluetooth)
                         Toggle("Skip playback errors", isOn: $autoSkipError)
-                        Text("Quality, normalization and silence preferences are saved but aren't applied by the current iOS audio pipeline.")
+                        Text("Quality applies to streamed songs. Normalization uses per-track loudness; silence skipping applies to downloaded and cached songs.")
                             .font(.footnote).foregroundStyle(.secondary)
                         Picker("Playback speed", selection: Binding(
                             get: { playback.playbackRate },
@@ -907,6 +919,7 @@ struct MuzzaSettingsView: View {
             .onChange(of: cacheMemoryMB) { _ in MuzzaCacheSettings.apply() }
             .onChange(of: cacheDiskMB) { _ in MuzzaCacheSettings.apply() }
             .onChange(of: crossfadeSeconds) { _ in playback.crossfadeSettingChanged() }
+            .onChange(of: normalizeAudio) { _ in playback.normalizationPreferenceChanged() }
             .sheet(isPresented: $showListenTogether) { MuzzaListenTogetherView(playback: playback, account: account) }
             .navigationTitle("Settings")
             .task {

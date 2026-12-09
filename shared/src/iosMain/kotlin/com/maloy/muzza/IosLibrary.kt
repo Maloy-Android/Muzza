@@ -603,6 +603,102 @@ fun fetchIosSimilar(hideExplicit: Boolean, completion: (String) -> Unit) = iosRe
     IosBridgeResponse(sections = sections)
 }
 
+// Android HomeViewModel.loadLocalData: recent non-liked songs used as Speed dial filler.
+fun fetchIosQuickPicks(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+    val items = withIosDatabase { db ->
+        db.songQueries.selectQuickPicks().executeAsList()
+            .mapNotNull { db.songToIosMediaItem(it.toModel()) }
+    }.filter { !hideExplicit || !it.explicit }.shuffled().take(20)
+    IosBridgeResponse(items = items)
+}
+
+// Android HomeViewModel.loadLocalData: liked songs sorted by least total play time.
+fun fetchIosForgottenFavorites(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+    val items = withIosDatabase { db ->
+        db.songQueries.selectForgottenFavorites().executeAsList()
+            .mapNotNull { db.songToIosMediaItem(it.toModel()) }
+    }.filter { !hideExplicit || !it.explicit }.shuffled().take(20)
+    IosBridgeResponse(items = items)
+}
+
+// Android HomeViewModel.getDailyDiscover: one related recommendation per liked-song seed.
+fun fetchIosDailyDiscover(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+    val seeds = withIosDatabase { db ->
+        db.songQueries.selectLiked().executeAsList().map { it.toModel() }
+    }.shuffled().distinctBy { it.id }.take(5)
+    if (seeds.isEmpty()) return@iosRequest IosBridgeResponse()
+    val items = kotlinx.coroutines.coroutineScope {
+        seeds.map { seed ->
+            this.async {
+                val endpoint = com.maloy.innertube.YouTube
+                    .next(com.maloy.innertube.models.WatchEndpoint(videoId = seed.id))
+                    .getOrNull()?.relatedEndpoint ?: return@async null
+                val related = com.maloy.innertube.YouTube.related(endpoint).getOrNull() ?: return@async null
+                val recommendation = related.songs
+                    .filter { !it.isVideoSong && !it.explicit }
+                    .shuffled()
+                    .firstOrNull { it.id != seed.id } ?: return@async null
+                recommendation.toIosMediaItem().copy(subtitle = "Similar to ${seed.title}")
+            }
+        }.awaitAll().filterNotNull()
+    }.filter { !hideExplicit || !it.explicit }.distinctBy { it.id }.shuffled()
+    IosBridgeResponse(items = items)
+}
+
+// Android HomeViewModel.getCommunityPlaylists: non-YouTube playlists from top artists/songs.
+fun fetchIosCommunityPlaylists(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+    val top = withIosDatabase { db ->
+        db.eventQueries.selectTopSongIds(15).executeAsList().mapNotNull { id ->
+            db.songQueries.selectById(id).executeAsOneOrNull()?.toModel()?.let { db.songToIosMediaItem(it) }
+        }
+    }
+    val artistSeeds = top.flatMap { it.artists }.filter { it.id?.startsWith("UC") == true }
+        .distinctBy { it.id }.shuffled().take(3)
+    val songSeeds = top.shuffled().take(2)
+    fun com.maloy.innertube.models.PlaylistItem.isCommunityPlaylist(seedArtistName: String?): Boolean {
+        if (id.startsWith("RD") || id.startsWith("OLAK")) return false
+        val authorName = author?.name ?: return true
+        return authorName != "YouTube Music" && authorName != "YouTube" &&
+            authorName != "Playlist" && authorName != seedArtistName
+    }
+
+    val candidates = kotlinx.coroutines.coroutineScope {
+        val artistJobs = artistSeeds.map { artist ->
+            this.async {
+                val page = com.maloy.innertube.YouTube.artist(artist.id!!).getOrNull() ?: return@async emptyList()
+                page.sections.flatMap { section ->
+                    section.items.filterIsInstance<com.maloy.innertube.models.PlaylistItem>()
+                        .filter { it.isCommunityPlaylist(artist.name) }
+                }
+            }
+        }
+        val songJobs = songSeeds.map { song ->
+            this.async {
+                val endpoint = com.maloy.innertube.YouTube
+                    .next(com.maloy.innertube.models.WatchEndpoint(videoId = song.id))
+                    .getOrNull()?.relatedEndpoint ?: return@async emptyList()
+                val related = com.maloy.innertube.YouTube.related(endpoint).getOrNull() ?: return@async emptyList()
+                related.playlists.filter { it.isCommunityPlaylist(null) }
+            }
+        }
+        (artistJobs + songJobs).awaitAll().flatten()
+    }
+    val uniqueCandidates = candidates.distinctBy { it.id }.shuffled().take(5)
+    val items = kotlinx.coroutines.coroutineScope {
+        uniqueCandidates.map { playlist ->
+            this.async {
+                val page = com.maloy.innertube.YouTube.playlist(playlist.id).getOrNull() ?: return@async null
+                if (page.songs.take(10).isEmpty()) return@async null
+                val base = playlist.toIosMediaItem()
+                val songCountText = page.playlist.songCountText ?: playlist.songCountText
+                (if (songCountText != null) base.copy(subtitle = songCountText) else base)
+                    .copy(playlistId = playlist.id)
+            }
+        }.awaitAll().filterNotNull()
+    }.shuffled()
+    IosBridgeResponse(items = items)
+}
+
 private fun com.maloy.muzza.db.SearchHistory.toIosHistoryItem() = IosMediaItem(
     id = id.toString(), title = query, subtitle = "", thumbnail = "", kind = "history",
 )

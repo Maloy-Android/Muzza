@@ -6,12 +6,16 @@ import Shared
 struct MuzzaApp: App {
     init() {
         let locale = Locale.current
-        let gl = locale.region?.identifier
-        let hl = locale.language.languageCode?.identifier
-        IosBridgeKt.configureIosLocale(
-            gl: gl?.isEmpty == false ? gl! : "US",
-            hl: hl?.isEmpty == false ? hl! : "en"
-        )
+        let defaults = UserDefaults.standard
+        let storedCountry = defaults.string(forKey: "muzza.contentCountry")?
+            .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let storedLanguage = defaults.string(forKey: "muzza.contentLanguage")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let gl = storedCountry?.isEmpty == false ? storedCountry!
+            : (locale.region?.identifier.isEmpty == false ? locale.region!.identifier : "US")
+        let hl = storedLanguage?.isEmpty == false ? storedLanguage!
+            : (locale.language.languageCode?.identifier ?? "en")
+        IosBridgeKt.configureIosLocale(gl: gl, hl: hl)
         NSSetUncaughtExceptionHandler { exception in
             let message = "\(exception.name.rawValue): \(exception.reason ?? "")\n\(exception.callStackSymbols.joined(separator: "\n"))"
             let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?

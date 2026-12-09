@@ -216,6 +216,10 @@ private struct MuzzaHomeView: View {
     @State private var chips: [MuzzaHomeChip] = []
     @State private var recentActivity: [MuzzaLiveItem] = []
     @State private var similar: [MuzzaLiveSection] = []
+    @State private var quickPicksItems: [MuzzaLiveItem] = []
+    @State private var forgottenFavoritesItems: [MuzzaLiveItem] = []
+    @State private var dailyDiscoverItems: [MuzzaLiveItem] = []
+    @State private var communityPlaylistItems: [MuzzaLiveItem] = []
     @State private var selectedParams: String?
     @State private var continuation: String?
     @State private var loadedContinuations = Set<String>()
@@ -244,7 +248,8 @@ private struct MuzzaHomeView: View {
     private var speedDialItems: [MuzzaLiveItem] {
         // Mirrors Android: API items plus a "keep listening" mix of library songs, albums, playlists and artists.
         let kinds = ["song", "album", "playlist", "artist"]
-        let home = (similar + sections).flatMap(\.items).filter { kinds.contains($0.kind) }
+        // Android Speed dial filler: quick picks first, then API items and the local mix.
+        let home = (quickPicksItems + (similar + sections).flatMap(\.items)).filter { kinds.contains($0.kind) }
         let local: [[MuzzaLiveItem]] = [
             playback.recent.filter { !hideExplicit || !($0.explicit ?? false) },
             playback.albums, playback.playlists.filter { $0.kind == "playlist" }, playback.artists,
@@ -292,6 +297,31 @@ private struct MuzzaHomeView: View {
                             Text("Speed dial").font(.title2.bold())
                             MuzzaSpeedDial(items: speedDialItems, playback: playback)
                         }
+                    }
+                    if selectedParams == nil, !forgottenFavoritesItems.isEmpty {
+                        MuzzaMediaSectionView(
+                            section: MuzzaLiveSection(
+                                title: "Forgotten favorites", items: forgottenFavoritesItems, moreItem: nil
+                            ),
+                            playback: playback,
+                            usesSongGrid: true
+                        )
+                    }
+                    if selectedParams == nil, !dailyDiscoverItems.isEmpty {
+                        MuzzaMediaSectionView(
+                            section: MuzzaLiveSection(
+                                title: "Your daily discover", items: dailyDiscoverItems, moreItem: nil
+                            ),
+                            playback: playback
+                        )
+                    }
+                    if selectedParams == nil, !communityPlaylistItems.isEmpty {
+                        MuzzaMediaSectionView(
+                            section: MuzzaLiveSection(
+                                title: "From the community", items: communityPlaylistItems, moreItem: nil
+                            ),
+                            playback: playback
+                        )
                     }
                     if selectedParams == nil {
                         ForEach(Array(similar.enumerated()), id: \.offset) { _, section in
@@ -356,11 +386,32 @@ private struct MuzzaHomeView: View {
                     recentActivity = r.items
                 }
                 if let r = try? await MuzzaAPI.similar(hideExplicit: hideExplicit) { similar = r.sections }
+                // Android loads daily discover / community playlists in parallel after the
+                // main feed; keep them off the reload path the same way.
+                Task { await loadHomeExtras(request: id) }
             }
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             loadError = error.localizedDescription
         }
+    }
+
+    // Android HomeViewModel extras: quick picks (Speed dial filler), forgotten favorites,
+    // daily discover and community playlists.
+    private func loadHomeExtras(request: UUID) async {
+        async let quickPicksResult = try? MuzzaAPI.quickPicks(hideExplicit: hideExplicit)
+        async let forgottenResult = try? MuzzaAPI.forgottenFavorites(hideExplicit: hideExplicit)
+        async let dailyResult = try? MuzzaAPI.dailyDiscover(hideExplicit: hideExplicit)
+        async let communityResult = try? MuzzaAPI.communityPlaylists(hideExplicit: hideExplicit)
+        let quickPicks = await quickPicksResult
+        let forgotten = await forgottenResult
+        let daily = await dailyResult
+        let community = await communityResult
+        guard !Task.isCancelled, requestID == request, selectedParams == nil else { return }
+        if let quickPicks { quickPicksItems = quickPicks.items }
+        if let forgotten { forgottenFavoritesItems = forgotten.items }
+        if let daily { dailyDiscoverItems = daily.items }
+        if let community { communityPlaylistItems = community.items }
     }
 
     // Android loadMoreYouTubeItems: append the next page as returned, guarded against

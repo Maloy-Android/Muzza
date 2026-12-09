@@ -197,7 +197,7 @@
 "Follow system" = "Как в системе";
 "High" = "Высокое";
 "Import backup, M3U or Spotify export" = "Импортировать резервную копию, M3U или экспорт Spotify";
-"Language and country are saved locally; content requests currently use service defaults." = "Язык и страна сохраняются на устройстве; запросы контента пока используют настройки сервиса по умолчанию.";
+"Changes apply to content requests immediately." = "Изменения сразу применяются к запросам контента.";
 "Light" = "Светлая";
 "Loading collection" = "Загрузка подборки";
 "Low" = "Низкое";
@@ -218,7 +218,7 @@
 "Playback speed" = "Скорость воспроизведения";
 "Player menu" = "Меню плеера";
 "Playlist" = "Плейлист";
-"Quality, normalization and silence preferences are saved but aren't applied by the current iOS audio pipeline." = "Настройки качества, нормализации и пропуска тишины сохраняются, но пока не применяются текущим аудиомодулем iOS.";
+"Quality applies to streamed songs. Normalization uses per-track loudness; silence skipping applies to downloaded and cached songs." = "Качество применяется к потоковым песням. Нормализация использует громкость трека; пропуск тишины применяется к загруженным и кэшированным песням.";
 "Recommendations" = "Рекомендации";
 "Remove Played" = "Удалить прослушанные";
 "Remove Upcoming" = "Удалить следующие";
@@ -294,3 +294,6 @@
 "Connected" = "Подключено";
 "Reconnecting" = "Повторное подключение";
 "Keep listening" = "Продолжить слушать";
+"Forgotten favorites" = "Забытое избранное";
+"Your daily discover" = "Ваша ежедневная подборка";
+"From the community" = "От сообщества";

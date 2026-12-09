@@ -4,6 +4,53 @@ import MediaPlayer
 import SwiftUI
 import UIKit
 
+private struct MuzzaSilenceRange {
+    let start: Double
+    let end: Double
+}
+
+// Decodes a local/cached audio file and returns silent ranges of at least 2 seconds
+// (peak below the same threshold Android's SilenceSkippingAudioProcessor uses).
+private func muzzaComputeSilenceRanges(url: URL) -> [MuzzaSilenceRange] {
+    guard let file = try? AVAudioFile(forReading: url),
+          let buffer = AVAudioBuffer(pcmFormat: file.processingFormat, frameCapacity: 4096) else { return [] }
+    let sampleRate = file.processingFormat.sampleRate
+    let channels = max(1, Int(file.processingFormat.channelCount))
+    var ranges: [MuzzaSilenceRange] = []
+    var silentStartFrame: Int64?
+    var framePosition: Int64 = 0
+    while true {
+        buffer.frameLength = 0
+        guard (try? file.read(into: buffer)) != nil, buffer.frameLength > 0 else { break }
+        let frames = Int(buffer.frameLength)
+        var peak: Float = 0
+        if let channelData = buffer.floatChannelData {
+            for channel in 0..<channels {
+                let samples = channelData[channel]
+                for index in 0..<frames {
+                    let value = abs(samples[index])
+                    if value > peak { peak = value }
+                }
+            }
+        }
+        if peak < 0.01 {
+            if silentStartFrame == nil { silentStartFrame = framePosition }
+        } else if let startFrame = silentStartFrame {
+            let start = Double(startFrame) / sampleRate
+            let end = Double(framePosition) / sampleRate
+            if end - start >= 2 { ranges.append(MuzzaSilenceRange(start: start, end: end)) }
+            silentStartFrame = nil
+        }
+        framePosition += Int64(frames)
+    }
+    if let startFrame = silentStartFrame {
+        let start = Double(startFrame) / sampleRate
+        let end = Double(framePosition) / sampleRate
+        if end - start >= 2 { ranges.append(MuzzaSilenceRange(start: start, end: end)) }
+    }
+    return ranges
+}
+
 struct MuzzaSavedQueue: Codable {
     let items: [MuzzaLiveItem]
     let title: String?
@@ -57,6 +104,7 @@ final class MuzzaPlayback: ObservableObject {
     private struct PreparedAudioAsset {
         let asset: AVURLAsset
         let loader: MuzzaResourceLoader?
+        var loudnessDb: Double? = nil
     }
 
     @Published private(set) var current: MuzzaLiveItem?
@@ -66,6 +114,10 @@ final class MuzzaPlayback: ObservableObject {
     var position: Double { progress.position }
     var duration: Double { progress.duration }
     @Published private(set) var volume = 1.0
+    private var currentLoudnessDb: Double?
+    private var prefetchedLoudnessDb: Double?
+    private var silenceRangesBySong: [String: [MuzzaSilenceRange]] = [:]
+    private var silenceComputationInFlight: Set<String> = []
     @Published private(set) var playbackRate = 1.0
     @Published private(set) var queue: [MuzzaLiveItem] = []
     @Published private(set) var queueTitle: String?
@@ -652,9 +704,52 @@ final class MuzzaPlayback: ObservableObject {
         guard value.isFinite else { return }
         volume = min(max(value, 0), 1)
         if !isCrossfading {
-            player.volume = Float(volume)
+            player.volume = Float(volume) * currentVolumeMultiplier
             standbyPlayer.volume = 0
         }
+    }
+
+    // Android applies clamp(-loudnessDb, -8...8) dB via LoudnessEnhancer. AVPlayer volume
+    // cannot exceed 1, so shift by the maximum boost (headroom) to preserve relative
+    // loudness between tracks while only attenuating.
+    private func loudnessMultiplier(_ loudnessDb: Double?) -> Float {
+        guard UserDefaults.standard.bool(forKey: "muzza.normalizeAudio"),
+              let loudnessDb, loudnessDb.isFinite else { return 1 }
+        let gainDb = min(max(-loudnessDb, -8), 8)
+        return Float(pow(10.0, (gainDb - 8) / 20.0))
+    }
+
+    private var currentVolumeMultiplier: Float { loudnessMultiplier(currentLoudnessDb) }
+
+    func normalizationPreferenceChanged() {
+        if !isCrossfading {
+            player.volume = Float(volume) * currentVolumeMultiplier
+        }
+    }
+
+    private func scheduleSilenceComputation(id: String, url: URL) {
+        guard UserDefaults.standard.bool(forKey: "muzza.skipSilence"),
+              silenceRangesBySong[id] == nil,
+              !silenceComputationInFlight.contains(id) else { return }
+        silenceComputationInFlight.insert(id)
+        Task.detached(priority: .utility) { [weak self] in
+            let ranges = muzzaComputeSilenceRanges(url: url)
+            await MainActor.run {
+                guard let self else { return }
+                self.silenceRangesBySong[id] = ranges
+                self.silenceComputationInFlight.remove(id)
+            }
+        }
+    }
+
+    private func skipSilenceIfNeeded(position: Double) {
+        guard UserDefaults.standard.bool(forKey: "muzza.skipSilence"),
+              isPlaying, !isCrossfading,
+              let id = current?.id,
+              let range = silenceRangesBySong[id]?.first(where: {
+                  position >= $0.start && position < $0.end - 0.3
+              }) else { return }
+        player.seek(to: CMTime(seconds: range.end, preferredTimescale: 600))
     }
 
     func setPlaybackRate(_ value: Double) {
@@ -1533,6 +1628,8 @@ final class MuzzaPlayback: ObservableObject {
         isCrossfading = false
         clearPrefetchedTrack()
         playbackID = UUID()
+        finishedPlaybackID = nil
+        currentLoudnessDb = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         standbyPlayer.pause()
@@ -1573,7 +1670,8 @@ final class MuzzaPlayback: ObservableObject {
                     playerItem.forwardPlaybackEndTime = CMTime(seconds: Double(duration), preferredTimescale: 600)
                 }
                 observe(playerItem, playbackID: id)
-                player.volume = Float(volume)
+                currentLoudnessDb = prepared.loudnessDb
+                player.volume = Float(volume) * currentVolumeMultiplier
                 standbyPlayer.volume = 0
                 player.replaceCurrentItem(with: playerItem)
                 player.playImmediately(atRate: Float(playbackRate))
@@ -1596,18 +1694,19 @@ final class MuzzaPlayback: ObservableObject {
     private func prepareAudioAsset(for item: MuzzaLiveItem) async throws -> PreparedAudioAsset {
         if MuzzaLocalLibrary.isLocal(item) {
             guard let local = MuzzaLocalLibrary.fileURL(for: item.id) else { throw MuzzaDownloadError.missingFile }
+            scheduleSilenceComputation(id: item.id, url: local)
             return PreparedAudioAsset(asset: AVURLAsset(url: local), loader: nil)
         }
         if let cached = MuzzaAudioCache.cachedURL(for: item.id) {
+            scheduleSilenceComputation(id: item.id, url: cached)
             return PreparedAudioAsset(asset: AVURLAsset(url: cached), loader: nil)
         }
         let download = try await MuzzaAPI.downloadInfo(id: item.id)
         if let stored = download.items.first {
             guard let filename = stored.downloadPath else { throw MuzzaDownloadError.missingFile }
-            return PreparedAudioAsset(
-                asset: AVURLAsset(url: try MuzzaDownloadStore.existingFileURL(for: filename)),
-                loader: nil
-            )
+            let fileURL = try MuzzaDownloadStore.existingFileURL(for: filename)
+            scheduleSilenceComputation(id: item.id, url: fileURL)
+            return PreparedAudioAsset(asset: AVURLAsset(url: fileURL), loader: nil)
         }
         let response = try await MuzzaAPI.audio(for: item)
         guard let rawURL = response.audioUrl, let url = URL(string: rawURL),
@@ -1615,19 +1714,21 @@ final class MuzzaPlayback: ObservableObject {
             throw MuzzaAPIError.invalidAudioURL
         }
         MuzzaAudioCache.store(item, url: url, headers: response.headers, expectedLength: response.contentLength)
+        let loudnessDb = response.loudnessDb ?? response.perceptualLoudnessDb
         let userAgent = response.headers.first { $0.key.lowercased() == "user-agent" }?.value
         let needsHeaders = response.headers.keys.contains { $0.lowercased() != "user-agent" }
         if needsHeaders {
             let loader = MuzzaResourceLoader(url: url, headers: response.headers)
-            return PreparedAudioAsset(asset: try loader.makeAsset(), loader: loader)
+            return PreparedAudioAsset(asset: try loader.makeAsset(), loader: loader, loudnessDb: loudnessDb)
         }
         if let userAgent {
             return PreparedAudioAsset(
                 asset: AVURLAsset(url: url, options: [AVURLAssetHTTPUserAgentKey: userAgent]),
-                loader: nil
+                loader: nil,
+                loudnessDb: loudnessDb
             )
         }
-        return PreparedAudioAsset(asset: AVURLAsset(url: url), loader: nil)
+        return PreparedAudioAsset(asset: AVURLAsset(url: url), loader: nil, loudnessDb: loudnessDb)
     }
 
     private var configuredCrossfadeDuration: Double {
@@ -1658,6 +1759,7 @@ final class MuzzaPlayback: ObservableObject {
         prefetchedResourceLoader?.invalidate()
         prefetchedResourceLoader = nil
         prefetchedTrackID = nil
+        prefetchedLoudnessDb = nil
         prefetchedQueueRevision = -1
         standbyPlayer.pause()
         standbyPlayer.replaceCurrentItem(with: nil)
@@ -1705,6 +1807,7 @@ final class MuzzaPlayback: ObservableObject {
                 standbyPlayer.replaceCurrentItem(with: item)
                 standbyPlayer.volume = 0
                 prefetchedTrackID = next.id
+                prefetchedLoudnessDb = prepared.loudnessDb
                 prefetchedQueueRevision = expectedQueueRevision
                 prefetchedResourceLoader = prepared.loader
             } catch {
@@ -1739,8 +1842,8 @@ final class MuzzaPlayback: ObservableObject {
                 guard !Task.isCancelled, playbackID == expectedPlaybackID,
                       queueRevision == expectedQueueRevision, isCrossfading else { return }
                 let gains = MuzzaMediaRules.crossfadeGains(progress: Double(step) / Double(steps))
-                player.volume = Float(volume * gains.outgoing)
-                standbyPlayer.volume = Float(volume * gains.incoming)
+                player.volume = Float(volume * gains.outgoing) * currentVolumeMultiplier
+                standbyPlayer.volume = Float(volume * gains.incoming) * loudnessMultiplier(prefetchedLoudnessDb)
             }
             guard !Task.isCancelled else { return }
             finishCrossfade(
@@ -1778,6 +1881,8 @@ final class MuzzaPlayback: ObservableObject {
         resourceLoader = incomingLoader
         prefetchedResourceLoader = nil
         prefetchedTrackID = nil
+        currentLoudnessDb = prefetchedLoudnessDb
+        prefetchedLoudnessDb = nil
         prefetchedQueueRevision = -1
         isCrossfading = false
         crossfadeTask = nil
@@ -1788,7 +1893,7 @@ final class MuzzaPlayback: ObservableObject {
         finishedPlaybackID = nil
         recordedPlaybackID = nil
         isLoadingAudio = false
-        player.volume = Float(volume)
+        player.volume = Float(volume) * currentVolumeMultiplier
         let seconds = player.currentTime().seconds
         progress.update(
             position: seconds.isFinite ? max(0, seconds) : 0,
@@ -1804,7 +1909,7 @@ final class MuzzaPlayback: ObservableObject {
         crossfadeTask?.cancel()
         crossfadeTask = nil
         isCrossfading = false
-        player.volume = Float(volume)
+        player.volume = Float(volume) * currentVolumeMultiplier
         if resetIncoming {
             standbyPlayer.pause()
             standbyPlayer.seek(to: .zero)
@@ -1913,6 +2018,7 @@ final class MuzzaPlayback: ObservableObject {
                     duration: duration
                 )
                 self.beginCrossfadeIfNeeded(position: position, duration: duration)
+                self.skipSilenceIfNeeded(position: position)
                 if metadataDuration > 0,
                    position >= metadataDuration - 0.1,
                    self.isPlaying, !self.isCrossfading {

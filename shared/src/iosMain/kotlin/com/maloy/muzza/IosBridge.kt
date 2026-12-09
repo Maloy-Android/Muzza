@@ -136,6 +136,8 @@ data class IosBridgeResponse(
     val lyrics: String? = null,
     val account: IosAccountProfile? = null,
     val radioEndpoint: WatchEndpoint? = null,
+    val loudnessDb: Double? = null,
+    val perceptualLoudnessDb: Double? = null,
     val currentIndex: Int? = null,
     val errorCode: String? = null,
     val error: String? = null,

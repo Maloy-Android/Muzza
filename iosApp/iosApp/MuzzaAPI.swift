@@ -136,6 +136,8 @@ struct MuzzaLiveResponse: Decodable {
     let lyrics: String?
     let account: MuzzaAccountProfile?
     let radioEndpoint: MuzzaRadioEndpoint?
+    let loudnessDb: Double?
+    let perceptualLoudnessDb: Double?
     let currentIndex: Int?
     let errorCode: String?
     let error: String?
@@ -237,9 +239,10 @@ enum MuzzaAPI {
     }
 
     static func audio(for item: MuzzaLiveItem) async throws -> MuzzaLiveResponse {
-        try await request {
+        let quality = UserDefaults.standard.string(forKey: "muzza.audioQuality") ?? "auto"
+        return try await request {
             IosPlaybackResolverKt.fetchIosPlayerUrl(
-                videoId: item.id, isExplicit: item.explicit ?? false, completion: $0
+                videoId: item.id, isExplicit: item.explicit ?? false, quality: quality, completion: $0
             )
         }
     }
@@ -280,6 +283,22 @@ enum MuzzaAPI {
 
     static func similar(hideExplicit: Bool) async throws -> MuzzaLiveResponse {
         try await request { IosLibraryKt.fetchIosSimilar(hideExplicit: hideExplicit, completion: $0) }
+    }
+
+    static func quickPicks(hideExplicit: Bool) async throws -> MuzzaLiveResponse {
+        try await request { IosLibraryKt.fetchIosQuickPicks(hideExplicit: hideExplicit, completion: $0) }
+    }
+
+    static func forgottenFavorites(hideExplicit: Bool) async throws -> MuzzaLiveResponse {
+        try await request { IosLibraryKt.fetchIosForgottenFavorites(hideExplicit: hideExplicit, completion: $0) }
+    }
+
+    static func dailyDiscover(hideExplicit: Bool) async throws -> MuzzaLiveResponse {
+        try await request { IosLibraryKt.fetchIosDailyDiscover(hideExplicit: hideExplicit, completion: $0) }
+    }
+
+    static func communityPlaylists(hideExplicit: Bool) async throws -> MuzzaLiveResponse {
+        try await request { IosLibraryKt.fetchIosCommunityPlaylists(hideExplicit: hideExplicit, completion: $0) }
     }
 
     static func searchSuggestions(query: String, hideExplicit: Bool) async throws -> MuzzaLiveResponse {

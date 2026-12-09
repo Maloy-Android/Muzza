@@ -13,7 +13,7 @@ private struct MuzzaSilenceRange {
 // (peak below the same threshold Android's SilenceSkippingAudioProcessor uses).
 private func muzzaComputeSilenceRanges(url: URL) -> [MuzzaSilenceRange] {
     guard let file = try? AVAudioFile(forReading: url),
-          let buffer = AVAudioBuffer(pcmFormat: file.processingFormat, frameCapacity: 4096) else { return [] }
+          let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4096) else { return [] }
     let sampleRate = file.processingFormat.sampleRate
     let channels = max(1, Int(file.processingFormat.channelCount))
     var ranges: [MuzzaSilenceRange] = []

@@ -1462,12 +1462,14 @@ struct MuzzaCollectionView: View {
 
     private func artistBanner(_ collection: MuzzaLiveItem) -> some View {
         VStack(alignment: .leading, spacing: 4) {
+            // Android ArtistBannerHeader: banner box is width / 1.2, not a full-width square.
             MuzzaArtwork(
                 item: muzzaCollectionItem(
                     id: collection.id, title: collection.title, subtitle: "",
                     thumbnail: collection.thumbnail, kind: "artistBanner"
                 ),
-                size: UIScreen.main.bounds.width
+                size: UIScreen.main.bounds.width,
+                aspectRatio: 1.2
             )
             .overlay {
                 LinearGradient(
@@ -1496,44 +1498,47 @@ struct MuzzaCollectionView: View {
 
     private func profileArtistBanner(_ collection: MuzzaLiveItem) -> some View {
         let bannerURL = URL(string: collection.banner ?? collection.thumbnail)
-        let height = UIScreen.main.bounds.height
-        return ZStack {
-            if let bannerURL {
-                AsyncImage(url: bannerURL) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
+        // Android ArtistProfileHeader: the banner is a matchParentSize background behind
+        // the content column, so the header height wraps the avatar/title instead of
+        // stretching to the full screen height.
+        return VStack(spacing: 12) {
+            MuzzaArtwork(item: collection, size: 144)
+                .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 2))
+                .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
+            Text(collection.title)
+                .font(.system(size: 32, weight: .bold))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .foregroundStyle(.white)
+                .background { titleFrameReader }
+            if !collection.subtitle.isEmpty {
+                Text(collection.subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.9))
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 24)
+        .frame(maxWidth: .infinity)
+        .background {
+            ZStack {
+                if let bannerURL {
+                    AsyncImage(url: bannerURL) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Rectangle().fill(Color(.secondarySystemBackground))
+                    }
+                } else {
                     Rectangle().fill(Color(.secondarySystemBackground))
                 }
-                .frame(width: UIScreen.main.bounds.width, height: height)
-                .clipped()
-            } else {
-                Rectangle().fill(Color(.secondarySystemBackground))
+                LinearGradient(
+                    colors: [.black.opacity(0.52), .clear, .black.opacity(0.68)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
-            LinearGradient(
-                colors: [.black.opacity(0.52), .clear, .black.opacity(0.68)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            VStack(spacing: 12) {
-                MuzzaArtwork(item: collection, size: 144)
-                    .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 2))
-                    .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
-                Text(collection.title)
-                    .font(.system(size: 32, weight: .bold))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .foregroundStyle(.white)
-                    .background { titleFrameReader }
-                if !collection.subtitle.isEmpty {
-                    Text(collection.subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.9))
-                        .multilineTextAlignment(.center)
-                }
-            }
-            .padding(.horizontal, 24)
         }
-        .frame(width: UIScreen.main.bounds.width, height: height)
         .clipped()
         .padding(.horizontal, -8)
     }

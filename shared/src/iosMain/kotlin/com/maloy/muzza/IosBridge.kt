@@ -721,111 +721,81 @@ fun fetchIosHome(
     continuation: String?,
     completion: (String) -> Unit,
 ) = iosRequest(completion) {
-    val allSections = mutableListOf<IosMediaSection>()
-    val seenContinuations = mutableSetOf<String>()
-    var next = continuation
-    var chips = emptyList<IosHomeChip>()
-    do {
-        val response = if (next == null) {
-            YouTube.extractionTransport().innerTube
-                .browse(WEB_REMIX, browseId = "FEmusic_home", params = params)
-                .body<BrowseResponse>()
-        } else {
-            check(seenContinuations.add(next)) { "YouTube returned a repeated home continuation." }
-            YouTube.extractionTransport().innerTube
-                .browse(WEB_REMIX, continuation = next)
-                .body<BrowseResponse>()
+    // Mirrors Android YouTube.home(): exactly one page per request. The next page is
+    // fetched by the caller with the returned continuation token, so pages are never
+    // eagerly followed and merged here (that duplication is what the old title-based
+    // filtering in Swift was papering over).
+    val response = if (continuation == null) {
+        YouTube.extractionTransport().innerTube
+            .browse(WEB_REMIX, browseId = "FEmusic_home", params = params)
+            .body<BrowseResponse>()
+    } else {
+        YouTube.extractionTransport().innerTube
+            .browse(WEB_REMIX, continuation = continuation)
+            .body<BrowseResponse>()
+    }
+    val sectionList = if (continuation == null) {
+        response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()
+            ?.tabRenderer?.content?.sectionListRenderer
+    } else {
+        null
+    }
+    val continuedSections = response.continuationContents?.sectionListContinuation?.contents
+        .toIosMediaSections(hideExplicit)
+    val continuedItems = when {
+        response.continuationContents?.gridContinuation != null ->
+            response.continuationContents?.gridContinuation?.items?.toIosLibraryItems(hideExplicit).orEmpty()
+        response.continuationContents?.musicPlaylistShelfContinuation != null ->
+            response.continuationContents?.musicPlaylistShelfContinuation?.contents.orEmpty()
+                .mapNotNull { it.musicResponsiveListItemRenderer?.toIosMediaItemOrNull() }
+                .filter { !hideExplicit || !it.explicit }
+        response.continuationContents?.musicShelfContinuation != null ->
+            response.continuationContents?.musicShelfContinuation?.contents.orEmpty()
+                .mapNotNull { it.musicResponsiveListItemRenderer?.toIosMediaItemOrNull() }
+                .filter { !hideExplicit || !it.explicit }
+        else -> emptyList()
+    }
+    val continuedTitle = response.header?.musicHeaderRenderer?.title?.runs?.firstOrNull()?.text ?: "More"
+    val sections = sectionList?.contents.toIosMediaSections(hideExplicit, continuedTitle).ifEmpty {
+        continuedSections.ifEmpty {
+            continuedItems.takeIf { it.isNotEmpty() }?.let {
+                listOf(IosMediaSection(continuedTitle, it))
+            }.orEmpty()
         }
-        val sectionList = if (next == null) {
-            response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()
-                ?.tabRenderer?.content?.sectionListRenderer
-        } else {
-            null
+    }
+    val chips = if (continuation == null) {
+        sectionList?.header?.chipCloudRenderer?.chips.orEmpty().mapNotNull {
+            HomePage.Chip.fromChipCloudChipRenderer(it)
+        }.mapNotNull { chip ->
+            val endpoint = chip.endpoint
+            endpoint?.params?.takeIf { endpoint.browseId == "FEmusic_home" }
+                ?.let { IosHomeChip(chip.title, it) }
         }
-        val continuedSections = response.continuationContents?.sectionListContinuation?.contents
-            .toIosMediaSections(hideExplicit)
-        val continuedItems = when {
-            response.continuationContents?.gridContinuation != null ->
-                response.continuationContents?.gridContinuation?.items?.toIosLibraryItems(hideExplicit).orEmpty()
-            response.continuationContents?.musicPlaylistShelfContinuation != null ->
-                response.continuationContents?.musicPlaylistShelfContinuation?.contents.orEmpty()
-                    .mapNotNull { it.musicResponsiveListItemRenderer?.toIosMediaItemOrNull() }
-                    .filter { !hideExplicit || !it.explicit }
-            response.continuationContents?.musicShelfContinuation != null ->
-                response.continuationContents?.musicShelfContinuation?.contents.orEmpty()
-                    .mapNotNull { it.musicResponsiveListItemRenderer?.toIosMediaItemOrNull() }
-                    .filter { !hideExplicit || !it.explicit }
-            else -> emptyList()
-        }
-        val continuedTitle = response.header?.musicHeaderRenderer?.title?.runs?.firstOrNull()?.text ?: "More"
-        val sections = sectionList?.contents.toIosMediaSections(hideExplicit, continuedTitle).ifEmpty {
-            continuedSections.ifEmpty {
-                continuedItems.takeIf { it.isNotEmpty() }?.let {
-                    listOf(IosMediaSection(continuedTitle, it))
-                }.orEmpty()
-            }
-        }
-        allSections += sections
-        if (next == null) {
-            chips = sectionList?.header?.chipCloudRenderer?.chips.orEmpty().mapNotNull {
-                HomePage.Chip.fromChipCloudChipRenderer(it)
-            }.mapNotNull { chip ->
-                val endpoint = chip.endpoint
-                endpoint?.params?.takeIf { endpoint.browseId == "FEmusic_home" }
-                    ?.let { IosHomeChip(chip.title, it) }
-            }
-        }
-        next = sectionList?.continuations?.getContinuation()
-            ?: response.continuationContents?.sectionListContinuation?.continuations?.getContinuation()
-            ?: response.continuationContents?.musicShelfContinuation?.continuations?.getContinuation()
-            ?: response.continuationContents?.gridContinuation?.continuations?.getContinuation()
-            ?: response.onResponseReceivedActions?.asSequence()
-                ?.mapNotNull { it.appendContinuationItemsAction?.continuationItems?.getContinuation() }
-                ?.firstOrNull()
-        if (continuation != null) break
-    } while (next != null)
+    } else {
+        emptyList()
+    }
+    val next = sectionList?.continuations?.getContinuation()
+        ?: response.continuationContents?.sectionListContinuation?.continuations?.getContinuation()
+        ?: response.continuationContents?.musicShelfContinuation?.continuations?.getContinuation()
+        ?: response.continuationContents?.gridContinuation?.continuations?.getContinuation()
+        ?: response.onResponseReceivedActions?.asSequence()
+            ?.mapNotNull { it.appendContinuationItemsAction?.continuationItems?.getContinuation() }
+            ?.firstOrNull()
 
-    val sections = allSections.distinctBy { section ->
-        "${section.title}:${section.moreItem?.id.orEmpty()}:${section.items.firstOrNull()?.id.orEmpty()}"
-    }.toMutableList()
-    if (params == null) {
-        val localLibrary = withIosDatabase { it.libraryResponse() }
-        val homeItems = sections.flatMap { it.items }
-        val speedDial = (
-            localLibrary.items + localLibrary.albums + localLibrary.artists +
-                localLibrary.playlists + localLibrary.recent + homeItems
-            )
-            .filter { !hideExplicit || !it.explicit }
-            .distinctBy { "${it.kind}:${it.id}" }
-            .take(27)
-        if (speedDial.isNotEmpty()) sections.add(0, IosMediaSection("Speed Dial", speedDial))
-        localLibrary.recent.takeIf { it.isNotEmpty() }?.let {
-            sections.add(1.coerceAtMost(sections.size), IosMediaSection("Keep listening", it))
-        }
-        localLibrary.recent.firstOrNull()?.let { seed ->
-            val relatedEndpoint = YouTube.next(WatchEndpoint(videoId = seed.id))
-                .getOrThrow().relatedEndpoint
-            if (relatedEndpoint != null) {
-                val related = YouTube.related(relatedEndpoint).getOrThrow()
-                val recommendations = (
-                    related.songs + related.albums + related.artists + related.playlists
-                    )
-                    .map(YTItem::toIosMediaItem)
-                    .filter { !hideExplicit || !it.explicit }
-                    .distinctBy { "${it.kind}:${it.id}" }
-                if (recommendations.isNotEmpty()) {
-                    sections.add(
-                        2.coerceAtMost(sections.size),
-                        IosMediaSection("Similar to ${seed.title}", recommendations),
-                    )
-                }
-            }
+    val resultSections = sections.toMutableList()
+    if (continuation == null && params == null) {
+        // Local-only "Keep listening" row, first page only so pagination cannot repeat it.
+        // Speed dial and similar recommendations are rendered by Swift from their own
+        // sources (like Android's separate flows), not injected into the home sections.
+        val recent = withIosDatabase { it.libraryResponse().recent }
+        if (recent.isNotEmpty()) {
+            resultSections.add(0, IosMediaSection("Keep listening", recent))
         }
     }
     IosBridgeResponse(
-        sections = sections,
+        sections = resultSections,
         chips = chips,
-        continuation = next.takeIf { continuation != null },
+        continuation = next.takeIf { sections.isNotEmpty() },
     )
 }
 

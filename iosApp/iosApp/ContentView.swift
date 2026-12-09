@@ -218,6 +218,8 @@ private struct MuzzaHomeView: View {
     @State private var similar: [MuzzaLiveSection] = []
     @State private var selectedParams: String?
     @State private var continuation: String?
+    @State private var loadedContinuations = Set<String>()
+    @State private var isLoadingMore = false
     @State private var isLoading = true
     @State private var loadError: String?
     @State private var pageError: String?
@@ -260,83 +262,6 @@ private struct MuzzaHomeView: View {
         return pool.filter { seen.insert("\($0.kind):\($0.id)").inserted }.prefix(26).map { $0 }
     }
 
-    private var orderedSections: [MuzzaLiveSection] {
-        let visibleSimilar = selectedParams == nil ? orderedSimilarSections : []
-        var accepted: [MuzzaLiveSection] = []
-        for section in sections {
-            guard canonicalSectionTitle(section.title) != "speed dial",
-                  !visibleSimilar.contains(where: { sectionsAreDuplicates(section, $0) }),
-                  !accepted.contains(where: { sectionsAreDuplicates(section, $0) }) else { continue }
-            accepted.append(section)
-        }
-        let all = accepted
-        guard selectedParams == nil else { return all }
-        let keep = all.filter { canonicalSectionTitle($0.title) == "keep listening" }
-        return keep + all.filter { section in canonicalSectionTitle(section.title) != "keep listening" }
-    }
-
-    private func normalizedSectionTitle(_ title: String) -> String {
-        title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-
-    private func canonicalSectionTitle(_ title: String) -> String {
-        let normalized = normalizedSectionTitle(title)
-        if ["keep listening", "continue listening", "продолжить слушать"]
-            .contains(normalized) {
-            return "keep listening"
-        }
-        if normalized == "similar" || normalized.hasPrefix("similar to ")
-            || normalized == "похожие" || normalized.hasPrefix("похожие ") {
-            return "similar"
-        }
-        return normalized
-    }
-
-    private var orderedSimilarSections: [MuzzaLiveSection] {
-        var accepted: [MuzzaLiveSection] = []
-        for section in similar {
-            guard !isDuplicateSimilarSection(section),
-                  !accepted.contains(where: { sectionsAreDuplicates(section, $0) }) else { continue }
-            accepted.append(section)
-        }
-        return accepted
-    }
-
-    private func isDuplicateSimilarSection(_ candidate: MuzzaLiveSection) -> Bool {
-        sections.contains { sectionsAreDuplicates(candidate, $0) }
-    }
-
-    private func sectionsAreDuplicates(_ lhs: MuzzaLiveSection, _ rhs: MuzzaLiveSection) -> Bool {
-        if canonicalSectionTitle(lhs.title) == canonicalSectionTitle(rhs.title) { return true }
-        let leftItems = Set(lhs.items.map { "\($0.kind):\($0.id)" })
-        let rightItems = Set(rhs.items.map { "\($0.kind):\($0.id)" })
-        guard !leftItems.isEmpty, !rightItems.isEmpty else { return false }
-        return leftItems.intersection(rightItems).count == min(leftItems.count, rightItems.count)
-    }
-
-    private func mergedSections(_ fresh: [MuzzaLiveSection], preserving old: [MuzzaLiveSection]) -> [MuzzaLiveSection] {
-        var merged = fresh
-        for oldSection in old {
-            if let index = merged.firstIndex(where: {
-                $0.title == oldSection.title && $0.moreItem?.id == oldSection.moreItem?.id
-            }) {
-                let current = merged[index]
-                var seen = Set<String>()
-                let items = (current.items + oldSection.items).filter {
-                    seen.insert("\($0.kind):\($0.id)").inserted
-                }
-                merged[index] = MuzzaLiveSection(
-                    title: current.title,
-                    items: items,
-                    moreItem: current.moreItem ?? oldSection.moreItem
-                )
-            } else {
-                merged.append(oldSection)
-            }
-        }
-        return merged
-    }
-
     var body: some View {
         NavigationStack {
             MuzzaCollapsingScrollView(title: "Home", playback: playback, account: account, search: { showSearch = true }, settings: { showSettings = true }, onRefresh: { await reload() }) {
@@ -369,16 +294,26 @@ private struct MuzzaHomeView: View {
                         }
                     }
                     if selectedParams == nil {
-                        ForEach(Array(orderedSimilarSections.enumerated()), id: \.offset) { _, section in
+                        ForEach(Array(similar.enumerated()), id: \.offset) { _, section in
                             MuzzaMediaSectionView(section: section, playback: playback, isSimilar: true)
                         }
                     }
-                    ForEach(Array(orderedSections.enumerated()), id: \.offset) { _, section in
+                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                         MuzzaMediaSectionView(
                             section: section,
                             playback: playback,
                             onOpenLibrary: { selectedTab = 2 }
                         )
+                    }
+                    if let pageError {
+                        MuzzaErrorView(message: pageError) {
+                            Task {
+                                if continuation != nil { await loadMore() } else { await reload() }
+                            }
+                        }
+                    } else if continuation != nil && !isLoadingMore && !sections.isEmpty {
+                        MuzzaSectionsSkeleton(count: 1)
+                            .onAppear { Task { await loadMore() } }
                     }
                     if isLoading && sections.isEmpty {
                         MuzzaSectionsSkeleton()
@@ -405,23 +340,15 @@ private struct MuzzaHomeView: View {
         requestID = id
         isLoading = true
         loadError = nil
+        pageError = nil
         defer { if requestID == id { isLoading = false } }
         do {
             let response = try await MuzzaAPI.home(hideExplicit: hideExplicit, params: selectedParams, continuation: nil)
             guard !Task.isCancelled, requestID == id else { return }
-            var fresh = response.sections
-            var token = response.continuation
-            var seen = Set<String>()
-            // Pull a few continuation pages so refresh brings the whole feed at once.
-            for _ in 0..<3 {
-                guard let current = token, seen.insert(current).inserted,
-                      let page = try? await MuzzaAPI.home(hideExplicit: hideExplicit, params: selectedParams, continuation: current),
-                      !Task.isCancelled, requestID == id else { break }
-                fresh = mergedSections(fresh, preserving: page.sections)
-                token = page.continuation
-            }
-            sections = fresh
+            sections = response.sections
             chips = response.chips
+            continuation = response.continuation
+            loadedContinuations.removeAll()
             loadedParams = selectedParams
             loadedExplicit = hideExplicit
             if selectedParams == nil {
@@ -433,6 +360,31 @@ private struct MuzzaHomeView: View {
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             loadError = error.localizedDescription
+        }
+    }
+
+    // Android loadMoreYouTubeItems: append the next page as returned, guarded against
+    // requesting the same continuation token twice.
+    private func loadMore() async {
+        guard !isLoading, !isLoadingMore, let token = continuation, !loadedContinuations.contains(token) else { return }
+        let id = requestID
+        isLoadingMore = true
+        pageError = nil
+        defer { if requestID == id { isLoadingMore = false } }
+        do {
+            let response = try await MuzzaAPI.home(hideExplicit: hideExplicit, params: selectedParams, continuation: token)
+            guard !Task.isCancelled, requestID == id else { return }
+            loadedContinuations.insert(token)
+            sections += response.sections
+            if response.continuation == token || response.continuation.map({ loadedContinuations.contains($0) }) == true {
+                pageError = "YouTube returned an invalid continuation."
+                continuation = nil
+            } else {
+                continuation = response.continuation
+            }
+        } catch {
+            guard !Task.isCancelled, requestID == id else { return }
+            pageError = error.localizedDescription
         }
     }
 }

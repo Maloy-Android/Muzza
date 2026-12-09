@@ -39,13 +39,13 @@ fun fetchIosPlayerUrl(videoId: String, isExplicit: Boolean, quality: String?, co
             ),
             audioQuality = quality,
         )
-        var stream = extract(requested)
-        if (stream != null && requested != AudioQuality.MP4 &&
-            !stream.mimeType.lowercase().contains("mp4")
+        var extracted = extract(requested)
+        if (extracted != null && requested != AudioQuality.MP4 &&
+            extracted.mimeType?.lowercase()?.contains("mp4") != true
         ) {
-            stream = extract(AudioQuality.MP4) ?: stream
+            extracted = extract(AudioQuality.MP4) ?: extracted
         }
-        val stream = stream ?: throw IllegalStateException("YouTube did not return a playable audio stream.")
+        val stream = extracted ?: throw IllegalStateException("YouTube did not return a playable audio stream.")
         check(!stream.requireBoundedRange) { "This audio stream requires an unsupported transport." }
         IosBridgeResponse(
             audioUrl = stream.audioUrl,

@@ -1291,6 +1291,7 @@ struct MuzzaCollectionView: View {
     @State private var pageError: String?
     @State private var requestID = UUID()
     @State private var loadedKey: String?
+    @State private var appearRevision = 0
     @State private var loadedContinuations: Set<String> = []
     @State private var relatedContinuation: String?
     @State private var isLoadingRelated = false
@@ -1459,6 +1460,9 @@ struct MuzzaCollectionView: View {
             }
             .padding(.horizontal, (isBrowsePage || route.kind == "artist") ? 8 : 16)
             .padding(.bottom, bottomOverlayInset + 16)
+            // On the mood & genres chips page, rebuild the stack on re-appear so cells
+            // measured during the push transition cannot stay collapsed to one chip.
+            .id(route.kind == "moodAndGenres" ? appearRevision : 0)
         }
         .fileImporter(isPresented: $showLocalImporter, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
@@ -1483,6 +1487,9 @@ struct MuzzaCollectionView: View {
             await reload()
         }
         .refreshable { await reload() }
+        .onAppear {
+            if route.kind == "moodAndGenres" { appearRevision += 1 }
+        }
         .onChange(of: playback.libraryChangeToken) { _ in
             if route.kind == "autoPlaylist" { Task { await reload() } }
         }

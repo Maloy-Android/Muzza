@@ -53,7 +53,7 @@ struct MuzzaHeader: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(MuzzaAccent.stored.color)
                     .frame(width: 38, height: 38)
                     .background(Color(.secondarySystemFill))
                     .clipShape(Circle())
@@ -264,7 +264,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                 HStack(spacing: 8) {
                     ForEach(0..<pages, id: \.self) { index in
                         Circle()
-                            .fill(index == page ? Color.accentColor : Color(.tertiaryLabel))
+                            .fill(index == page ? MuzzaAccent.stored.color : Color(.tertiaryLabel))
                             .frame(width: 8, height: 8)
                     }
                 }
@@ -367,10 +367,10 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
         Button { randomize() } label: {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.35))
+                    .fill(MuzzaAccent.stored.color.opacity(0.35))
                 let offsets: [(CGFloat, CGFloat)] = [(-1, -1), (1, -1), (0, 0), (-1, 1), (1, 1)]
                 ForEach(Array(offsets.enumerated()), id: \.offset) { _, offset in
-                    Circle().fill(Color.accentColor.opacity(0.9)).frame(width: 14, height: 14)
+                    Circle().fill(MuzzaAccent.stored.color.opacity(0.9)).frame(width: 14, height: 14)
                         .offset(x: isRandomizing ? 0 : offset.0 * 24, y: isRandomizing ? 0 : offset.1 * 24)
                 }
                 if isRandomizing { ProgressView() }
@@ -803,6 +803,9 @@ struct MuzzaPlayerSlider: View {
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject private var timeline: MuzzaPlaybackProgress
     @State private var previewProgress: Double?
+    @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
+
+    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.color ?? MuzzaAccent.coral.color }
 
     init(playback: MuzzaPlayback) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -826,10 +829,10 @@ struct MuzzaPlayerSlider: View {
                         .fill(Color.secondary.opacity(0.24))
                         .frame(height: 4)
                     Capsule()
-                        .fill(Color.accentColor)
+                        .fill(accent)
                         .frame(width: geometry.size.width * progress, height: 4)
                     Circle()
-                        .fill(Color.accentColor)
+                        .fill(accent)
                         .frame(width: 14, height: 14)
                         .offset(x: min(max(geometry.size.width * progress - 7, 0), max(geometry.size.width - 14, 0)))
                 }
@@ -1516,7 +1519,7 @@ struct MuzzaSongRow: View {
                 } else {
                     Image(systemName: "ellipsis")
                         .font(.title3.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(MuzzaAccent.stored.color)
                         .frame(width: 38, height: 38)
                         .background(Color(.secondarySystemFill))
                         .clipShape(Circle())

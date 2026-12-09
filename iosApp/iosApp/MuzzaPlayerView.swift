@@ -32,6 +32,9 @@ struct MuzzaMiniPlayer: View {
     let open: () -> Void
     @GestureState private var dismissalDrag: CGFloat = 0
     @State private var isClearingQueue = false
+    @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
+
+    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.color ?? MuzzaAccent.coral.color }
 
     init(playback: MuzzaPlayback, open: @escaping () -> Void) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -85,7 +88,7 @@ struct MuzzaMiniPlayer: View {
 
                 GeometryReader { geometry in
                     Rectangle()
-                        .fill(Color.accentColor)
+                        .fill(accent)
                         .frame(width: geometry.size.width * progress, height: 2)
                 }
                 .frame(height: 2)
@@ -133,6 +136,9 @@ struct MuzzaPlayerView: View {
     @State private var showQueue = false
     @State private var showLyrics = false
     @State private var showPlayerMenu = false
+    @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
+
+    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.color ?? MuzzaAccent.coral.color }
     @GestureState private var artworkDragX: CGFloat = 0
     @State private var artworkSwipeOffset: CGFloat = 0
 
@@ -152,8 +158,11 @@ struct MuzzaPlayerView: View {
                             Text(LocalizedStringKey(playback.queueTitle ?? "Now playing"))
                                 .font(.headline).lineLimit(1)
                             Spacer()
-                            Button { showQueue = true } label: { Image(systemName: "list.bullet").font(.title3) }
-                                .accessibilityLabel("Queue")
+                            Button { showQueue = true } label: {
+                                Image(systemName: "list.bullet").font(.title3)
+                                    .foregroundStyle(accent)
+                            }
+                            .accessibilityLabel("Queue")
                         }
                         if let item = playback.current {
                             MuzzaArtwork(item: item, size: max(0, min(geometry.size.width - 48, 420)))
@@ -222,7 +231,7 @@ struct MuzzaPlayerView: View {
                                 Button { showPlayerMenu = true } label: {
                                     Image(systemName: "ellipsis")
                                         .font(.title2)
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(accent)
                                         .frame(width: 36, height: 36)
                                         .background(Color(.secondarySystemFill))
                                         .clipShape(Circle())
@@ -233,7 +242,7 @@ struct MuzzaPlayerView: View {
                             HStack {
                                 Button { playback.toggleShuffle() } label: {
                                     Image(systemName: "shuffle").font(.title3)
-                                        .foregroundStyle(playback.isShuffling ? Color.accentColor : Color.secondary)
+                                        .foregroundStyle(playback.isShuffling ? accent : Color.secondary)
                                 }
                                 .accessibilityLabel("Shuffle")
                                 .accessibilityValue(playback.isShuffling ? "On" : "Off")
@@ -270,7 +279,7 @@ struct MuzzaPlayerView: View {
                                 Button { playback.cycleRepeat() } label: {
                                     Image(systemName: playback.repeatMode == .one ? "repeat.1" : "repeat")
                                         .font(.title3)
-                                        .foregroundStyle(playback.repeatMode == .off ? Color.secondary : Color.accentColor)
+                                        .foregroundStyle(playback.repeatMode == .off ? Color.secondary : accent)
                                 }
                                 .accessibilityLabel("Repeat")
                                 .accessibilityValue(Text(LocalizedStringKey(playback.repeatMode.rawValue.capitalized)))
@@ -278,6 +287,7 @@ struct MuzzaPlayerView: View {
                             HStack(spacing: 16) {
                                 Button { showQueue = true } label: {
                                     Image(systemName: "list.bullet")
+                                        .foregroundStyle(accent)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 48)
                                 .background(Color(.secondarySystemFill))
@@ -286,6 +296,7 @@ struct MuzzaPlayerView: View {
                                 .accessibilityLabel("Queue")
                                 Button { showLyrics = true } label: {
                                     Image(systemName: "text.alignleft")
+                                        .foregroundStyle(accent)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 48)
                                 .background(Color(.secondarySystemFill))
@@ -295,6 +306,7 @@ struct MuzzaPlayerView: View {
                                 if !MuzzaLocalLibrary.isLocal(item) {
                                     Button { playback.startRadio(item) } label: {
                                         Image(systemName: "dot.radiowaves.left.and.right")
+                                            .foregroundStyle(accent)
                                     }
                                     .disabled(playback.isLoadingRadio)
                                     .frame(maxWidth: .infinity, minHeight: 48)
@@ -387,6 +399,9 @@ private struct MuzzaPlayerActionsView: View {
     @ObservedObject var playback: MuzzaPlayback
     @State private var showSleepTimerOptions = false
     @State private var navigationDestination: MuzzaCollectionRoute?
+    @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
+
+    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.color ?? MuzzaAccent.coral.color }
 
     var body: some View {
         NavigationStack {
@@ -396,6 +411,7 @@ private struct MuzzaPlayerActionsView: View {
                         MuzzaQueueView(playback: playback)
                     } label: {
                         Label("Queue", systemImage: "list.bullet")
+                            .foregroundStyle(accent)
                     }
                     Button {
                         playback.enqueue(item, playNext: true)
@@ -592,7 +608,7 @@ private struct MuzzaQueueView: View {
                             queueIndex: entry.index, usesCurrentQueue: true
                         )
                         if entry.index == playback.queueIndex {
-                            Image(systemName: "speaker.wave.2.fill").foregroundStyle(Color.accentColor)
+                            Image(systemName: "speaker.wave.2.fill").foregroundStyle(MuzzaAccent.stored.color)
                         }
                     }
                     .onAppear { playback.loadMoreRadioIfNeeded(appearingAt: entry.index) }
@@ -628,7 +644,7 @@ private struct MuzzaQueueView: View {
                             }
                         } label: {
                             Image(systemName: "ellipsis")
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(MuzzaAccent.stored.color)
                         }
                     }
                 }

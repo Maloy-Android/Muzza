@@ -160,6 +160,9 @@ struct ContentView: View {
 
     private struct MuzzaBottomNavigation: View {
         @Binding var selectedTab: Int
+        @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
+
+        private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.color ?? MuzzaAccent.coral.color }
 
         private enum Tab: Int, CaseIterable, Identifiable {
             case home
@@ -196,7 +199,7 @@ struct ContentView: View {
                             ZStack {
                                 if selected {
                                     Capsule()
-                                        .fill(Color.accentColor.opacity(0.16))
+                                        .fill(accent.opacity(0.16))
                                         .frame(width: 64, height: 30)
                                 }
                                 Image(systemName: tab.icon)
@@ -206,7 +209,7 @@ struct ContentView: View {
                             Text(tab.title)
                                 .font(.caption2.weight(selected ? .bold : .semibold))
                         }
-                        .foregroundStyle(selected ? Color.accentColor : .secondary)
+                        .foregroundStyle(selected ? accent : .secondary)
                         .frame(maxWidth: .infinity)
                         .frame(height: 54)
                     }
@@ -270,7 +273,14 @@ private struct MuzzaHomeView: View {
         _ input: [MuzzaLiveSection], excluding excluded: Set<String>
     ) -> [MuzzaLiveSection] {
         var seen = excluded
+        var seenSectionKeys = Set<String>()
         return input.compactMap { section in
+            // Continuation pages can repeat an already-shown shelf with a fresh batch of
+            // items; drop repeated sections by their more-endpoint identity (not title).
+            if let moreItem = section.moreItem {
+                let sectionKey = "section:\(moreItem.kind):\(moreItem.id):\(moreItem.params ?? "")"
+                guard seenSectionKeys.insert(sectionKey).inserted else { return nil }
+            }
             let items = section.items.filter { seen.insert(homeItemKey($0)).inserted }
             guard !items.isEmpty else { return nil }
             return MuzzaLiveSection(title: section.title, items: items, moreItem: section.moreItem)
@@ -328,7 +338,7 @@ private struct MuzzaHomeView: View {
                                         Text(chip.title)
                                             .font(.subheadline.weight(.semibold))
                                             .padding(.horizontal, 16).padding(.vertical, 10)
-                                            .background(selectedParams == chip.params ? Color.accentColor : Color(.secondarySystemFill))
+                                            .background(selectedParams == chip.params ? MuzzaAccent.stored.color : Color(.secondarySystemFill))
                                             .clipShape(Capsule())
                                     }
                                     .buttonStyle(.plain)
@@ -498,6 +508,7 @@ private struct MuzzaExploreView: View {
     @State private var loadError: String?
     @State private var requestID = UUID()
     @State private var loadedExplicit: Bool?
+    @State private var appearRevision = 0
 
     init(playback: MuzzaPlayback, account: MuzzaAccount, showSearch: Binding<Bool>, showSettings: Binding<Bool>) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -528,11 +539,16 @@ private struct MuzzaExploreView: View {
                     }
                 }
                 .padding(.horizontal, 16).padding(.top, 12)
+                // Rebuild the stack on re-appear (pop back from a pushed page) so lazily
+                // measured section cells from the navigation transition cannot stay
+                // collapsed to a single item.
+                .id(appearRevision)
             }
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
             .task(id: "\(hideExplicit)") { if sections.isEmpty || loadedExplicit != hideExplicit { await reload() } }
+            .onAppear { appearRevision += 1 }
         }
     }
 

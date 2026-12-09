@@ -61,8 +61,8 @@ struct MuzzaAccountView: View {
         }
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showWebLogin) { MuzzaWebLoginView(account: account) }
-        .sheet(isPresented: $showCookieLogin) { MuzzaCookieLoginView(account: account) }
+        .sheet(isPresented: $showWebLogin) { MuzzaWebLoginView(account: account).muzzaTint() }
+        .sheet(isPresented: $showCookieLogin) { MuzzaCookieLoginView(account: account).muzzaTint() }
     }
 }
 

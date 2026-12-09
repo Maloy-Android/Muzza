@@ -225,6 +225,7 @@
 "Reset local recommendation state" = "Сбросить локальное состояние рекомендаций";
 "Resets Muzza's local radio/queue state. Account-side YouTube recommendations are controlled by YouTube Music." = "Сбрасывает локальное состояние радио и очереди Muzza. Рекомендации аккаунта управляются YouTube Music.";
 "Search in playlist" = "Поиск в плейлисте";
+"Search in history" = "Поиск по истории";
 "Search playlists" = "Поиск плейлистов";
 "See all" = "Смотреть все";
 "Share" = "Поделиться";

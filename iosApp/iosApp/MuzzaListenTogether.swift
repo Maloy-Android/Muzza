@@ -489,7 +489,10 @@ struct MuzzaListenTogetherView: View {
                             Menu {
                                 Button("Make host") { manager.transfer(user) }
                                 Button("Remove", role: .destructive) { manager.kick(user) }
-                            } label: { Image(systemName: "ellipsis.circle") }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .foregroundStyle(Color.accentColor)
+                            }
                         }
                     }
                 }

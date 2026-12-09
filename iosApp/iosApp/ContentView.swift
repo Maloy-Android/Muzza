@@ -33,6 +33,20 @@ enum MuzzaAccent: String, CaseIterable {
 }
 }
 
+extension MuzzaAccent {
+    // Sheets/covers do not reliably inherit the root tint, so presented screens
+    // apply the stored accent explicitly at their root.
+    static var stored: MuzzaAccent {
+        MuzzaAccent(rawValue: UserDefaults.standard.string(forKey: "muzza.accentColor") ?? "") ?? .coral
+    }
+}
+
+extension View {
+    func muzzaTint() -> some View {
+        tint(MuzzaAccent.stored.color)
+    }
+}
+
 enum MuzzaThemePreference {
     static var initialValue: String {
         let defaults = UserDefaults.standard
@@ -74,6 +88,8 @@ struct ContentView: View {
     @StateObject private var account = MuzzaAccount()
     @AppStorage("muzza.themeMode") private var themeMode = MuzzaThemePreference.initialValue
     @AppStorage("muzza.accentColor") private var accentColor = MuzzaAccent.coral.rawValue
+
+    private var accentTint: Color { MuzzaAccent(rawValue: accentColor)?.color ?? MuzzaAccent.coral.color }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -122,12 +138,12 @@ struct ContentView: View {
             if bottomOverlayInset != inset { bottomOverlayInset = inset }
         }
         .environment(\.muzzaBottomOverlayInset, bottomOverlayInset)
-        .tint(MuzzaAccent(rawValue: accentColor)?.color ?? MuzzaAccent.coral.color)
+        .tint(accentTint)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
         .onAppear { MuzzaCacheSettings.apply(); MuzzaListenTogether.shared.attach(playback) }
-        .sheet(isPresented: $showSearch) { MuzzaSearchView(playback: playback) }
-        .sheet(isPresented: $showSettings) { MuzzaSettingsView(playback: playback, account: account) }
-        .fullScreenCover(isPresented: $showPlayer) { MuzzaPlayerView(playback: playback) }
+        .sheet(isPresented: $showSearch) { MuzzaSearchView(playback: playback).tint(accentTint) }
+        .sheet(isPresented: $showSettings) { MuzzaSettingsView(playback: playback, account: account).tint(accentTint) }
+        .fullScreenCover(isPresented: $showPlayer) { MuzzaPlayerView(playback: playback).tint(accentTint) }
         .onChange(of: account.revision) { _ in
             playback.accountDidChange(isSignedIn: account.profile != nil)
             Task { await playback.refreshLibrary() }
@@ -245,11 +261,42 @@ private struct MuzzaHomeView: View {
         _showSettings = showSettings
     }
 
+    private func homeItemKey(_ item: MuzzaLiveItem) -> String { "\(item.kind):\(item.id)" }
+
+    // Blocks above the feed (forgotten/daily/community, then similar) win: items already
+    // shown there are dropped from later blocks, and repeats across feed pages/sections
+    // are dropped too. Deduplication is by item identity, never by section title.
+    private func dedupHomeSections(
+        _ input: [MuzzaLiveSection], excluding excluded: Set<String>
+    ) -> [MuzzaLiveSection] {
+        var seen = excluded
+        return input.compactMap { section in
+            let items = section.items.filter { seen.insert(homeItemKey($0)).inserted }
+            guard !items.isEmpty else { return nil }
+            return MuzzaLiveSection(title: section.title, items: items, moreItem: section.moreItem)
+        }
+    }
+
+    private var visibleSimilarSections: [MuzzaLiveSection] {
+        dedupHomeSections(
+            similar,
+            excluding: Set((forgottenFavoritesItems + dailyDiscoverItems + communityPlaylistItems).map(homeItemKey))
+        )
+    }
+
+    private var visibleSections: [MuzzaLiveSection] {
+        var excluded = Set((forgottenFavoritesItems + dailyDiscoverItems + communityPlaylistItems).map(homeItemKey))
+        for section in visibleSimilarSections {
+            excluded.formUnion(section.items.map(homeItemKey))
+        }
+        return dedupHomeSections(sections, excluding: excluded)
+    }
+
     private var speedDialItems: [MuzzaLiveItem] {
         // Mirrors Android: API items plus a "keep listening" mix of library songs, albums, playlists and artists.
         let kinds = ["song", "album", "playlist", "artist"]
         // Android Speed dial filler: quick picks first, then API items and the local mix.
-        let home = (quickPicksItems + (similar + sections).flatMap(\.items)).filter { kinds.contains($0.kind) }
+        let home = (quickPicksItems + (visibleSimilarSections + visibleSections).flatMap(\.items)).filter { kinds.contains($0.kind) }
         let local: [[MuzzaLiveItem]] = [
             playback.recent.filter { !hideExplicit || !($0.explicit ?? false) },
             playback.albums, playback.playlists.filter { $0.kind == "playlist" }, playback.artists,
@@ -324,11 +371,11 @@ private struct MuzzaHomeView: View {
                         )
                     }
                     if selectedParams == nil {
-                        ForEach(Array(similar.enumerated()), id: \.offset) { _, section in
+                        ForEach(Array(visibleSimilarSections.enumerated()), id: \.offset) { _, section in
                             MuzzaMediaSectionView(section: section, playback: playback, isSimilar: true)
                         }
                     }
-                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                    ForEach(Array(visibleSections.enumerated()), id: \.offset) { _, section in
                         MuzzaMediaSectionView(
                             section: section,
                             playback: playback,
@@ -462,7 +509,9 @@ private struct MuzzaExploreView: View {
     var body: some View {
         NavigationStack {
             MuzzaCollapsingScrollView(title: "Explore", playback: playback, account: account, search: { showSearch = true }, settings: { showSettings = true }, onRefresh: { await reload() }) {
-                LazyVStack(alignment: .leading, spacing: 26) {
+                // Not lazy: with only a few sections, LazyVStack cell teardown on
+                // navigation push/pop can leave sections collapsed to a single item.
+                VStack(alignment: .leading, spacing: 26) {
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                         MuzzaMediaSectionView(
                             section: section,

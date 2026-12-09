@@ -53,6 +53,7 @@ struct MuzzaHeader: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.title3.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
                     .frame(width: 38, height: 38)
                     .background(Color(.secondarySystemFill))
                     .clipShape(Circle())
@@ -194,9 +195,11 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
         .onPreferenceChange(MuzzaHeaderHeightKey.self) { headerHeight = $0 }
         .sheet(isPresented: $showHistory) {
             MuzzaLibraryDetailSheet(isStats: false, playback: playback, account: account)
+                .muzzaTint()
         }
         .sheet(isPresented: $showStats) {
             MuzzaLibraryDetailSheet(isStats: true, playback: playback, account: account)
+                .muzzaTint()
         }
         .overlay(alignment: .top) {
             Color.clear.frame(height: 0)
@@ -552,6 +555,7 @@ private struct MuzzaArtworkClip: ViewModifier {
     func body(content: Content) -> some View {
         if kind == "artist" {
             content.clipShape(Circle())
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
         } else if kind == "artistBanner" {
             content
         } else {
@@ -889,6 +893,8 @@ struct MuzzaMediaSectionView: View {
     var layout: Layout = .horizontal
     var mediaAspectRatio: CGFloat = 1
     var showsTitle = true
+    var showsSeeAll = true
+    var hidesArtistNavigation = false
     var usesSongGrid = false
     var isSimilar = false
     var onOpenLibrary: (() -> Void)? = nil
@@ -916,13 +922,13 @@ struct MuzzaMediaSectionView: View {
                     }
                 }
                 .buttonStyle(.plain)
-            } else if (showsTitle && !section.title.isEmpty) || section.moreItem != nil {
+            } else if (showsTitle && !section.title.isEmpty) || (showsSeeAll && section.moreItem != nil) {
                 HStack {
                     if showsTitle && !section.title.isEmpty {
                         Text(LocalizedStringKey(section.title)).font(.title2.bold())
                     }
                     Spacer()
-                    if let moreItem = section.moreItem {
+                    if showsSeeAll, let moreItem = section.moreItem {
                         if moreItem.kind == "library", let onOpenLibrary {
                             Button(action: onOpenLibrary) {
                                 seeAllLabel
@@ -940,30 +946,37 @@ struct MuzzaMediaSectionView: View {
             }
             if section.items.allSatisfy({ $0.kind == "genre" }) {
                 if layout == .grid {
-                    LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-                        alignment: .leading,
-                        spacing: 8
-                    ) {
-                        ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
-                            NavigationLink(value: MuzzaCollectionRoute(item: item)) {
-                                HStack(spacing: 0) {
-                                    Rectangle()
-                                        .fill(stripeColor(item.stripeColor))
-                                        .frame(width: 4)
-                                    Text(item.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .lineLimit(1)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.leading, 8)
-                                        .padding(.trailing, 12)
+                    // Chunked rows instead of LazyVGrid: inside the collection page's
+                    // LazyVStack, popping back from a pushed genre page could otherwise
+                    // leave the grid collapsed to a single chip per section.
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(stride(from: 0, to: section.items.count, by: 2)), id: \.self) { start in
+                            HStack(spacing: 8) {
+                                ForEach(start..<min(start + 2, section.items.count), id: \.self) { index in
+                                    let item = section.items[index]
+                                    NavigationLink(value: MuzzaCollectionRoute(item: item)) {
+                                        HStack(spacing: 0) {
+                                            Rectangle()
+                                                .fill(stripeColor(item.stripeColor))
+                                                .frame(width: 4)
+                                            Text(item.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .lineLimit(1)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .padding(.leading, 8)
+                                                .padding(.trailing, 12)
+                                        }
+                                        .frame(maxWidth: .infinity, minHeight: 48, maxHeight: 48, alignment: .leading)
+                                        .background(Color(.secondarySystemFill))
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                .frame(maxWidth: .infinity, minHeight: 48, maxHeight: 48, alignment: .leading)
-                                .background(Color(.secondarySystemFill))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                if section.items.count - start == 1 {
+                                    Color.clear.frame(maxWidth: .infinity)
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 } else {
@@ -1168,7 +1181,11 @@ struct MuzzaMediaSectionView: View {
                               systemImage: playback.isSaved(item) ? "bookmark.slash" : "bookmark")
                     }
                     .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-                    let navigationTargets = muzzaNavigationTargets(for: item)
+                    // Album menus keep "Go to artist" generally, but not inside
+                    // Similar sections and not on the artist screen itself.
+                    let navigationTargets = muzzaNavigationTargets(for: item).filter { target in
+                        !(item.kind == "album" && target.item.kind == "artist" && (isSimilar || hidesArtistNavigation))
+                    }
                     if !navigationTargets.isEmpty {
                         Section("Navigate") {
                             ForEach(navigationTargets) { target in
@@ -1238,6 +1255,7 @@ struct MuzzaCollectionScreenCover: View {
     let route: MuzzaCollectionRoute
     @ObservedObject var playback: MuzzaPlayback
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("muzza.accentColor") private var accentColor = MuzzaAccent.coral.rawValue
 
     var body: some View {
         NavigationStack {
@@ -1256,6 +1274,7 @@ struct MuzzaCollectionScreenCover: View {
                     }
                 }
         }
+        .tint(MuzzaAccent(rawValue: accentColor)?.color ?? MuzzaAccent.coral.color)
     }
 }
 
@@ -1497,6 +1516,7 @@ struct MuzzaSongRow: View {
                 } else {
                     Image(systemName: "ellipsis")
                         .font(.title3.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
                         .frame(width: 38, height: 38)
                         .background(Color(.secondarySystemFill))
                         .clipShape(Circle())
@@ -1523,7 +1543,7 @@ struct MuzzaSongRow: View {
             } label: {
                 Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
             }
-            .tint(.orange)
+            .tint(.accentColor)
         }
         .confirmationDialog("This song is already in the playlist.", isPresented: $showDuplicate, titleVisibility: .visible) {
             if let target = duplicatePlaylist {

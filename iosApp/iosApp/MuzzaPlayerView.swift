@@ -222,6 +222,7 @@ struct MuzzaPlayerView: View {
                                 Button { showPlayerMenu = true } label: {
                                     Image(systemName: "ellipsis")
                                         .font(.title2)
+                                        .foregroundStyle(Color.accentColor)
                                         .frame(width: 36, height: 36)
                                         .background(Color(.secondarySystemFill))
                                         .clipShape(Circle())
@@ -328,11 +329,12 @@ struct MuzzaPlayerView: View {
                     dismiss()
                 }
         )
-        .sheet(isPresented: $showQueue) { MuzzaQueueView(playback: playback) }
-        .sheet(isPresented: $showLyrics) { MuzzaLyricsView(playback: playback) }
+        .sheet(isPresented: $showQueue) { MuzzaQueueView(playback: playback).muzzaTint() }
+        .sheet(isPresented: $showLyrics) { MuzzaLyricsView(playback: playback).muzzaTint() }
         .sheet(isPresented: $showPlayerMenu) {
             if let item = playback.current {
                 MuzzaPlayerActionsView(item: item, playback: playback)
+                    .muzzaTint()
             }
         }
     }
@@ -626,6 +628,7 @@ private struct MuzzaQueueView: View {
                             }
                         } label: {
                             Image(systemName: "ellipsis")
+                                .foregroundStyle(Color.accentColor)
                         }
                     }
                 }
@@ -920,7 +923,7 @@ struct MuzzaSettingsView: View {
             .onChange(of: cacheDiskMB) { _ in MuzzaCacheSettings.apply() }
             .onChange(of: crossfadeSeconds) { _ in playback.crossfadeSettingChanged() }
             .onChange(of: normalizeAudio) { _ in playback.normalizationPreferenceChanged() }
-            .sheet(isPresented: $showListenTogether) { MuzzaListenTogetherView(playback: playback, account: account) }
+            .sheet(isPresented: $showListenTogether) { MuzzaListenTogetherView(playback: playback, account: account).muzzaTint() }
             .navigationTitle("Settings")
             .task {
                 let settings = await UNUserNotificationCenter.current().notificationSettings()

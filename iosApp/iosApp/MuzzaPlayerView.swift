@@ -136,7 +136,9 @@ struct MuzzaPlayerView: View {
     @State private var showQueue = false
     @State private var showLyrics = false
     @State private var showPlayerMenu = false
+    @State private var rotationAngle: Double = 0
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
+    @AppStorage("muzza.playerBackgroundStyle") private var playerBackgroundStyle = "default"
 
     private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.color ?? MuzzaAccent.coral.color }
     @GestureState private var artworkDragX: CGFloat = 0
@@ -324,10 +326,35 @@ struct MuzzaPlayerView: View {
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
                 }
                 .background(
-                    LinearGradient(
-                        colors: [Color(.secondarySystemBackground), Color(.systemBackground)],
-                        startPoint: .top, endPoint: .bottom
-                    )
+                    Group {
+                        if playerBackgroundStyle == "blur", let item = playback.current, let thumbnailUrl = item.thumbnail, let url = URL(string: thumbnailUrl) {
+                            AsyncImage(url: url) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: {
+                                Color(.secondarySystemBackground)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .blur(radius: 100)
+                            .ignoresSafeArea()
+                        } else if playerBackgroundStyle == "blurMotion", let item = playback.current, let thumbnailUrl = item.thumbnail, let url = URL(string: thumbnailUrl) {
+                            AsyncImage(url: url) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: {
+                                Color(.secondarySystemBackground)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .blur(radius: 100)
+                            .rotationEffect(.degrees(rotationAngle))
+                            .animation(.linear(duration: 100).repeatForever(autoreverses: false), value: rotationAngle)
+                            .onAppear { rotationAngle = 360 }
+                            .ignoresSafeArea()
+                        } else {
+                            LinearGradient(
+                                colors: [Color(.secondarySystemBackground), Color(.systemBackground)],
+                                startPoint: .top, endPoint: .bottom
+                            )
+                        }
+                    }
                 )
             }
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
@@ -667,6 +694,7 @@ struct MuzzaSettingsView: View {
     @AppStorage("muzza.themeMode") private var themeMode = MuzzaThemePreference.initialValue
     @AppStorage("muzza.accentColor") private var accentColor = MuzzaAccent.coral.rawValue
     @AppStorage("muzza.pureBlack") private var pureBlack = false
+    @AppStorage("muzza.playerBackgroundStyle") private var playerBackgroundStyle = "default"
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @AppStorage("muzza.persistentQueue") private var persistentQueue = true
     @AppStorage("muzza.contentLanguage") private var contentLanguage = ""
@@ -735,6 +763,12 @@ struct MuzzaSettingsView: View {
                             Text("Light").tag("light")
                         }
                         Toggle("Pure black", isOn: $pureBlack)
+                        Picker("Player background", selection: $playerBackgroundStyle) {
+                            Text("Default").tag("default")
+                            Text("Gradient").tag("gradient")
+                            Text("Blur").tag("blur")
+                            Text("Blur (Motion)").tag("blurMotion")
+                        }
                     }
                     }
                     .navigationTitle("Appearance")

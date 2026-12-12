@@ -15,20 +15,22 @@ struct MuzzaHeader: View {
     let title: String
     let search: () -> Void
     let account: MuzzaAccount
-    let accountAction: () -> Void
+    let playback: MuzzaPlayback
     let settings: () -> Void
+    @State private var showHistory = false
+    @State private var showStats = false
 
     init(
         _ title: String,
         search: @escaping () -> Void,
         account: MuzzaAccount,
-        accountAction: @escaping () -> Void,
+        playback: MuzzaPlayback,
         settings: @escaping () -> Void
     ) {
         self.title = title
         self.search = search
         self.account = account
-        self.accountAction = accountAction
+        self.playback = playback
         self.settings = settings
     }
 
@@ -46,29 +48,40 @@ struct MuzzaHeader: View {
                     .clipShape(Circle())
             }
                 .accessibilityLabel("Search")
-            if let profile = account.profile, let avatarUrl = profile.thumbnailUrl, let url = URL(string: avatarUrl) {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Circle().fill(Color(.secondarySystemFill))
-                }
-                .frame(width: 38, height: 38)
-                .clipShape(Circle())
-                .contentShape(Rectangle())
-                .onTapGesture { accountAction() }
-                    .accessibilityLabel("Account")
-            } else {
-                Button(action: accountAction) {
+            Menu {
+                Button("History") { showHistory = true }
+                Button("Statistics") { showStats = true }
+                Button("Settings") { settings() }
+            } label: {
+                if let profile = account.profile, let avatarUrl = profile.thumbnailUrl, let url = URL(string: avatarUrl) {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Circle().fill(Color(.secondarySystemFill))
+                    }
+                    .frame(width: 38, height: 38)
+                    .clipShape(Circle())
+                    .contentShape(Rectangle())
+                        .accessibilityLabel("Account")
+                } else {
                     Image(systemName: "person.crop.circle.fill")
                         .font(.title3.weight(.semibold))
                         .frame(width: 38, height: 38)
                         .background(Color(.secondarySystemFill))
                         .clipShape(Circle())
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("Account")
                 }
-                    .accessibilityLabel("Account")
             }
+            .menuStyle(.borderlessButton)
         }
         .padding(.bottom, 6)
+        .fullScreenCover(isPresented: $showHistory) {
+            MuzzaLibraryDetailSheet(isStats: false, playback: playback, account: account)
+        }
+        .fullScreenCover(isPresented: $showStats) {
+            MuzzaLibraryDetailSheet(isStats: true, playback: playback, account: account)
+        }
     }
 }
 
@@ -132,7 +145,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                         )
                     }
                     .frame(height: 0)
-                    MuzzaHeader(title, search: {}, account: account, accountAction: {}, settings: {})
+                    MuzzaHeader(title, search: {}, account: account, playback: playback, settings: {})
                         .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 4)
                         .hidden().allowsHitTesting(false)
                     content()
@@ -167,7 +180,8 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
             MuzzaHeader(
                 title, search: search,
                 account: account,
-                accountAction: settings, settings: settings
+                playback: playback,
+                settings: settings
             )
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -317,6 +331,30 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                 } label: {
                     Label(playback.isDownloaded(item) ? "Remove download" : "Download", systemImage: "arrow.down.circle")
                 }
+            }
+            let addablePlaylists = playback.playlists.filter {
+                $0.kind == "localPlaylist" ||
+                    ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
+            }
+            if !addablePlaylists.isEmpty {
+                Menu {
+                    ForEach(addablePlaylists) { target in
+                        Button {
+                            Task {
+                                do {
+                                    try await playback.add(item, to: target, allowDuplicate: false)
+                                } catch {
+                                    playback.message = error.localizedDescription
+                                }
+                            }
+                        } label: {
+                            Label(target.title, systemImage: "music.note.list")
+                        }
+                    }
+                } label: {
+                    Label("Add to playlist", systemImage: "text.badge.plus")
+                }
+                .disabled(playback.isLibraryBusy)
             }
         }
         let targets = muzzaNavigationTargets(for: item)
@@ -1148,6 +1186,30 @@ struct MuzzaMediaSectionView: View {
                         }
                     }
                 }
+                let addablePlaylists = playback.playlists.filter {
+                    $0.kind == "localPlaylist" ||
+                        ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
+                }
+                if !addablePlaylists.isEmpty {
+                    Menu {
+                        ForEach(addablePlaylists) { target in
+                            Button {
+                                Task {
+                                    do {
+                                        try await playback.add(item, to: target, allowDuplicate: false)
+                                    } catch {
+                                        playback.message = error.localizedDescription
+                                    }
+                                }
+                            } label: {
+                                Label(target.title, systemImage: "music.note.list")
+                            }
+                        }
+                    } label: {
+                        Label("Add to playlist", systemImage: "text.badge.plus")
+                    }
+                    .disabled(playback.isLibraryBusy)
+                }
                 let navigationTargets = muzzaNavigationTargets(for: item)
                 if !navigationTargets.isEmpty {
                     Section("Navigate") {
@@ -1183,6 +1245,30 @@ struct MuzzaMediaSectionView: View {
                               systemImage: playback.isSaved(item) ? "bookmark.slash" : "bookmark")
                     }
                     .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
+                    let addablePlaylists = playback.playlists.filter {
+                        $0.kind == "localPlaylist" ||
+                            ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
+                    }
+                    if !addablePlaylists.isEmpty {
+                        Menu {
+                            ForEach(addablePlaylists) { target in
+                                Button {
+                                    Task {
+                                        do {
+                                            try await playback.add(item, to: target, allowDuplicate: false)
+                                        } catch {
+                                            playback.message = error.localizedDescription
+                                        }
+                                    }
+                                } label: {
+                                    Label(target.title, systemImage: "music.note.list")
+                                }
+                            }
+                        } label: {
+                            Label("Add to playlist", systemImage: "text.badge.plus")
+                        }
+                        .disabled(playback.isLibraryBusy)
+                    }
                     // Album menus keep "Go to artist" generally, but not inside
                     // Similar sections and not on the artist screen itself.
                     let navigationTargets = muzzaNavigationTargets(for: item).filter { target in

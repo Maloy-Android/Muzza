@@ -1119,9 +1119,9 @@ struct MuzzaImportPlaylistDialog: View {
                 MuzzaCreatePlaylistDialog(
                     playback: playback,
                     account: account,
+                    songs: songs,
                     playlistName: $playlistName,
                     syncPlaylist: $syncPlaylist,
-                    songs: songs,
                     onDismiss: {
                         showCreateDialog = false
                         playback.showImportPlaylistDialog = false

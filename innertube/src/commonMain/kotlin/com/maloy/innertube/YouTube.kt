@@ -1356,7 +1356,7 @@ val response = innerTube.browse(WEB_REMIX, continuation = continuation).body<Bro
         response.actions?.firstOrNull()?.updateEngagementPanelAction?.content?.transcriptRenderer?.body?.transcriptBodyRenderer?.cueGroups?.joinToString(separator = "\n") { group ->
             val time = group.transcriptCueGroupRenderer.cues[0].transcriptCueRenderer.startOffsetMs
             val text = group.transcriptCueGroupRenderer.cues[0].transcriptCueRenderer.cue.simpleText
-                .trim('♪')
+                .trim("♪")
                 .trim(' ')
             val minutes = (time / 60000).toString()
             val seconds = ((time / 1000) % 60).toString().padStart(2, '0')

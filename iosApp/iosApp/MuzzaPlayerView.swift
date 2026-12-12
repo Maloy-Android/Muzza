@@ -327,7 +327,7 @@ struct MuzzaPlayerView: View {
                 }
                 .background(
                     Group {
-                        if playerBackgroundStyle == "blur", let item = playback.current, let thumbnailUrl = item.thumbnail, let url = URL(string: thumbnailUrl) {
+                        if playerBackgroundStyle == "blur", let item = playback.current, let url = URL(string: item.thumbnail) {
                             AsyncImage(url: url) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: {
@@ -336,7 +336,7 @@ struct MuzzaPlayerView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .blur(radius: 100)
                             .ignoresSafeArea()
-                        } else if playerBackgroundStyle == "blurMotion", let item = playback.current, let thumbnailUrl = item.thumbnail, let url = URL(string: thumbnailUrl) {
+                        } else if playerBackgroundStyle == "blurMotion", let item = playback.current, let url = URL(string: item.thumbnail) {
                             AsyncImage(url: url) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: {

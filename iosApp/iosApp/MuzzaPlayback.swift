@@ -146,6 +146,8 @@ final class MuzzaPlayback: ObservableObject {
     @Published private(set) var libraryChangeToken = 0
     @Published var libraryError: String?
     @Published var message: String?
+    @Published var importedM3USongs: [MuzzaLiveItem] = []
+    @Published var showImportPlaylistDialog = false
 
     private let primaryPlayer = AVPlayer()
     private let secondaryPlayer = AVPlayer()
@@ -679,8 +681,9 @@ final class MuzzaPlayback: ObservableObject {
             message = "M3U entries could not be matched to songs."
             return false
         }
-        play(first, in: songs)
-        message = "Imported \(songs.count) of \(queries.count) M3U entries."
+        importedM3USongs = songs
+        showImportPlaylistDialog = true
+        message = "Matched \(songs.count) of \(queries.count) M3U entries. Choose a playlist."
         return true
     }
 

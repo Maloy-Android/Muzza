@@ -341,9 +341,9 @@ struct MuzzaPlayerView: View {
                     dismiss()
                 }
         )
-        .sheet(isPresented: $showQueue) { MuzzaQueueView(playback: playback).muzzaTint() }
-        .sheet(isPresented: $showLyrics) { MuzzaLyricsView(playback: playback).muzzaTint() }
-        .sheet(isPresented: $showPlayerMenu) {
+        .fullScreenCover(isPresented: $showQueue) { MuzzaQueueView(playback: playback).muzzaTint() }
+        .fullScreenCover(isPresented: $showLyrics) { MuzzaLyricsView(playback: playback).muzzaTint() }
+        .fullScreenCover(isPresented: $showPlayerMenu) {
             if let item = playback.current {
                 MuzzaPlayerActionsView(item: item, playback: playback)
                     .muzzaTint()
@@ -689,6 +689,8 @@ struct MuzzaSettingsView: View {
     @State private var backupError: String?
     @State private var notificationAuthorization = false
     @AppStorage("muzza.notificationsEnabled") private var notificationsEnabled = false
+    @State private var importPlaylistName = ""
+    @State private var importSyncPlaylist = false
 
     init(playback: MuzzaPlayback, account: MuzzaAccount) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -1011,6 +1013,20 @@ struct MuzzaSettingsView: View {
             } message: {
                 Text(backupError ?? "")
             }
+            .fullScreenCover(isPresented: $playback.showImportPlaylistDialog) {
+                MuzzaImportPlaylistDialog(
+                    playback: playback,
+                    account: account,
+                    songs: playback.importedM3USongs,
+                    playlistName: $importPlaylistName,
+                    syncPlaylist: $importSyncPlaylist,
+                    onDismiss: {
+                        playback.showImportPlaylistDialog = false
+                        importPlaylistName = ""
+                        importSyncPlaylist = false
+                    }
+                )
+            }
         }
     }
 
@@ -1018,5 +1034,161 @@ struct MuzzaSettingsView: View {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter.string(from: Date())
+    }
+}
+
+struct MuzzaImportPlaylistDialog: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var playback: MuzzaPlayback
+    @ObservedObject var account: MuzzaAccount
+    let songs: [MuzzaLiveItem]
+    @Binding var playlistName: String
+    @Binding var syncPlaylist: Bool
+    let onDismiss: () -> Void
+    @State private var showCreateDialog = false
+
+    var addablePlaylists: [MuzzaLiveItem] {
+        playback.playlists.filter {
+            $0.kind == "localPlaylist" ||
+                ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        showCreateDialog = true
+                    } label: {
+                        HStack {
+                            Image(systemName: "plus.circle.fill")
+                                .foregroundStyle(Color.accentColor)
+                            Text("Create playlist")
+                        }
+                    }
+                }
+
+                Section("Playlists") {
+                    if addablePlaylists.isEmpty {
+                        Text("No playlists available.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(addablePlaylists) { playlist in
+                            Button {
+                                Task {
+                                    do {
+                                        for song in songs {
+                                            try await playback.add(song, to: playlist, allowDuplicate: false)
+                                        }
+                                        playback.showImportPlaylistDialog = false
+                                        onDismiss()
+                                    } catch {
+                                        playback.message = error.localizedDescription
+                                    }
+                                }
+                            } label: {
+                                HStack {
+                                    MuzzaArtwork(item: playlist, size: 32)
+                                        .frame(width: 32, height: 32)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(playlist.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                        Text(playlist.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    Spacer()
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(playback.isLibraryBusy)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Add to playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        playback.showImportPlaylistDialog = false
+                        onDismiss()
+                    }
+                }
+            }
+            .sheet(isPresented: $showCreateDialog) {
+                MuzzaCreatePlaylistDialog(
+                    playback: playback,
+                    account: account,
+                    playlistName: $playlistName,
+                    syncPlaylist: $syncPlaylist,
+                    songs: songs,
+                    onDismiss: {
+                        showCreateDialog = false
+                        playback.showImportPlaylistDialog = false
+                        onDismiss()
+                    }
+                )
+            }
+        }
+    }
+}
+
+private struct MuzzaCreatePlaylistDialog: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var playback: MuzzaPlayback
+    @ObservedObject var account: MuzzaAccount
+    let songs: [MuzzaLiveItem]
+    @Binding var playlistName: String
+    @Binding var syncPlaylist: Bool
+    let onDismiss: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Playlist name", text: $playlistName)
+                    .textInputAutocapitalization(.words)
+                if account.profile != nil {
+                    Toggle("Sync with YouTube Music", isOn: $syncPlaylist)
+                    Text(syncPlaylist
+                         ? "This playlist will be created in your YouTube Music account."
+                         : "The playlist is stored on this device.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Create playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        dismiss()
+                        onDismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create") {
+                        let name = playlistName
+                        let shouldSync = syncPlaylist && account.profile != nil
+                        Task {
+                            let succeeded = await playback.createPlaylist(name, syncToYouTube: shouldSync)
+                            if succeeded {
+                                if let newPlaylist = playback.playlists.first(where: { $0.title == name }) {
+                                    do {
+                                        for song in songs {
+                                            try await playback.add(song, to: newPlaylist, allowDuplicate: false)
+                                        }
+                                    } catch {
+                                        playback.message = error.localizedDescription
+                                    }
+                                }
+                                playback.showImportPlaylistDialog = false
+                                onDismiss()
+                            }
+                        }
+                    }
+                    .disabled(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
     }
 }

@@ -141,8 +141,8 @@ struct ContentView: View {
         .tint(accentTint)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
         .onAppear { MuzzaCacheSettings.apply(); MuzzaListenTogether.shared.attach(playback) }
-        .sheet(isPresented: $showSearch) { MuzzaSearchView(playback: playback).tint(accentTint) }
-        .sheet(isPresented: $showSettings) { MuzzaSettingsView(playback: playback, account: account).tint(accentTint) }
+        .fullScreenCover(isPresented: $showSearch) { MuzzaSearchView(playback: playback).tint(accentTint) }
+        .fullScreenCover(isPresented: $showSettings) { MuzzaSettingsView(playback: playback, account: account).tint(accentTint) }
         .fullScreenCover(isPresented: $showPlayer) { MuzzaPlayerView(playback: playback).tint(accentTint) }
         .onChange(of: account.revision) { _ in
             playback.accountDidChange(isSignedIn: account.profile != nil)

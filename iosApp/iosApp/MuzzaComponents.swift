@@ -14,21 +14,21 @@ struct MuzzaPageBackground: ViewModifier {
 struct MuzzaHeader: View {
     let title: String
     let search: () -> Void
-    let history: () -> Void
-    let stats: () -> Void
+    let account: MuzzaAccount
+    let accountAction: () -> Void
     let settings: () -> Void
 
     init(
         _ title: String,
         search: @escaping () -> Void,
-        history: @escaping () -> Void,
-        stats: @escaping () -> Void,
+        account: MuzzaAccount,
+        accountAction: @escaping () -> Void,
         settings: @escaping () -> Void
     ) {
         self.title = title
         self.search = search
-        self.history = history
-        self.stats = stats
+        self.account = account
+        self.accountAction = accountAction
         self.settings = settings
     }
 
@@ -46,19 +46,27 @@ struct MuzzaHeader: View {
                     .clipShape(Circle())
             }
                 .accessibilityLabel("Search")
-            Menu {
-                Button(action: history) { Label("History", systemImage: "clock.arrow.circlepath") }
-                Button(action: stats) { Label("Statistics", systemImage: "chart.line.uptrend.xyaxis") }
-                Button(action: settings) { Label("Settings", systemImage: "gearshape") }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(MuzzaAccent.stored.color)
-                    .frame(width: 38, height: 38)
-                    .background(Color(.secondarySystemFill))
-                    .clipShape(Circle())
+            if let profile = account.profile, let avatarUrl = profile.thumbnailUrl, let url = URL(string: avatarUrl) {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Circle().fill(Color(.secondarySystemFill))
+                }
+                .frame(width: 38, height: 38)
+                .clipShape(Circle())
+                .contentShape(Rectangle())
+                .onTapGesture { accountAction() }
+                    .accessibilityLabel("Account")
+            } else {
+                Button(action: accountAction) {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 38, height: 38)
+                        .background(Color(.secondarySystemFill))
+                        .clipShape(Circle())
+                }
+                    .accessibilityLabel("Account")
             }
-                .accessibilityLabel("Menu")
         }
         .padding(.bottom, 6)
     }
@@ -96,8 +104,6 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @State private var isRefreshing = false
     @State private var pull: CGFloat = 0
-    @State private var showHistory = false
-    @State private var showStats = false
     @AppStorage("muzza.pureBlack") private var pureBlack = false
     @Environment(\.colorScheme) private var colorScheme
     @State private var headerHeight: CGFloat = 0
@@ -126,7 +132,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                         )
                     }
                     .frame(height: 0)
-                    MuzzaHeader(title, search: {}, history: {}, stats: {}, settings: {})
+                    MuzzaHeader(title, search: {}, account: account, accountAction: {}, settings: {})
                         .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 4)
                         .hidden().allowsHitTesting(false)
                     content()
@@ -160,7 +166,8 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
             }
             MuzzaHeader(
                 title, search: search,
-                history: { showHistory = true }, stats: { showStats = true }, settings: settings
+                account: account,
+                accountAction: settings, settings: settings
             )
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -193,14 +200,6 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
             }
         }
         .onPreferenceChange(MuzzaHeaderHeightKey.self) { headerHeight = $0 }
-        .sheet(isPresented: $showHistory) {
-            MuzzaLibraryDetailSheet(isStats: false, playback: playback, account: account)
-                .muzzaTint()
-        }
-        .sheet(isPresented: $showStats) {
-            MuzzaLibraryDetailSheet(isStats: true, playback: playback, account: account)
-                .muzzaTint()
-        }
         .overlay(alignment: .top) {
             Color.clear.frame(height: 0)
                 .background(alignment: .bottom) { background.frame(height: topInset) }

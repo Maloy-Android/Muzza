@@ -20,9 +20,27 @@ struct MuzzaAccountView: View {
                     ProgressView()
                 } else if let profile = account.profile {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(profile.name).font(.headline)
-                        if let detail = profile.email ?? profile.channelHandle {
-                            Text(detail).font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            if let avatarUrl = profile.thumbnailUrl, let url = URL(string: avatarUrl) {
+                                AsyncImage(url: url) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Circle().fill(Color(.secondarySystemFill))
+                                }
+                                .frame(width: 36, height: 36)
+                                .clipShape(Circle())
+                            } else {
+                                Image(systemName: "person.crop.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 36, height: 36)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(profile.name).font(.headline)
+                                if let detail = profile.email ?? profile.channelHandle {
+                                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     }
                     Button("Sign out", role: .destructive) {

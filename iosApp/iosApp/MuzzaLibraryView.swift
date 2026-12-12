@@ -315,7 +315,7 @@ private struct MuzzaLibraryCategoryView: View {
             } message: {
                 Text(playlistCreatorError ?? "Playlist creator information is unavailable.")
             }
-        .sheet(isPresented: $showPlaylistDialog) {
+        .fullScreenCover(isPresented: $showPlaylistDialog) {
             NavigationStack {
                 Form {
                     TextField("Playlist name", text: $playlistName)
@@ -1299,6 +1299,7 @@ struct MuzzaCollectionView: View {
     @State private var showPlaylistEditor = false
     @State private var showLocalImporter = false
     @State private var playlistSearchText = ""
+    @State private var artistLikedCount: Int = 0
 
     private var isBrowsePage: Bool {
         ["browse", "genre", "moodAndGenres", "newReleases", "artistItems"].contains(route.kind)
@@ -1499,7 +1500,7 @@ struct MuzzaCollectionView: View {
         .onChange(of: playback.localSongs.count) { _ in
             if route.kind == "autoPlaylist" && route.resourceID == "local" { Task { await loadAutoPlaylist() } }
         }
-        .sheet(isPresented: $showPlaylistEditor) {
+        .fullScreenCover(isPresented: $showPlaylistEditor) {
             if let playlist = resolvedCollection {
                 MuzzaPlaylistEditorView(playlist: playlist, playback: playback, items: songs) {
                     songs = visible($0)
@@ -1757,7 +1758,10 @@ struct MuzzaCollectionView: View {
     @ViewBuilder
     private func collectionSubtitle(_ collection: MuzzaLiveItem) -> some View {
         let artists = displayArtists(for: collection)
-        if ["album", "playlist", "likedPlaylist"].contains(route.kind), !artists.isEmpty {
+        if route.kind == "artist" {
+            Text(muzzaLocalizedCount(artistLikedCount, singular: "song", few: "songs few", plural: "songs"))
+                .foregroundStyle(.secondary)
+        } else if ["album", "playlist", "likedPlaylist"].contains(route.kind), !artists.isEmpty {
             HStack(spacing: 4) {
                 if ["playlist", "likedPlaylist"].contains(route.kind),
                    let avatar = collection.authorAvatarUrl,
@@ -1907,6 +1911,12 @@ struct MuzzaCollectionView: View {
             sections = mergedSections(response.sections, preserving: canPreserveItems ? sections : [])
             if let collection = response.collection {
                 resolvedCollection = collection
+                if route.kind == "artist" {
+                    let liked = playback.liked.filter { !hideExplicit || !($0.explicit ?? false) }
+                    artistLikedCount = liked.filter { song in
+                        song.artists?.contains { $0.id == collection.id } == true
+                    }.count
+                }
             }
             continuation = response.continuation
             relatedContinuation = response.relatedContinuation

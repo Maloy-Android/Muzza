@@ -82,6 +82,12 @@ internal object SoundSearchProtocol {
             googleId = text(21),
             clipOffsetMs = clip?.varint(1),
             songOffsetMs = position?.varint(1),
+            score = (fields.firstOrNull { it.number == 1 }?.value as? ProtoValue.Fixed32)?.let { f ->
+                val bits = (0 until 4).fold(0) { acc, i -> acc or ((f.value[i].toInt() and 0xFF) shl (8 * i)) }
+                // Melody (sing/hum) candidates carry a probability; exact fingerprint
+                // matches carry -1, which is not a percentage.
+                Float.fromBits(bits).takeIf { it.isFinite() && it in 0f..1f }
+            },
         )
     }
 }

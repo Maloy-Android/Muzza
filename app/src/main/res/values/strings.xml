@@ -113,11 +113,16 @@
     <string name="no_results_found">No results found</string>
     <string name="speak_now">Speak now…</string>
     <string name="recognize_song">Recognize song</string>
-    <string name="recognize_song_tap">Tap to identify the song that is playing, or sing or hum it</string>
-    <string name="recognize_song_listening">Listening… play, sing or hum a song</string>
-    <string name="recognize_song_found">Found it</string>
-    <string name="recognize_song_no_match">No song recognized. Try again closer to the music.</string>
-    <string name="recognize_song_failed">Recognition failed: %1$s</string>
+    <string name="recognize_song_tap">Tap to identify a song</string>
+    <string name="recognize_song_tap_hint">Play, sing or hum it</string>
+    <string name="recognize_song_listening">Listening for music…</string>
+    <string name="recognize_song_listening_hint">Keep it going</string>
+    <string name="recognize_song_keep_going">Keep going a bit longer</string>
+    <string name="recognize_song_results">Results</string>
+    <string name="recognize_song_match_percent">%1$d%% match</string>
+    <string name="recognize_song_no_match">Unable to identify song</string>
+    <string name="recognize_song_failed">Recognition failed</string>
+    <string name="recognize_song_try_again">Try again</string>
     <string name="recognize_song_unsupported">Song recognition needs Android 10 or newer.</string>
 
     <!-- Library -->

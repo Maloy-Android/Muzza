@@ -27,6 +27,13 @@ class RecognitionViewModel : ViewModel() {
     private val _state = MutableStateFlow<RecognitionState>(RecognitionState.Idle)
     val state: StateFlow<RecognitionState> = _state
 
+    /** Microphone loudness while listening, 0 to 1. */
+    private val _level = MutableStateFlow(0f)
+    val level: StateFlow<Float> = _level
+
+    /** The screen starts listening on its first visit only, not when navigating back to it. */
+    var autoStarted = false
+
     private var job: Job? = null
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -38,11 +45,12 @@ class RecognitionViewModel : ViewModel() {
         job = viewModelScope.launch {
             val result = runCatching {
                 SoundSearch.recognize(
-                    oggAudio = microphoneOggOpus(),
+                    oggAudio = microphoneOggOpus(onLevel = { _level.value = it }),
                     language = locale.toLanguageTag(),
                     country = locale.country.ifEmpty { "US" },
                 )
             }.getOrElse { RecognitionResult.Failure(it.message ?: it.javaClass.simpleName, it) }
+            _level.value = 0f
             _state.value = when (result) {
                 is RecognitionResult.Match -> RecognitionState.Found(result.songs)
                 RecognitionResult.NoMatch -> RecognitionState.NotFound
@@ -51,9 +59,12 @@ class RecognitionViewModel : ViewModel() {
         }
     }
 
-    fun cancel() {
+    /** Stops listening. Results already shown are kept. */
+    fun stopListening() {
+        if (_state.value != RecognitionState.Listening) return
         job?.cancel()
         job = null
+        _level.value = 0f
         _state.value = RecognitionState.Idle
     }
 }

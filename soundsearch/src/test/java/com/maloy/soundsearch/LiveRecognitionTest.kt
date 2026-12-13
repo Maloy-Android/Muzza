@@ -25,7 +25,7 @@ class LiveRecognitionTest {
         val source = File.createTempFile("soundsearch", ".ogg")
         val remuxed = File.createTempFile("soundsearch-remux", ".ogg")
         try {
-            ffmpeg("-ss", "45", "-t", "20", "-i", audio, "-vn", "-ac", "1", "-ar", "16000",
+            ffmpeg("-ss", System.getenv("SOUNDSEARCH_LIVE_START") ?: "45", "-t", "20", "-i", audio, "-vn", "-ac", "1", "-ar", "16000",
                 "-c:a", "libopus", "-b:a", "36k", "-frame_duration", "20", source.path)
             val packets = OggPackets.read(source.readBytes()).drop(2) // OpusHead, OpusTags
 

@@ -13,6 +13,8 @@ data class RecognizedSong(
     val clipOffsetMs: Long?,
     /** Where in the song the submitted audio starts, in milliseconds. */
     val songOffsetMs: Long?,
+    /** Melody match probability, 0 to 1. Null for exact recording matches. */
+    val score: Float? = null,
 )
 
 sealed class RecognitionResult {

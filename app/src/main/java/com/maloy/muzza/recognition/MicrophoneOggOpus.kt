@@ -33,7 +33,11 @@ val isSongRecognitionSupported: Boolean
  */
 @RequiresApi(Build.VERSION_CODES.Q)
 @RequiresPermission(Manifest.permission.RECORD_AUDIO)
-fun microphoneOggOpus(maxDurationMs: Long = 20_000): Flow<ByteArray> = flow {
+fun microphoneOggOpus(
+    maxDurationMs: Long = 20_000,
+    /** Receives the input loudness, 0 to 1, about ten times a second. */
+    onLevel: (Float) -> Unit = {},
+): Flow<ByteArray> = flow {
     val minBuffer = AudioRecord.getMinBufferSize(
         SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
     )
@@ -77,6 +81,7 @@ fun microphoneOggOpus(maxDurationMs: Long = 20_000): Flow<ByteArray> = flow {
                         // Read at most 100 ms per buffer so cancellation is noticed quickly.
                         val read = record.read(buffer, minOf(buffer.capacity(), SAMPLE_RATE / 10 * 2))
                         check(read >= 0) { "Microphone read failed: $read" }
+                        onLevel(buffer.rmsLevel(read))
                         codec.queueInputBuffer(index, 0, read, ptsUs, 0)
                         samplesQueued += read / 2
                     }
@@ -110,3 +115,18 @@ fun microphoneOggOpus(maxDurationMs: Long = 20_000): Flow<ByteArray> = flow {
         codec.release()
     }
 }.flowOn(Dispatchers.IO)
+
+/** RMS of [bytes] bytes of 16-bit PCM, mapped from -50..0 dBFS to 0..1. */
+private fun java.nio.ByteBuffer.rmsLevel(bytes: Int): Float {
+    val samples = duplicate().apply { position(0); limit(bytes) }
+        .order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+    if (!samples.hasRemaining()) return 0f
+    var sum = 0.0
+    val count = samples.remaining()
+    while (samples.hasRemaining()) {
+        val s = samples.get() / 32768.0
+        sum += s * s
+    }
+    val db = 10 * kotlin.math.log10(sum / count + 1e-10)
+    return ((db + 50) / 50).toFloat().coerceIn(0f, 1f)
+}

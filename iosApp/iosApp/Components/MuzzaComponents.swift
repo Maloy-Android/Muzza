@@ -1388,16 +1388,15 @@ func muzzaNavigationTargets(for item: MuzzaLiveItem) -> [MuzzaNavigationTarget] 
                 systemImage: "square.stack"
             )]
         } ?? []
-        targets += artists.first.map { artist in
-            guard let id = artist.id else { return nil }
-            return MuzzaNavigationTarget(
+        if let artist = artists.first, let id = artist.id {
+            targets.append(MuzzaNavigationTarget(
                 item: muzzaCollectionItem(
                     id: id, title: artist.name, subtitle: "Artist",
                     thumbnail: artist.thumbnail ?? "", kind: "artist"
                 ),
                 title: "Go to \(artist.name)",
                 systemImage: "person"
-            )
+            ))
         }
         if let playlistId = item.playlistId {
             targets.append(MuzzaNavigationTarget(
@@ -1414,9 +1413,9 @@ func muzzaNavigationTargets(for item: MuzzaLiveItem) -> [MuzzaNavigationTarget] 
         if item.subtitle.range(of: #"^(?:19|20)\d{2}$"#, options: .regularExpression) != nil {
             return []
         }
-        return artists.first.map { artist in
-            guard let id = artist.id else { return nil }
-            return MuzzaNavigationTarget(
+        guard let artist = artists.first, let id = artist.id else { return [] }
+        return [
+            MuzzaNavigationTarget(
                 item: muzzaCollectionItem(
                     id: id, title: artist.name, subtitle: "Artist",
                     thumbnail: artist.thumbnail ?? "", kind: "artist"
@@ -1424,7 +1423,7 @@ func muzzaNavigationTargets(for item: MuzzaLiveItem) -> [MuzzaNavigationTarget] 
                 title: "Go to \(artist.name)",
                 systemImage: "person"
             )
-        }
+        ]
     case "playlist":
         guard let creator = artists.first(where: { $0.id != nil }),
               let creatorId = creator.id,

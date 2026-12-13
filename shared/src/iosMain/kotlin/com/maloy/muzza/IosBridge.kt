@@ -331,6 +331,18 @@ private fun NavigationEndpoint?.sectionIdentityKey(): String? =
     this?.browseEndpoint?.sectionIdentityKey()
         ?: this?.anyWatchEndpoint?.sectionIdentityKey()
 
+private fun HomePage.Section.toIosMediaSection(hideExplicit: Boolean): IosMediaSection {
+    val sourceKey = endpoint?.sectionIdentityKey()
+        ?: watchEndpoint?.sectionIdentityKey()
+        ?: "home:$title:${label.orEmpty()}:${thumbnail.orEmpty()}:${sectionType.name}"
+    return IosMediaSection(
+        title = title,
+        items = items.iosItems(hideExplicit),
+        moreItem = endpoint?.toIosBrowseItem(title),
+        sourceKey = sourceKey,
+    )
+}
+
 private fun MusicNavigationButtonRenderer.toIosGenreItemOrNull(): IosMediaItem? {
     val title = buttonText.runs?.firstOrNull()?.text ?: return null
     val endpoint = clickCommand.browseEndpoint ?: return null
@@ -815,28 +827,15 @@ fun fetchIosHome(
     } else {
         null
     }
-    val continuedSections = response.continuationContents?.sectionListContinuation?.contents
-        .toIosMediaSections(hideExplicit)
-    val continuedItems = when {
-        response.continuationContents?.gridContinuation != null ->
-            response.continuationContents?.gridContinuation?.items?.toIosLibraryItems(hideExplicit).orEmpty()
-        response.continuationContents?.musicPlaylistShelfContinuation != null ->
-            response.continuationContents?.musicPlaylistShelfContinuation?.contents.orEmpty()
-                .mapNotNull { it.musicResponsiveListItemRenderer?.toIosMediaItemOrNull() }
-                .filter { !hideExplicit || !it.explicit }
-        response.continuationContents?.musicShelfContinuation != null ->
-            response.continuationContents?.musicShelfContinuation?.contents.orEmpty()
-                .mapNotNull { it.musicResponsiveListItemRenderer?.toIosMediaItemOrNull() }
-                .filter { !hideExplicit || !it.explicit }
-        else -> emptyList()
+    val sectionContents = if (continuation == null) {
+        sectionList?.contents.orEmpty()
+    } else {
+        response.continuationContents?.sectionListContinuation?.contents.orEmpty()
     }
-    val continuedTitle = response.header?.musicHeaderRenderer?.title?.runs?.firstOrNull()?.text ?: "More"
-    val sections = sectionList?.contents.toIosMediaSections(hideExplicit, continuedTitle).ifEmpty {
-        continuedSections.ifEmpty {
-            continuedItems.takeIf { it.isNotEmpty() }?.let {
-                listOf(IosMediaSection(continuedTitle, it))
-            }.orEmpty()
-        }
+    val sections = sectionContents.mapNotNull { content ->
+        content.musicCarouselShelfRenderer
+            ?.let { renderer -> HomePage.Section.fromMusicCarouselShelfRenderer(renderer) }
+            ?.toIosMediaSection(hideExplicit)
     }
     val chips = if (continuation == null) {
         sectionList?.header?.chipCloudRenderer?.chips.orEmpty().mapNotNull {
@@ -851,11 +850,6 @@ fun fetchIosHome(
     }
     val next = sectionList?.continuations?.getContinuation()
         ?: response.continuationContents?.sectionListContinuation?.continuations?.getContinuation()
-        ?: response.continuationContents?.musicShelfContinuation?.continuations?.getContinuation()
-        ?: response.continuationContents?.gridContinuation?.continuations?.getContinuation()
-        ?: response.onResponseReceivedActions?.asSequence()
-            ?.mapNotNull { it.appendContinuationItemsAction?.continuationItems?.getContinuation() }
-            ?.firstOrNull()
 
     val resultSections = sections.toMutableList()
     if (continuation == null && params == null) {
@@ -919,17 +913,7 @@ fun fetchIosExplore(hideExplicit: Boolean, completion: (String) -> Unit) = iosRe
                 add(
                     IosMediaSection(
                         title = "Moods and genres",
-                        items = genres.map {
-                            IosMediaItem(
-                                id = it.endpoint.browseId,
-                                title = it.title,
-                                subtitle = "",
-                                thumbnail = "",
-                                kind = "genre",
-                                params = it.endpoint.params,
-                                stripeColor = it.stripeColor,
-                            )
-                        },
+                        items = genres,
                         moreItem = IosMediaItem(
                             id = "moodAndGenres",
                             title = "Moods and genres",

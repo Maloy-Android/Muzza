@@ -108,18 +108,15 @@ struct MuzzaLiveSection: Codable {
     let title: String
     let items: [MuzzaLiveItem]
     let moreItem: MuzzaLiveItem?
-    let sourceKey: String?
 
     init(
         title: String,
         items: [MuzzaLiveItem],
-        moreItem: MuzzaLiveItem? = nil,
-        sourceKey: String? = nil
+        moreItem: MuzzaLiveItem? = nil
     ) {
         self.title = title
         self.items = items
         self.moreItem = moreItem
-        self.sourceKey = sourceKey
     }
 }
 

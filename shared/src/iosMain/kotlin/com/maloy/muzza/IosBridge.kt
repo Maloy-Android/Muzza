@@ -103,7 +103,6 @@ data class IosMediaSection(
     val title: String,
     val items: List<IosMediaItem>,
     val moreItem: IosMediaItem? = null,
-    val sourceKey: String? = null,
 )
 
 @Serializable
@@ -321,25 +320,11 @@ private fun BrowseEndpoint.toIosBrowseItem(title: String, kind: String? = null):
         params = params,
     )
 
-private fun BrowseEndpoint.sectionIdentityKey(): String =
-    "browse:$browseId:${params.orEmpty()}"
-
-private fun WatchEndpoint.sectionIdentityKey(): String =
-    "watch:${videoId.orEmpty()}:${playlistId.orEmpty()}:${playlistSetVideoId.orEmpty()}:${params.orEmpty()}:${index ?: ""}"
-
-private fun NavigationEndpoint?.sectionIdentityKey(): String? =
-    this?.browseEndpoint?.sectionIdentityKey()
-        ?: this?.anyWatchEndpoint?.sectionIdentityKey()
-
 private fun HomePage.Section.toIosMediaSection(hideExplicit: Boolean): IosMediaSection {
-    val sourceKey = endpoint?.sectionIdentityKey()
-        ?: watchEndpoint?.sectionIdentityKey()
-        ?: "home:$title:${label.orEmpty()}:${thumbnail.orEmpty()}:${sectionType.name}"
     return IosMediaSection(
         title = title,
         items = items.iosItems(hideExplicit),
         moreItem = endpoint?.toIosBrowseItem(title),
-        sourceKey = sourceKey,
     )
 }
 
@@ -538,28 +523,16 @@ private fun SectionListRenderer.Content.toIosMediaSection(
     val title: String
     val items: List<IosMediaItem>
     val endpoint: BrowseEndpoint?
-    var sourceKey: String? = null
     when {
         musicCarouselShelfRenderer != null -> {
             val renderer = musicCarouselShelfRenderer ?: return null
             val header = renderer.header?.musicCarouselShelfBasicHeaderRenderer ?: return null
             val titleRuns = header.title.runs.orEmpty()
-            val titleRun = titleRuns.firstOrNull()
-            title = titleRun?.text ?: return null
+            title = titleRuns.firstOrNull()?.text ?: return null
             val moreEndpoint = header.moreContentButton?.buttonRenderer?.navigationEndpoint
             endpoint = titleRuns.firstNotNullOfOrNull {
                 it.navigationEndpoint?.browseEndpoint
             } ?: moreEndpoint?.browseEndpoint
-            val thumbnail = header.thumbnail?.musicThumbnailRenderer?.getThumbnailUrl()
-            val strapline = header.strapline?.runs?.firstOrNull()?.text
-            sourceKey = endpoint?.sectionIdentityKey()
-                ?: titleRun?.navigationEndpoint?.anyWatchEndpoint?.sectionIdentityKey()
-                ?: moreEndpoint?.sectionIdentityKey()
-                ?: if (thumbnail != null || strapline != null) {
-                    "renderer:carousel:$title:${strapline.orEmpty()}:$thumbnail"
-                } else {
-                    null
-                }
             items = renderer.contents.mapNotNull { content ->
                 content.musicTwoRowItemRenderer?.toIosMediaItemOrNull()
                     ?: content.musicResponsiveListItemRenderer?.toIosMediaItemOrNull()
@@ -567,7 +540,6 @@ private fun SectionListRenderer.Content.toIosMediaSection(
         }
         musicShelfRenderer != null -> {
             val renderer = musicShelfRenderer ?: return null
-            val titleRun = renderer.title?.runs?.firstOrNull()
             val moreEndpoint = renderer.moreContentButton?.buttonRenderer?.navigationEndpoint
             title = renderer.title?.runs?.firstOrNull()?.text
                 ?: renderer.moreContentButton?.buttonRenderer?.text?.runs?.firstOrNull()?.text
@@ -575,10 +547,6 @@ private fun SectionListRenderer.Content.toIosMediaSection(
             endpoint = renderer.title?.runs?.firstNotNullOfOrNull { it.navigationEndpoint?.browseEndpoint }
                 ?: moreEndpoint?.browseEndpoint
                 ?: renderer.bottomEndpoint?.browseEndpoint
-            sourceKey = endpoint?.sectionIdentityKey()
-                ?: titleRun?.navigationEndpoint?.anyWatchEndpoint?.sectionIdentityKey()
-                ?: moreEndpoint?.sectionIdentityKey()
-                ?: renderer.bottomEndpoint?.sectionIdentityKey()
             items = renderer.contents.orEmpty().mapNotNull {
                 it.musicResponsiveListItemRenderer?.toIosMediaItemOrNull()
             }
@@ -587,41 +555,33 @@ private fun SectionListRenderer.Content.toIosMediaSection(
             val renderer = musicPlaylistShelfRenderer ?: return null
             title = fallbackTitle?.takeIf(String::isNotBlank) ?: return null
             endpoint = null
-            sourceKey = renderer.playlistId?.takeIf(String::isNotBlank)
-                ?.let { "playlist-shelf:$it" }
             items = renderer.contents.mapNotNull {
                 it.musicResponsiveListItemRenderer?.toIosMediaItemOrNull()
             }
         }
         gridRenderer != null -> {
             val renderer = gridRenderer ?: return null
-            val titleRun = renderer.header?.gridHeaderRenderer?.title?.runs?.firstOrNull()
-            title = titleRun?.text ?: return null
+            val titleRuns = renderer.header?.gridHeaderRenderer?.title?.runs.orEmpty()
+            title = titleRuns.firstOrNull()?.text ?: return null
             endpoint = renderer.header?.gridHeaderRenderer?.title?.runs?.firstNotNullOfOrNull {
                 it.navigationEndpoint?.browseEndpoint
             }
-            sourceKey = endpoint?.sectionIdentityKey()
-                ?: titleRun?.navigationEndpoint?.anyWatchEndpoint?.sectionIdentityKey()
             items = renderer.items.mapNotNull { it.musicTwoRowItemRenderer?.toIosMediaItemOrNull() }
         }
         musicCardShelfRenderer != null -> {
             val renderer = musicCardShelfRenderer ?: return null
             title = renderer.title.runs?.firstOrNull()?.text ?: return null
             endpoint = renderer.onTap.browseEndpoint
-            sourceKey = renderer.onTap.sectionIdentityKey()
             items = renderer.contents.orEmpty().mapNotNull {
                 it.musicResponsiveListItemRenderer?.toIosMediaItemOrNull()
             }
         }
         itemSectionRenderer != null -> {
             val renderer = itemSectionRenderer ?: return null
-            val titleRun = renderer.header?.itemSectionTabbedHeaderRenderer?.title?.runs?.firstOrNull()
-            title = renderer.header?.itemSectionTabbedHeaderRenderer?.title?.runs?.firstOrNull()?.text
+            val titleRuns = renderer.header?.itemSectionTabbedHeaderRenderer?.title?.runs.orEmpty()
+            title = titleRuns.firstOrNull()?.text
                 ?: return null
-            endpoint = renderer.header?.itemSectionTabbedHeaderRenderer?.title?.runs
-                ?.firstNotNullOfOrNull { it.navigationEndpoint?.browseEndpoint }
-            sourceKey = endpoint?.sectionIdentityKey()
-                ?: titleRun?.navigationEndpoint?.anyWatchEndpoint?.sectionIdentityKey()
+            endpoint = titleRuns.firstNotNullOfOrNull { it.navigationEndpoint?.browseEndpoint }
             items = renderer.contents.orEmpty().mapNotNull {
                 it.musicResponsiveListItemRenderer?.toIosMediaItemOrNull()
             }
@@ -649,7 +609,7 @@ private fun SectionListRenderer.Content.toIosMediaSection(
             },
         )
     }
-    return IosMediaSection(title, visible, moreItem, sourceKey)
+    return IosMediaSection(title, visible, moreItem)
 }
 
 private fun List<SectionListRenderer.Content>?.toIosMediaSections(

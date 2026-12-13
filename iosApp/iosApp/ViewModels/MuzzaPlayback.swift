@@ -9,77 +9,8 @@ private struct MuzzaSilenceRange {
     let end: Double
 }
 
-struct MuzzaCoverPalette: Equatable, Sendable {
-    let seedHex: String
-    let secondaryHex: String
-}
-
 private struct MuzzaDecodedArtwork: @unchecked Sendable {
     let image: UIImage
-    let palette: MuzzaCoverPalette?
-}
-
-private struct MuzzaArtworkRGB: Sendable {
-    let red: Double
-    let green: Double
-    let blue: Double
-
-    var brightness: Double { max(red, green, blue) }
-
-    var saturation: Double {
-        let minimum = min(red, green, blue)
-        return brightness == 0 ? 0 : (brightness - minimum) / brightness
-    }
-
-    var hue: Double {
-        let minimum = min(red, green, blue)
-        let delta = brightness - minimum
-        guard delta > 0 else { return 0 }
-        let value: Double
-        if brightness == red {
-            value = (green - blue) / delta
-        } else if brightness == green {
-            value = 2 + (blue - red) / delta
-        } else {
-            value = 4 + (red - green) / delta
-        }
-        return (value / 6).truncatingRemainder(dividingBy: 1) + (value < 0 ? 1 : 0)
-    }
-
-    var hex: String {
-        String(
-            format: "%02X%02X%02X",
-            Int((red * 255).rounded()),
-            Int((green * 255).rounded()),
-            Int((blue * 255).rounded())
-        )
-    }
-}
-
-private struct MuzzaArtworkSwatch {
-    var count = 0
-    var red = 0
-    var green = 0
-    var blue = 0
-
-    mutating func add(red: Int, green: Int, blue: Int) {
-        count += 1
-        self.red += red
-        self.green += green
-        self.blue += blue
-    }
-
-    var color: MuzzaArtworkRGB {
-        MuzzaArtworkRGB(
-            red: Double(red) / Double(count * 255),
-            green: Double(green) / Double(count * 255),
-            blue: Double(blue) / Double(count * 255)
-        )
-    }
-
-    var score: Double {
-        Double(count) * (0.25 + color.saturation * 1.6)
-    }
 }
 
 // Decodes a local/cached audio file and returns silent ranges of at least 2 seconds
@@ -181,7 +112,6 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     @Published private(set) var current: MuzzaLiveItem?
-    @Published private(set) var coverPalette: MuzzaCoverPalette?
     @Published private(set) var isPlaying = false
     @Published private(set) var isLoadingAudio = false
     let progress = MuzzaPlaybackProgress()
@@ -272,11 +202,9 @@ final class MuzzaPlayback: ObservableObject {
     private static let nowPlayingArtworkCache = NSCache<NSString, UIImage>()
     private static let playEventsKey = "muzza.playEvents"
     private var nowPlayingArtworkTask: Task<Void, Never>?
-    private var coverPaletteTask: Task<Void, Never>?
     private var nowPlayingArtworkKey: String?
     private var loadedNowPlayingArtworkKey: String?
     private var nowPlayingArtworkImage: UIImage?
-    private var coverPaletteArtworkKey: String?
     private var prefetchedTrackID: String?
     private var prefetchedQueueRevision = -1
     private var prefetchedResourceLoader: MuzzaResourceLoader?
@@ -2328,7 +2256,6 @@ final class MuzzaPlayback: ObservableObject {
         guard let current else {
             nowPlayingArtworkTask?.cancel()
             nowPlayingArtworkTask = nil
-            clearCoverPalette()
             nowPlayingArtworkKey = nil
             loadedNowPlayingArtworkKey = nil
             nowPlayingArtworkImage = nil
@@ -2361,7 +2288,6 @@ final class MuzzaPlayback: ObservableObject {
         guard let url, url.scheme?.lowercased() == "https", let key else {
             nowPlayingArtworkTask?.cancel()
             nowPlayingArtworkTask = nil
-            clearCoverPalette()
             nowPlayingArtworkKey = nil
             loadedNowPlayingArtworkKey = nil
             nowPlayingArtworkImage = nil
@@ -2370,13 +2296,9 @@ final class MuzzaPlayback: ObservableObject {
         guard nowPlayingArtworkKey != key else { return }
         nowPlayingArtworkKey = key
         nowPlayingArtworkTask?.cancel()
-        if coverPaletteArtworkKey != key {
-            clearCoverPalette()
-        }
         if let cached = Self.nowPlayingArtworkCache.object(forKey: url.absoluteString as NSString) {
             loadedNowPlayingArtworkKey = key
             nowPlayingArtworkImage = cached
-            updateCoverPalette(from: cached, key: key, itemID: item.id)
             var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -2391,10 +2313,7 @@ final class MuzzaPlayback: ObservableObject {
                 let decoding = Task.detached(priority: .utility) { () -> MuzzaDecodedArtwork? in
                     guard let image = UIImage(data: data) else { return nil }
                     guard !Task.isCancelled else { return nil }
-                    return MuzzaDecodedArtwork(
-                        image: image,
-                        palette: image.cgImage.flatMap { Self.extractArtworkPalette(from: $0) }
-                    )
+                    return MuzzaDecodedArtwork(image: image)
                 }
                 let decoded = await withTaskCancellationHandler(
                     operation: { await decoding.value },
@@ -2408,115 +2327,11 @@ final class MuzzaPlayback: ObservableObject {
                 Self.nowPlayingArtworkCache.setObject(image, forKey: url.absoluteString as NSString)
                 self.loadedNowPlayingArtworkKey = key
                 self.nowPlayingArtworkImage = image
-                self.setCoverPalette(decoded.palette, key: key, itemID: item.id)
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                 info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info
             } catch {}
         }
-    }
-
-    func refreshDynamicAccentColor() {
-        guard UserDefaults.standard.bool(forKey: "muzza.dynamicColorsFromCover"),
-              let palette = coverPalette,
-              let key = coverPaletteArtworkKey,
-              let currentID = current?.id else { return }
-        setCoverPalette(palette, key: key, itemID: currentID)
-    }
-
-    private func updateCoverPalette(from image: UIImage, key: String, itemID: String) {
-        guard coverPaletteArtworkKey != key, let cgImage = image.cgImage else { return }
-        coverPaletteArtworkKey = key
-        coverPaletteTask?.cancel()
-        coverPaletteTask = Task.detached(priority: .utility) { [weak self] in
-            let palette = Self.extractArtworkPalette(from: cgImage)
-            await MainActor.run {
-                guard let self,
-                      !Task.isCancelled,
-                      self.current?.id == itemID,
-                      self.loadedNowPlayingArtworkKey == key,
-                      self.nowPlayingArtworkKey == key else { return }
-                self.setCoverPalette(palette, key: key, itemID: itemID)
-            }
-        }
-    }
-
-    private func clearCoverPalette() {
-        coverPaletteTask?.cancel()
-        coverPaletteTask = nil
-        coverPaletteArtworkKey = nil
-        coverPalette = nil
-        let defaults = UserDefaults.standard
-        defaults.removeObject(forKey: "muzza.dominantCoverColor")
-        defaults.removeObject(forKey: "muzza.secondaryCoverColor")
-    }
-
-    private func setCoverPalette(_ palette: MuzzaCoverPalette?, key: String, itemID: String) {
-        guard current?.id == itemID,
-              loadedNowPlayingArtworkKey == key,
-              nowPlayingArtworkKey == key else { return }
-        coverPaletteArtworkKey = key
-        coverPalette = palette
-        let defaults = UserDefaults.standard
-        if let palette {
-            defaults.set(palette.seedHex, forKey: "muzza.dominantCoverColor")
-            defaults.set(palette.secondaryHex, forKey: "muzza.secondaryCoverColor")
-        } else {
-            defaults.removeObject(forKey: "muzza.dominantCoverColor")
-            defaults.removeObject(forKey: "muzza.secondaryCoverColor")
-        }
-    }
-
-    nonisolated private static func extractArtworkPalette(from image: CGImage) -> MuzzaCoverPalette? {
-        let width = 32
-        let height = 32
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let buckets = pixels.withUnsafeMutableBytes { buffer -> [Int: MuzzaArtworkSwatch]? in
-            guard let context = CGContext(
-                data: buffer.baseAddress,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-            ) else { return nil }
-            context.interpolationQuality = .high
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-            var buckets: [Int: MuzzaArtworkSwatch] = [:]
-            for offset in stride(from: 0, to: buffer.count, by: 4) {
-                let alpha = Int(buffer[offset + 3])
-                guard alpha > 16 else { continue }
-                let red = Int(buffer[offset])
-                let green = Int(buffer[offset + 1])
-                let blue = Int(buffer[offset + 2])
-                let color = MuzzaArtworkRGB(
-                    red: Double(red) / 255,
-                    green: Double(green) / 255,
-                    blue: Double(blue) / 255
-                )
-                guard color.brightness > 0.08, color.brightness < 0.98 else { continue }
-                let key = ((red >> 4) << 8) | ((green >> 4) << 4) | (blue >> 4)
-                buckets[key, default: MuzzaArtworkSwatch()].add(red: red, green: green, blue: blue)
-            }
-            return buckets
-        }
-        guard let buckets, !buckets.isEmpty else { return nil }
-        let candidates = buckets.values.sorted { $0.score > $1.score }.map(\.color)
-        guard var seed = candidates.first else { return nil }
-        if seed.saturation < 0.12 {
-            seed = MuzzaArtworkRGB(
-                red: Double(0xED) / 255,
-                green: Double(0x55) / 255,
-                blue: Double(0x64) / 255
-            )
-        }
-        let secondary = candidates.first {
-            let hueDistance = abs(seed.hue - $0.hue)
-            return min(hueDistance, 1 - hueDistance) > 0.08 && $0.saturation > 0.12
-        } ?? candidates.dropFirst().first ?? seed
-        return MuzzaCoverPalette(seedHex: seed.hex, secondaryHex: secondary.hex)
     }
 
     private var queuePersistenceEnabled: Bool {

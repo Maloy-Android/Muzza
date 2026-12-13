@@ -5,80 +5,15 @@ import UniformTypeIdentifiers
 import UIKit
 import UserNotifications
 
-private struct MuzzaPlayerCoverPalette {
-    let gradientColors: [Color]
-    let accent: Color
-    let foreground: Color
-    let secondaryForeground: Color
-    let container: Color
-
-    static var neutral: MuzzaPlayerCoverPalette {
-        MuzzaPlayerCoverPalette(
-            gradientColors: [Color(.secondarySystemBackground), Color(.systemBackground)],
-            accent: MuzzaAccent.stored.effectiveColor,
-            foreground: .primary,
-            secondaryForeground: .secondary,
-            container: Color(.secondarySystemFill)
-        )
-    }
-
-    private init(
-        gradientColors: [Color],
-        accent: Color,
-        foreground: Color,
-        secondaryForeground: Color,
-        container: Color
-    ) {
-        self.gradientColors = gradientColors
-        self.accent = accent
-        self.foreground = foreground
-        self.secondaryForeground = secondaryForeground
-        self.container = container
-    }
-
-    init(_ palette: MuzzaCoverPalette?) {
-        guard let palette,
-              let seedColor = Color(hex: palette.seedHex),
-              let secondaryColor = Color(hex: palette.secondaryHex) else {
-            self = .neutral
-            return
-        }
-        let seed = Self.hueAndSaturation(seedColor)
-        let secondary = Self.hueAndSaturation(secondaryColor)
-        let seedSaturation = min(0.72, max(0.38, seed.saturation * 0.68))
-        let secondarySaturation = min(0.58, max(0.28, secondary.saturation * 0.6))
-        gradientColors = [
-            Color(hue: seed.hue, saturation: seedSaturation, brightness: 0.22),
-            Color(hue: secondary.hue, saturation: secondarySaturation, brightness: 0.12)
-        ]
-        accent = Color(
-            hue: seed.hue,
-            saturation: min(1, max(0.7, seed.saturation * 1.5)),
-            brightness: 0.96
-        )
-        foreground = .white
-        secondaryForeground = Color.white.opacity(0.82)
-        container = Color.white.opacity(0.12)
-    }
-
-
-    private static func hueAndSaturation(_ color: Color) -> (hue: Double, saturation: Double) {
-        var hue: CGFloat = 0
-        var saturation: CGFloat = 0
-        var brightness: CGFloat = 0
-        var alpha: CGFloat = 0
-        guard UIColor(color).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else {
-            return (0, 0)
-        }
-        return (Double(hue), Double(saturation))
-    }
-}
-
 private struct MuzzaAlbumArtGradient: View {
-    let palette: MuzzaPlayerCoverPalette
+    let accent: Color
 
     var body: some View {
-        LinearGradient(colors: palette.gradientColors, startPoint: .top, endPoint: .bottom)
+        LinearGradient(
+            colors: [accent.opacity(0.18), Color(.systemBackground)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
             .ignoresSafeArea()
     }
 }
@@ -212,30 +147,17 @@ struct MuzzaMiniPlayer: View {
 struct MuzzaPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var playback: MuzzaPlayback
-    @State private var coverPalette = MuzzaPlayerCoverPalette.neutral
     @State private var showQueue = false
     @State private var showLyrics = false
     @State private var showPlayerMenu = false
     @State private var rotationAngle: Double = 0
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
-    @AppStorage("muzza.dynamicColorsFromCover") private var dynamicColorsFromCover = false
     @AppStorage("muzza.playerBackgroundStyle") private var playerBackgroundStyle = "default"
 
-    private var accent: Color {
-        if dynamicColorsFromCover, playerBackgroundStyle == "gradient" {
-            return coverPalette.accent
-        }
-        return MuzzaAccent.selection(rawValue: accentRaw).effectiveColor
-    }
-    private var playerForeground: Color {
-        playerBackgroundStyle == "gradient" ? coverPalette.foreground : .primary
-    }
-    private var playerSecondaryForeground: Color {
-        playerBackgroundStyle == "gradient" ? coverPalette.secondaryForeground : .secondary
-    }
-    private var playerContainer: Color {
-        playerBackgroundStyle == "gradient" ? coverPalette.container : Color(.secondarySystemFill)
-    }
+    private var accent: Color { MuzzaAccent.selection(rawValue: accentRaw).effectiveColor }
+    private var playerForeground: Color { .primary }
+    private var playerSecondaryForeground: Color { .secondary }
+    private var playerContainer: Color { Color(.secondarySystemFill) }
     @GestureState private var artworkDragX: CGFloat = 0
     @State private var artworkSwipeOffset: CGFloat = 0
 
@@ -424,7 +346,7 @@ struct MuzzaPlayerView: View {
                 .background(
                     Group {
                         if playerBackgroundStyle == "gradient", playback.current != nil {
-                            MuzzaAlbumArtGradient(palette: coverPalette)
+                            MuzzaAlbumArtGradient(accent: accent)
                         } else if playerBackgroundStyle == "blur", let item = playback.current, let url = URL(string: item.thumbnail) {
                             ZStack {
                                 AsyncImage(url: url) { image in
@@ -471,8 +393,6 @@ struct MuzzaPlayerView: View {
             }
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
             .toolbar(.hidden, for: .navigationBar)
-            .onAppear { coverPalette = MuzzaPlayerCoverPalette(playback.coverPalette) }
-            .onChange(of: playback.coverPalette) { coverPalette = MuzzaPlayerCoverPalette($0) }
         }
         .simultaneousGesture(
             DragGesture(minimumDistance: 20)
@@ -824,7 +744,6 @@ struct MuzzaSettingsView: View {
     @AppStorage("muzza.cacheDiskMB") private var cacheDiskMB = 100
     @AppStorage("muzza.audioCacheMB") private var audioCacheMB = 512
     @AppStorage("muzza.crossfadeSeconds") private var crossfadeSeconds = 0
-    @AppStorage("muzza.dynamicColorsFromCover") private var dynamicColorsFromCover = false
     @State private var showListenTogether = false
     @State private var showBackupExporter = false
     @State private var showBackupImporter = false
@@ -878,10 +797,6 @@ struct MuzzaSettingsView: View {
                             Text("Light").tag("light")
                         }
                         Toggle("Pure black", isOn: $pureBlack)
-                        Toggle("Dynamic colors from cover", isOn: $dynamicColorsFromCover)
-                            .onChange(of: dynamicColorsFromCover) { _ in
-                                playback.refreshDynamicAccentColor()
-                            }
                         Picker("Player background", selection: $playerBackgroundStyle) {
                             Text("Default").tag("default")
                             Text("Gradient").tag("gradient")

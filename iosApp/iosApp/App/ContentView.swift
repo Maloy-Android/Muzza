@@ -17,7 +17,7 @@ private struct MuzzaBottomOverlayMetricsKey: PreferenceKey {
 }
 
 enum MuzzaAccent: String, CaseIterable {
-    case coral, blue, green, purple, orange, pink
+    case coral, blue, green, purple, orange, pink, white, black
 
     var title: LocalizedStringKey { LocalizedStringKey(rawValue.capitalized) }
 
@@ -29,8 +29,34 @@ enum MuzzaAccent: String, CaseIterable {
         case .purple: return .purple
         case .orange: return .orange
         case .pink: return .pink
+        case .white: return .white
+        case .black: return .black
         }
+    }
+
+    var effectiveColor: Color {
+        if UserDefaults.standard.bool(forKey: "muzza.dynamicColorsFromCover"),
+           let hex = UserDefaults.standard.string(forKey: "muzza.dominantCoverColor"),
+           !hex.isEmpty,
+           let color = Color(hex: hex) {
+            return color
+        }
+        return color
+    }
 }
+
+extension Color {
+    init?(hex: String) {
+        let hex = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        guard hex.count == 6 else { return nil }
+        var rgb: UInt64 = 0
+        Scanner(string: hex).scanHexInt64(&rgb)
+        self.init(
+            red: Double((rgb >> 16) & 0xFF) / 255,
+            green: Double((rgb >> 8) & 0xFF) / 255,
+            blue: Double(rgb & 0xFF) / 255
+        )
+    }
 }
 
 extension MuzzaAccent {
@@ -89,7 +115,7 @@ struct ContentView: View {
     @AppStorage("muzza.themeMode") private var themeMode = MuzzaThemePreference.initialValue
     @AppStorage("muzza.accentColor") private var accentColor = MuzzaAccent.coral.rawValue
 
-    private var accentTint: Color { MuzzaAccent(rawValue: accentColor)?.color ?? MuzzaAccent.coral.color }
+    private var accentTint: Color { MuzzaAccent(rawValue: accentColor)?.effectiveColor ?? MuzzaAccent.coral.effectiveColor }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -432,7 +458,7 @@ private struct MuzzaHomeView: View {
         do {
             let response = try await MuzzaAPI.home(hideExplicit: hideExplicit, params: selectedParams, continuation: nil)
             guard !Task.isCancelled, requestID == id else { return }
-            sections = response.sections
+            sections = dedupSections(response.sections)
             chips = response.chips
             continuation = response.continuation
             loadedContinuations.removeAll()
@@ -483,7 +509,7 @@ private struct MuzzaHomeView: View {
             let response = try await MuzzaAPI.home(hideExplicit: hideExplicit, params: selectedParams, continuation: token)
             guard !Task.isCancelled, requestID == id else { return }
             loadedContinuations.insert(token)
-            sections += response.sections
+            mergeLoadedSections(response.sections)
             if response.continuation == token || response.continuation.map({ loadedContinuations.contains($0) }) == true {
                 pageError = "YouTube returned an invalid continuation."
                 continuation = nil
@@ -493,6 +519,40 @@ private struct MuzzaHomeView: View {
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             pageError = error.localizedDescription
+        }
+    }
+
+    private func dedupSections(_ incoming: [MuzzaLiveSection]) -> [MuzzaLiveSection] {
+        var seenTitles = Set<String>()
+        var result: [MuzzaLiveSection] = []
+        for section in incoming {
+            guard seenTitles.insert(section.title).inserted else { continue }
+            var seenItems = Set<String>()
+            let items = section.items.filter {
+                let key = "\($0.kind):\($0.id)"
+                guard seenItems.insert(key).inserted else { return false }
+                return true
+            }
+            result.append(MuzzaLiveSection(title: section.title, items: items, moreItem: section.moreItem))
+        }
+        return result
+    }
+
+    private func mergeLoadedSections(_ incoming: [MuzzaLiveSection]) {
+        var seenTitles = Set<String>(sections.map { $0.title })
+        var seenItemKeys = Set<String>()
+        for section in sections {
+            for item in section.items { seenItemKeys.insert("\(item.kind):\(item.id)") }
+        }
+        for section in incoming {
+            guard seenTitles.insert(section.title).inserted else { continue }
+            var seenItems = Set<String>()
+            let items = section.items.filter {
+                let key = "\($0.kind):\($0.id)"
+                guard !seenItemKeys.contains(key), seenItems.insert(key).inserted else { return false }
+                return true
+            }
+            sections.append(MuzzaLiveSection(title: section.title, items: items, moreItem: section.moreItem))
         }
     }
 }

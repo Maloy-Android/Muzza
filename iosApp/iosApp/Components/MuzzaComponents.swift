@@ -277,7 +277,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                 HStack(spacing: 8) {
                     ForEach(0..<pages, id: \.self) { index in
                         Circle()
-                            .fill(index == page ? MuzzaAccent.stored.color : Color(.tertiaryLabel))
+                            .fill(index == page ? MuzzaAccent.stored.effectiveColor : Color(.tertiaryLabel))
                             .frame(width: 8, height: 8)
                     }
                 }
@@ -404,10 +404,10 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
         Button { randomize() } label: {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(MuzzaAccent.stored.color.opacity(0.35))
+                    .fill(MuzzaAccent.stored.effectiveColor.opacity(0.35))
                 let offsets: [(CGFloat, CGFloat)] = [(-1, -1), (1, -1), (0, 0), (-1, 1), (1, 1)]
                 ForEach(Array(offsets.enumerated()), id: \.offset) { _, offset in
-                    Circle().fill(MuzzaAccent.stored.color.opacity(0.9)).frame(width: 14, height: 14)
+                    Circle().fill(MuzzaAccent.stored.effectiveColor.opacity(0.9)).frame(width: 14, height: 14)
                         .offset(x: isRandomizing ? 0 : offset.0 * 24, y: isRandomizing ? 0 : offset.1 * 24)
                 }
                 if isRandomizing { ProgressView() }
@@ -1384,11 +1384,11 @@ func muzzaNavigationTargets(for item: MuzzaLiveItem) -> [MuzzaNavigationTarget] 
                     id: $0.id, title: $0.title, subtitle: item.subtitle,
                     thumbnail: item.thumbnail, kind: "album"
                 ),
-                title: "Open album",
+                title: $0.title,
                 systemImage: "square.stack"
             )]
         } ?? []
-        targets += artists.compactMap { artist in
+        targets += artists.first.map { artist in
             guard let id = artist.id else { return nil }
             return MuzzaNavigationTarget(
                 item: muzzaCollectionItem(
@@ -1414,7 +1414,7 @@ func muzzaNavigationTargets(for item: MuzzaLiveItem) -> [MuzzaNavigationTarget] 
         if item.subtitle.range(of: #"^(?:19|20)\d{2}$"#, options: .regularExpression) != nil {
             return []
         }
-        return artists.compactMap { artist in
+        return artists.first.map { artist in
             guard let id = artist.id else { return nil }
             return MuzzaNavigationTarget(
                 item: muzzaCollectionItem(
@@ -1604,7 +1604,7 @@ struct MuzzaSongRow: View {
                 } else {
                     Image(systemName: "ellipsis")
                         .font(.title3.weight(.semibold))
-                        .foregroundStyle(MuzzaAccent.stored.color)
+                        .foregroundStyle(MuzzaAccent.stored.effectiveColor)
                         .frame(width: 38, height: 38)
                         .background(Color(.secondarySystemFill))
                         .clipShape(Circle())

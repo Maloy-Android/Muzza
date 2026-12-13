@@ -47,6 +47,19 @@ extension MuzzaLiveItem {
         )
     }
 
+    func withEditable(_ editable: Bool) -> MuzzaLiveItem {
+        MuzzaLiveItem(
+            id: id, title: title, subtitle: subtitle, thumbnail: thumbnail, kind: kind, params: params,
+            explicit: explicit, duration: duration, entryId: entryId, downloadPath: downloadPath,
+            remoteLiked: remoteLiked, artists: artists, album: album, playlistId: playlistId,
+            playlistTitle: playlistTitle, isEditable: editable, isVideoSong: isVideoSong,
+            stripeColor: stripeColor, radioEndpoint: radioEndpoint, year: year, releaseDate: releaseDate,
+            description: description, songCountText: songCountText, authorAvatarUrl: authorAvatarUrl,
+            subscriberCountText: subscriberCountText, monthlyListenerCount: monthlyListenerCount,
+            banner: banner, playedAt: playedAt
+        )
+    }
+
     var hasGenericSubtitle: Bool { ["", "Album", "Playlist", "Single", "EP"].contains(subtitle) }
 }
 
@@ -495,7 +508,6 @@ enum MuzzaAudioCache {
                 return nil
             }
         } catch {
-            NSLog("Muzza could not verify cached audio %@: %@", id, error.localizedDescription)
             forgetStaleEntry(id)
             return nil
         }
@@ -511,7 +523,6 @@ enum MuzzaAudioCache {
                     try FileManager.default.removeItem(at: url)
                 }
             } catch {
-                NSLog("Muzza could not remove invalid cached audio %@: %@", id, error.localizedDescription)
             }
         }
         var value = index

@@ -34,7 +34,7 @@ struct MuzzaMiniPlayer: View {
     @State private var isClearingQueue = false
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
 
-    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.color ?? MuzzaAccent.coral.color }
+    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.effectiveColor ?? MuzzaAccent.coral.effectiveColor }
 
     init(playback: MuzzaPlayback, open: @escaping () -> Void) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -140,7 +140,7 @@ struct MuzzaPlayerView: View {
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
     @AppStorage("muzza.playerBackgroundStyle") private var playerBackgroundStyle = "default"
 
-    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.color ?? MuzzaAccent.coral.color }
+    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.effectiveColor ?? MuzzaAccent.coral.effectiveColor }
     @GestureState private var artworkDragX: CGFloat = 0
     @State private var artworkSwipeOffset: CGFloat = 0
 
@@ -328,26 +328,40 @@ struct MuzzaPlayerView: View {
                 .background(
                     Group {
                         if playerBackgroundStyle == "blur", let item = playback.current, let url = URL(string: item.thumbnail) {
-                            AsyncImage(url: url) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Color(.secondarySystemBackground)
+                            ZStack {
+                                AsyncImage(url: url) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Color(.secondarySystemBackground)
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .blur(radius: 60)
+                                .ignoresSafeArea()
+                                LinearGradient(
+                                    colors: [MuzzaAccent.stored.effectiveColor.opacity(0.35), .clear],
+                                    startPoint: .top, endPoint: .bottom
+                                )
+                                .ignoresSafeArea()
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .blur(radius: 100)
-                            .ignoresSafeArea()
                         } else if playerBackgroundStyle == "blurMotion", let item = playback.current, let url = URL(string: item.thumbnail) {
-                            AsyncImage(url: url) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Color(.secondarySystemBackground)
+                            ZStack {
+                                AsyncImage(url: url) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Color(.secondarySystemBackground)
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .blur(radius: 60)
+                                .rotationEffect(.degrees(rotationAngle))
+                                .animation(.linear(duration: 100).repeatForever(autoreverses: false), value: rotationAngle)
+                                .onAppear { rotationAngle = 360 }
+                                .ignoresSafeArea()
+                                LinearGradient(
+                                    colors: [MuzzaAccent.stored.effectiveColor.opacity(0.35), .clear],
+                                    startPoint: .top, endPoint: .bottom
+                                )
+                                .ignoresSafeArea()
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .blur(radius: 100)
-                            .rotationEffect(.degrees(rotationAngle))
-                            .animation(.linear(duration: 100).repeatForever(autoreverses: false), value: rotationAngle)
-                            .onAppear { rotationAngle = 360 }
-                            .ignoresSafeArea()
                         } else {
                             LinearGradient(
                                 colors: [Color(.secondarySystemBackground), Color(.systemBackground)],
@@ -428,7 +442,7 @@ private struct MuzzaPlayerActionsView: View {
     @State private var navigationDestination: MuzzaCollectionRoute?
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
 
-    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.color ?? MuzzaAccent.coral.color }
+    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.effectiveColor ?? MuzzaAccent.coral.effectiveColor }
 
     var body: some View {
         NavigationStack {
@@ -635,7 +649,7 @@ private struct MuzzaQueueView: View {
                             queueIndex: entry.index, usesCurrentQueue: true
                         )
                         if entry.index == playback.queueIndex {
-                            Image(systemName: "speaker.wave.2.fill").foregroundStyle(MuzzaAccent.stored.color)
+                            Image(systemName: "speaker.wave.2.fill").foregroundStyle(MuzzaAccent.stored.effectiveColor)
                         }
                     }
                     .onAppear { playback.loadMoreRadioIfNeeded(appearingAt: entry.index) }
@@ -671,7 +685,7 @@ private struct MuzzaQueueView: View {
                             }
                         } label: {
                             Image(systemName: "ellipsis")
-                                .foregroundStyle(MuzzaAccent.stored.color)
+                                .foregroundStyle(MuzzaAccent.stored.effectiveColor)
                         }
                     }
                 }
@@ -710,6 +724,7 @@ struct MuzzaSettingsView: View {
     @AppStorage("muzza.cacheDiskMB") private var cacheDiskMB = 100
     @AppStorage("muzza.audioCacheMB") private var audioCacheMB = 512
     @AppStorage("muzza.crossfadeSeconds") private var crossfadeSeconds = 0
+    @AppStorage("muzza.dynamicColorsFromCover") private var dynamicColorsFromCover = false
     @State private var showListenTogether = false
     @State private var showBackupExporter = false
     @State private var showBackupImporter = false
@@ -763,6 +778,7 @@ struct MuzzaSettingsView: View {
                             Text("Light").tag("light")
                         }
                         Toggle("Pure black", isOn: $pureBlack)
+                        Toggle("Dynamic colors from cover", isOn: $dynamicColorsFromCover)
                         Picker("Player background", selection: $playerBackgroundStyle) {
                             Text("Default").tag("default")
                             Text("Gradient").tag("gradient")

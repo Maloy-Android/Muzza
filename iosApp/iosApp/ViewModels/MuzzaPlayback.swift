@@ -273,6 +273,11 @@ final class MuzzaPlayback: ObservableObject {
         }
     }
 
+    func isLikedOrSaved(_ item: MuzzaLiveItem) -> Bool {
+        if item.kind == "song" { return isLiked(item) }
+        return isSaved(item)
+    }
+
     func isDownloaded(_ item: MuzzaLiveItem) -> Bool {
         downloads.contains { $0.id == item.id }
     }
@@ -347,9 +352,16 @@ final class MuzzaPlayback: ObservableObject {
 
     func toggleLike(_ item: MuzzaLiveItem) {
         guard libraryLoaded, !isLibraryBusy else { return }
-        let next = !isLiked(item)
+        let isSong = item.kind == "song"
+        let next = !isLikedOrSaved(item)
         Task {
-            if await changeLibrary({ try await MuzzaAPI.setLiked(item, liked: next) }) {
+            if await changeLibrary({
+                if isSong {
+                    try await MuzzaAPI.setLiked(item, liked: next)
+                } else {
+                    try await MuzzaAPI.setSaved(item, saved: next)
+                }
+            }) {
                 likeOverrides[item.id] = next
             }
         }
@@ -533,7 +545,7 @@ final class MuzzaPlayback: ObservableObject {
         var queries: [String] = []
 
         if let jsonObject = try? JSONSerialization.jsonObject(with: data) {
-            queries = parsePlaylistExportJSON(jsonObject).prefix(250).map { $0 }
+            queries = parsePlaylistExportJSON(jsonObject).map { $0 }
         } else {
             let lines = text.components(separatedBy: .newlines).filter {
                 !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -542,7 +554,7 @@ final class MuzzaPlayback: ObservableObject {
                 let columns = parseCSV(header)
                 let trackIndex = columns.firstIndex { ["track_name", "name", "track"].contains($0.lowercased()) }
                 let artistIndex = columns.firstIndex { ["artist_name", "artists", "artist"].contains($0.lowercased()) }
-                for line in lines.dropFirst().prefix(250) {
+                for line in lines.dropFirst() {
                     let values = parseCSV(line)
                     let name = trackIndex.flatMap { values.indices.contains($0) ? values[$0] : nil } ?? ""
                     let artist = artistIndex.flatMap { values.indices.contains($0) ? values[$0] : nil } ?? ""
@@ -642,32 +654,34 @@ final class MuzzaPlayback: ObservableObject {
             message = "The M3U file could not be read."
             return false
         }
+        var entries: [(title: String, url: String)] = []
+        var currentTitle = ""
         var queries: [String] = []
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            guard !line.isEmpty else { continue }
             if line.lowercased().hasSuffix(".m3u") || line.lowercased().hasSuffix(".m3u8") {
                 continue
             }
-            queries.append(line)
-        }
-        var titleMetadata: [String] = []
-        for rawLine in text.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.hasPrefix("#EXTINF:"), let comma = line.firstIndex(of: ",") {
-                let title = String(line[line.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
-                if !title.isEmpty { titleMetadata.append(title) }
+                currentTitle = String(line[line.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
+            } else if !line.hasPrefix("#") {
+                let url = line
+                if !currentTitle.isEmpty {
+                    entries.append((currentTitle, url))
+                    queries.append(currentTitle)
+                    currentTitle = ""
+                } else {
+                    queries.append(url)
+                }
             }
-        }
-        if !titleMetadata.isEmpty {
-            queries = titleMetadata
         }
         guard !queries.isEmpty else {
             message = "No playable entries were found in the M3U file."
             return false
         }
         var songs: [MuzzaLiveItem] = []
-        for query in queries.prefix(250) {
+        for query in queries {
             do {
                 let response = try await MuzzaAPI.search(query: query, category: "songs", hideExplicit: false, continuation: nil)
                 if let song = response.items.first(where: { $0.kind == "song" }) {
@@ -922,7 +936,7 @@ final class MuzzaPlayback: ObservableObject {
 
     private func applyLibrary(_ response: MuzzaLiveResponse, includeRecent: Bool) {
         liked = response.items
-        playlists = withCreators(response.playlists)
+        playlists = withCreators(response.playlists).map { $0.withEditable(true) }
         albums = withCreators(response.albums)
         defer { resolveMissingCreators() }
         artists = response.artists
@@ -1815,7 +1829,6 @@ final class MuzzaPlayback: ObservableObject {
                 prefetchedResourceLoader = prepared.loader
             } catch {
                 guard !Task.isCancelled, playbackID == expectedPlaybackID else { return }
-                NSLog("Muzza could not prepare the next track for crossfade: %@", error.localizedDescription)
             }
         }
     }

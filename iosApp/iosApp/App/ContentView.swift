@@ -332,6 +332,7 @@ private struct MuzzaHomeView: View {
     @State private var recentActivity: [MuzzaLiveItem] = []
     @State private var similar: [MuzzaLiveSection] = []
     @State private var visibleSimilarSections: [MuzzaLiveSection] = []
+    @State private var similarError: String?
     @State private var visibleSections: [MuzzaLiveSection] = []
     @State private var speedDialItems: [MuzzaLiveItem] = []
     @State private var quickPicksItems: [MuzzaLiveItem] = []
@@ -339,6 +340,7 @@ private struct MuzzaHomeView: View {
     @State private var dailyDiscoverItems: [MuzzaLiveItem] = []
     @State private var communityPlaylistItems: [MuzzaLiveItem] = []
     @State private var selectedParams: String?
+    @State private var hasExpandedRecommendations = false
     @State private var continuation: String?
     @State private var loadedContinuations = Set<String>()
     @State private var isLoadingMore = false
@@ -502,27 +504,50 @@ private struct MuzzaHomeView: View {
                             playback: playback
                         )
                     }
-                    if selectedParams == nil {
-                        ForEach(Array(visibleSimilarSections.enumerated()), id: \.offset) { _, section in
-                            MuzzaMediaSectionView(section: section, playback: playback, isSimilar: true)
-                        }
-                    }
-                    ForEach(Array(visibleSections.enumerated()), id: \.offset) { _, section in
-                        MuzzaMediaSectionView(
-                            section: section,
-                            playback: playback,
-                            onOpenLibrary: { selectedTab = 2 }
-                        )
-                    }
-                    if let pageError {
-                        MuzzaErrorView(message: pageError) {
-                            Task {
-                                if continuation != nil { await loadMore() } else { await reload() }
+                    if selectedParams == nil && !hasExpandedRecommendations {
+                        Button {
+                            hasExpandedRecommendations = true
+                            let request = requestID
+                            Task { await loadSimilar(request: request) }
+                        } label: {
+                            HStack {
+                                Text("Load more recommendations")
+                                    .font(.title3.bold())
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.subheadline.weight(.semibold))
                             }
                         }
-                    } else if continuation != nil && !isLoadingMore && !sections.isEmpty {
-                        MuzzaSectionsSkeleton(count: 1)
-                            .onAppear { Task { await loadMore() } }
+                        .buttonStyle(.plain)
+                    }
+                    if selectedParams != nil || hasExpandedRecommendations {
+                        if selectedParams == nil {
+                            ForEach(Array(visibleSimilarSections.enumerated()), id: \.offset) { _, section in
+                                MuzzaMediaSectionView(section: section, playback: playback, isSimilar: true)
+                            }
+                            if let similarError {
+                                MuzzaErrorView(message: similarError) {
+                                    Task { await loadSimilar(request: requestID) }
+                                }
+                            }
+                        }
+                        ForEach(Array(visibleSections.enumerated()), id: \.offset) { _, section in
+                            MuzzaMediaSectionView(
+                                section: section,
+                                playback: playback,
+                                onOpenLibrary: { selectedTab = 2 }
+                            )
+                        }
+                        if let pageError {
+                            MuzzaErrorView(message: pageError) {
+                                Task {
+                                    if continuation != nil { await loadMore() } else { await reload() }
+                                }
+                            }
+                        } else if continuation != nil && !isLoadingMore && !sections.isEmpty {
+                            MuzzaSectionsSkeleton(count: 1)
+                                .onAppear { Task { await loadMore() } }
+                        }
                     }
                     if isLoading && sections.isEmpty {
                         MuzzaSectionsSkeleton()
@@ -550,6 +575,8 @@ private struct MuzzaHomeView: View {
                 isLoadingMore = false
                 pageError = nil
                 similar = []
+                similarError = nil
+                hasExpandedRecommendations = false
                 recentActivity = []
                 forgottenFavoritesItems = []
                 dailyDiscoverItems = []
@@ -589,12 +616,6 @@ private struct MuzzaHomeView: View {
                     recentActivity = r.items
                 }
                 guard !Task.isCancelled, requestID == id, selectedParams == params else { return }
-                if let r = try? await MuzzaAPI.similar(hideExplicit: explicit) {
-                    guard !Task.isCancelled, requestID == id, selectedParams == params else { return }
-                    similar = r.sections
-                    refreshHomeSections()
-                }
-                guard !Task.isCancelled, requestID == id, selectedParams == params else { return }
                 // Android loads daily discover / community playlists in parallel after the
                 // main feed; keep them off the reload path the same way.
                 Task { await loadHomeExtras(request: id, hideExplicit: explicit) }
@@ -602,6 +623,20 @@ private struct MuzzaHomeView: View {
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             loadError = error.localizedDescription
+        }
+    }
+
+    private func loadSimilar(request: UUID) async {
+        guard requestID == request, selectedParams == nil else { return }
+        similarError = nil
+        do {
+            let response = try await MuzzaAPI.similar(hideExplicit: hideExplicit)
+            guard !Task.isCancelled, requestID == request, selectedParams == nil else { return }
+            similar = response.sections
+            refreshHomeSections()
+        } catch {
+            guard !Task.isCancelled, requestID == request, selectedParams == nil else { return }
+            similarError = error.localizedDescription
         }
     }
 

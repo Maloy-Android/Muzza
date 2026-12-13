@@ -8,6 +8,10 @@ import com.maloy.muzza.db.MuzzaDatabase
 import com.maloy.muzza.domain.model.AlbumEntity
 import com.maloy.muzza.domain.model.ArtistEntity
 import com.maloy.muzza.domain.model.PlaylistEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 fun syncIosLikedPlaylist(completion: (String) -> Unit) = iosRequest(completion) {
     check(!YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse) {
@@ -120,34 +124,64 @@ fun syncIosCollections(completion: (String) -> Unit) = iosRequest(completion) {
                 .filter { !it.isLocal && it.bookmarkedAt != null && it.id !in syncedPlaylists }
                 .forEach { db.playlistQueries.upsert(it.copy(bookmarkedAt = null, lastUpdateTime = time).toDb()) }
         }
-        db.libraryResponse()
     }
 
-    for (item in syncedItems.getValue("albums")) {
-        val albumPage = YouTube.album(item.id, withSongs = true)?.getOrThrow()
-            ?: throw IllegalStateException("Album details are unavailable for ${item.title}.")
-        val albumMetadata = item.copy(
-            playlistId = albumPage.album.playlistId,
-            thumbnail = albumPage.album.thumbnail.ifBlank { item.thumbnail },
-        )
-        val albumArtists = albumPage.album.artists.orEmpty().map { artist ->
-            IosArtistMetadata(artist.id, artist.name, isProfile = artist.isProfile)
+    val albumsNeedingDetails = syncedItems.getValue("albums").filterNot { hasSavedIosAlbumDetails(it.id) }
+    val albumDetailFailures = mutableListOf<String>()
+    for (batch in albumsNeedingDetails.chunked(4)) {
+        val albumPages = coroutineScope {
+            batch.map { item ->
+                async {
+                    item to try {
+                        Result.success(
+                            YouTube.album(item.id, withSongs = true)?.getOrThrow()
+                                ?: throw IllegalStateException("Album details are unavailable.")
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Result.failure(error)
+                    }
+                }
+            }.awaitAll()
         }
-        saveIosAlbumArtists(item.id, albumArtists.ifEmpty { item.artists })
-        withIosDatabase { db ->
-            db.transaction {
-                db.saveIosLibraryCollection(albumMetadata, "albums")
-                albumPage.songs.forEach { song ->
-                    val mediaItem = song.toIosMediaItem().copy(
-                        album = IosAlbumMetadata(albumPage.album.id, albumPage.album.title),
-                        artists = song.artists.takeIf { it.isNotEmpty() }?.map { artist ->
-                            IosArtistMetadata(artist.id, artist.name, isProfile = artist.isProfile)
-                        } ?: albumArtists,
-                    )
-                    db.saveSong(mediaItem)
+        for ((item, result) in albumPages) {
+            val albumPage = result.getOrNull()
+            if (albumPage == null) {
+                val reason = result.exceptionOrNull()?.message ?: "Album details are unavailable."
+                albumDetailFailures += "${item.title}: $reason"
+                continue
+            }
+            val albumArtists = albumPage.album.artists.orEmpty().map { artist ->
+                IosArtistMetadata(artist.id, artist.name, isProfile = artist.isProfile)
+            }.ifEmpty { item.artists }
+            val albumMetadata = item.copy(
+                title = albumPage.album.title.takeIf(String::isNotBlank) ?: item.title,
+                playlistId = albumPage.album.playlistId ?: item.playlistId,
+                thumbnail = albumPage.album.thumbnail.takeIf(String::isNotBlank) ?: item.thumbnail,
+                artists = albumArtists,
+            )
+            withIosDatabase { db ->
+                db.transaction {
+                    db.saveIosLibraryCollection(albumMetadata, "albums")
+                    albumPage.songs.forEach { song ->
+                        val mediaItem = song.toIosMediaItem().copy(
+                            album = IosAlbumMetadata(item.id, albumMetadata.title),
+                            artists = song.artists.takeIf { it.isNotEmpty() }?.map { artist ->
+                                IosArtistMetadata(artist.id, artist.name, isProfile = artist.isProfile)
+                            } ?: albumArtists,
+                        )
+                        db.saveSong(mediaItem)
+                    }
                 }
             }
+            markIosAlbumDetailsSaved(item.id)
         }
+    }
+    if (albumDetailFailures.isNotEmpty()) {
+        throw IllegalStateException(
+            "Could not load album details: ${albumDetailFailures.joinToString("; ")}"
+        )
     }
 
     withIosDatabase { it.libraryResponse() }
@@ -159,62 +193,88 @@ private fun MuzzaDatabase.saveIosLibraryCollection(item: IosMediaItem, category:
         "albums" -> {
             val existing = albumQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
             saveIosAlbumArtists(item.id, item.artists)
+            val title = item.title.takeUnless(::isGenericIosAlbumTitle) ?: existing?.title ?: item.title
             val album = (existing ?: AlbumEntity(
                 id = item.id,
-                title = item.title,
+                title = title,
                 songCount = 0,
                 duration = 0,
                 lastUpdateTime = time,
             )).copy(
-                title = item.title,
+                title = title,
                 playlistId = item.playlistId ?: existing?.playlistId,
                 thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl,
-                lastUpdateTime = time,
-                bookmarkedAt = time,
+                lastUpdateTime = if (
+                    existing == null || existing.title != title ||
+                    item.playlistId != null && existing.playlistId != item.playlistId ||
+                    item.thumbnail.isNotBlank() && existing.thumbnailUrl != item.thumbnail
+                ) time else existing.lastUpdateTime,
+                bookmarkedAt = existing?.bookmarkedAt ?: time,
             )
-            albumQueries.upsert(album.toDb())
+            if (album != existing) albumQueries.upsert(album.toDb())
         }
+
         "artists" -> {
             val existing = artistQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
+            val name = item.title
+            val thumbnail = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl
+            val isProfile = item.artists.firstOrNull()?.isProfile == true
             val artist = (existing ?: ArtistEntity(
                 id = item.id,
-                name = item.title,
+                name = name,
                 lastUpdateTime = time,
             )).copy(
-                name = item.title,
-                thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl,
-                lastUpdateTime = time,
-                bookmarkedAt = time,
-                isProfile = item.artists.firstOrNull()?.isProfile == true,
+                name = name,
+                thumbnailUrl = thumbnail,
+                lastUpdateTime = if (
+                    existing == null || existing.name != name || existing.thumbnailUrl != thumbnail ||
+                    existing.isProfile != isProfile
+                ) time else existing.lastUpdateTime,
+                bookmarkedAt = existing?.bookmarkedAt ?: time,
+                isProfile = isProfile,
             )
-            artistQueries.upsert(artist.toDb())
+            if (artist != existing) artistQueries.upsert(artist.toDb())
         }
         "playlists" -> {
             val existing = playlistQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
-            val playlist = (existing ?: PlaylistEntity(
-                id = item.id,
-                name = item.title,
-                browseId = item.id,
-                playlistAuthorsId = item.artists.firstOrNull()?.id,
-                playlistAuthorName = item.artists.firstOrNull()?.name,
-                playlistAuthorAvatarUrl = item.artists.firstOrNull()?.thumbnail,
-                isEditable = item.isEditable,
-                radioEndpointParams = item.radioEndpoint?.params,
-                isLocal = false,
-            )).copy(
-                name = item.title,
-                thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl,
-                lastUpdateTime = time,
-                bookmarkedAt = time,
-                isEditable = item.isEditable,
-                playlistAuthorsId = item.artists.firstOrNull()?.id ?: existing?.playlistAuthorsId,
-                playlistAuthorName = item.artists.firstOrNull()?.name ?: existing?.playlistAuthorName,
-                playlistAuthorAvatarUrl = item.artists.firstOrNull()?.thumbnail
-                    ?: existing?.playlistAuthorAvatarUrl,
-                radioEndpointParams = item.radioEndpoint?.params ?: existing?.radioEndpointParams,
-            )
-            playlistQueries.upsert(playlist.toDb())
+            if (existing?.isLocal != true) {
+                val radioParams = item.radioEndpoint?.params
+                val playlist = (existing ?: PlaylistEntity(
+                    id = item.id,
+                    name = item.title,
+                    browseId = item.id,
+                    playlistAuthorsId = item.artists.firstOrNull()?.id,
+                    playlistAuthorName = item.artists.firstOrNull()?.name,
+                    playlistAuthorAvatarUrl = item.artists.firstOrNull()?.thumbnail,
+                    isEditable = item.isEditable,
+                    radioEndpointParams = item.radioEndpoint?.params,
+                    isLocal = false,
+                )).copy(
+                    name = item.title,
+                    thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl,
+                    lastUpdateTime = if (
+                        existing == null || existing.name != item.title ||
+                        item.thumbnail.isNotBlank() && existing.thumbnailUrl != item.thumbnail ||
+                        radioParams != null && existing.radioEndpointParams != radioParams
+                    ) time else existing.lastUpdateTime,
+                    bookmarkedAt = existing?.bookmarkedAt ?: time,
+                    isEditable = item.isEditable,
+                    playlistAuthorsId = item.artists.firstOrNull()?.id ?: existing?.playlistAuthorsId,
+                    playlistAuthorName = item.artists.firstOrNull()?.name ?: existing?.playlistAuthorName,
+                    playlistAuthorAvatarUrl = item.artists.firstOrNull()?.thumbnail
+                        ?: existing?.playlistAuthorAvatarUrl,
+                    radioEndpointParams = radioParams ?: existing?.radioEndpointParams,
+                )
+                if (playlist != existing) playlistQueries.upsert(playlist.toDb())
+            }
         }
+
         else -> throw IllegalArgumentException("Unsupported library category.")
     }
+}
+
+private fun isGenericIosAlbumTitle(title: String): Boolean {
+    val normalized = title.trim()
+    return normalized.isEmpty() || listOf("Open album", "Открыть альбом", "Album", "Single", "EP")
+        .any { normalized.equals(it, ignoreCase = true) }
 }

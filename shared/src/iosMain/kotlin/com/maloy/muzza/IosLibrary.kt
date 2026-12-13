@@ -28,6 +28,7 @@ private val iosDriver by lazy { DatabaseDriverFactory().createDriver() }
 private val iosDatabase by lazy { MuzzaDatabase(iosDriver) }
 private val iosDatabaseMutex = Mutex()
 private const val IOS_ALBUM_ARTISTS_KEY_PREFIX = "muzza.ios.albumArtists."
+private const val IOS_ALBUM_DETAILS_KEY_PREFIX = "muzza.ios.albumDetailsSynced."
 
 internal fun saveIosAlbumArtists(albumID: String, artists: List<IosArtistMetadata>) {
     if (artists.isEmpty()) return
@@ -41,6 +42,13 @@ private fun savedIosAlbumArtists(albumID: String): List<IosArtistMetadata>? =
     NSUserDefaults.standardUserDefaults
         .stringForKey(IOS_ALBUM_ARTISTS_KEY_PREFIX + albumID)
         ?.let { encoded -> runCatching { iosJson.decodeFromString<List<IosArtistMetadata>>(encoded) }.getOrNull() }
+
+internal fun hasSavedIosAlbumDetails(albumID: String): Boolean =
+    NSUserDefaults.standardUserDefaults.stringForKey(IOS_ALBUM_DETAILS_KEY_PREFIX + albumID) == "1"
+
+internal fun markIosAlbumDetailsSaved(albumID: String) {
+    NSUserDefaults.standardUserDefaults.setObject("1", forKey = IOS_ALBUM_DETAILS_KEY_PREFIX + albumID)
+}
 
 internal class IosDuplicateSongException : IllegalStateException("This song is already in the playlist.")
 
@@ -197,21 +205,23 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
         .filter { it.dateDownload != null }
         .sortedByDescending { it.dateDownload }
         .map { songToIosMediaItem(it.toModel()) }
-    val recent = eventQueries.selectRecent(100).executeAsList()
-        .distinctBy { it.songId }
-        .mapNotNull { event ->
-            songQueries.selectById(event.songId).executeAsOneOrNull()?.toModel()
-                ?.let { songToIosMediaItem(it).copy(playedAt = event.timestamp) }
-        }
     return IosBridgeResponse(
         items = liked,
         playlists = playlists,
         albums = albums,
         artists = artists,
         downloads = downloads,
-        recent = recent,
+        recent = recentHistory(100),
     )
 }
+
+private fun MuzzaDatabase.recentHistory(limit: Long): List<IosMediaItem> =
+    eventQueries.selectRecent(limit).executeAsList()
+        .distinctBy { it.songId }
+        .mapNotNull { event ->
+            songQueries.selectById(event.songId).executeAsOneOrNull()?.toModel()
+                ?.let { songToIosMediaItem(it).copy(playedAt = event.timestamp) }
+        }
 
 internal fun MuzzaDatabase.localPlaylistResponse(id: String): IosBridgeResponse {
     val playlist = playlistQueries.selectById(id).executeAsOneOrNull()
@@ -242,13 +252,7 @@ fun fetchIosLibrary(completion: (String) -> Unit) = iosRequest(completion) {
 
 fun fetchIosHistory(completion: (String) -> Unit) = iosRequest(completion) {
     withIosDatabase { db ->
-        val recent = db.eventQueries.selectRecent(Long.MAX_VALUE).executeAsList()
-            .distinctBy { it.songId }
-            .mapNotNull { event ->
-                db.songQueries.selectById(event.songId).executeAsOneOrNull()?.toModel()
-                    ?.let { songToIosMediaItem(it).copy(playedAt = event.timestamp) }
-            }
-        IosBridgeResponse(recent = recent)
+        IosBridgeResponse(recent = db.recentHistory(Int.MAX_VALUE.toLong()))
     }
 }
 
@@ -331,11 +335,16 @@ fun setIosCollectionSaved(json: String, saved: Boolean, completion: (String) -> 
 fun recordIosPlay(json: String, completion: (String) -> Unit) = iosRequest(completion) {
     val item = iosJson.decodeFromString<IosMediaItem>(json)
     withIosDatabase { db ->
+        val playedAt = now().toString()
         db.transaction {
             db.saveSong(item)
-            db.eventQueries.insert(item.id, now().toString(), 0)
+            db.eventQueries.insert(item.id, playedAt, 0)
         }
-        db.libraryResponse()
+        val recentlyPlayed = db.songQueries.selectById(item.id).executeAsOneOrNull()
+            ?.toModel()
+            ?.let { db.songToIosMediaItem(it).copy(playedAt = playedAt) }
+            ?: throw IllegalStateException("The played song was not saved to the library.")
+        IosBridgeResponse(recent = listOf(recentlyPlayed))
     }
 }
 

@@ -39,16 +39,31 @@ enum MuzzaAccent: String, CaseIterable {
         if UserDefaults.standard.bool(forKey: "muzza.dynamicColorsFromCover"),
            let hex = UserDefaults.standard.string(forKey: "muzza.dominantCoverColor"),
            !hex.isEmpty,
-           let color = Color(hex: hex) {
-            return color
+           let color = Color(hex: hex),
+           let vibrantColor = Self.vibrantCoverColor(color) {
+            return vibrantColor
         }
         return color
+    }
+
+    private static func vibrantCoverColor(_ color: Color) -> Color? {
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard UIColor(color).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha),
+              saturation >= 0.06 else { return nil }
+        return Color(
+            hue: Double(hue),
+            saturation: Double(min(1, max(0.58, saturation * 1.65))),
+            brightness: Double(min(0.58, max(0.48, brightness)))
+        )
     }
 
     var contrastColor: Color {
         let defaults = UserDefaults.standard
         let hasCoverColor = defaults.bool(forKey: "muzza.dynamicColorsFromCover")
-            && Color(hex: defaults.string(forKey: "muzza.dominantCoverColor") ?? "") != nil
+            && Self.vibrantCoverColor(Color(hex: defaults.string(forKey: "muzza.dominantCoverColor") ?? "") ?? .clear) != nil
         if self == .adaptive && !hasCoverColor {
             return Color(uiColor: UIColor { traits in
                 traits.userInterfaceStyle == .dark ? .black : .white
@@ -56,14 +71,15 @@ enum MuzzaAccent: String, CaseIterable {
         }
 
         let rgb: (Double, Double, Double)
-        if hasCoverColor,
-           let rawHex = defaults.string(forKey: "muzza.dominantCoverColor"),
-           let value = UInt64(rawHex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted), radix: 16) {
-            rgb = (
-                Double((value >> 16) & 0xFF) / 255,
-                Double((value >> 8) & 0xFF) / 255,
-                Double(value & 0xFF) / 255
-            )
+        if hasCoverColor {
+            let accent = effectiveColor
+            let uiColor = UIColor(accent)
+            var red: CGFloat = 0
+            var green: CGFloat = 0
+            var blue: CGFloat = 0
+            var alpha: CGFloat = 0
+            uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            rgb = (Double(red), Double(green), Double(blue))
         } else {
             switch self {
             case .coral: rgb = (237.0 / 255, 85.0 / 255, 100.0 / 255)
@@ -79,7 +95,7 @@ enum MuzzaAccent: String, CaseIterable {
             component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
         }
         let luminance = 0.2126 * linear(rgb.0) + 0.7152 * linear(rgb.1) + 0.0722 * linear(rgb.2)
-        return luminance > 0.45 ? .black : .white
+        return luminance > 0.179 ? .black : .white
     }
 
     static func selection(rawValue: String) -> MuzzaAccent {
@@ -164,10 +180,11 @@ struct ContentView: View {
     @AppStorage("muzza.dominantCoverColor") private var dominantCoverColor = ""
 
     private var accentTint: Color {
-        if dynamicColorsFromCover, let dynamicColor = Color(hex: dominantCoverColor) {
-            return dynamicColor
+        let selection = MuzzaAccent.selection(rawValue: accentColor)
+        if dynamicColorsFromCover, Color(hex: dominantCoverColor) != nil {
+            return selection.effectiveColor
         }
-        return MuzzaAccent.selection(rawValue: accentColor).effectiveColor
+        return selection.color
     }
 
     var body: some View {
@@ -314,6 +331,9 @@ private struct MuzzaHomeView: View {
     @State private var chips: [MuzzaHomeChip] = []
     @State private var recentActivity: [MuzzaLiveItem] = []
     @State private var similar: [MuzzaLiveSection] = []
+    @State private var visibleSimilarSections: [MuzzaLiveSection] = []
+    @State private var visibleSections: [MuzzaLiveSection] = []
+    @State private var speedDialItems: [MuzzaLiveItem] = []
     @State private var quickPicksItems: [MuzzaLiveItem] = []
     @State private var forgottenFavoritesItems: [MuzzaLiveItem] = []
     @State private var dailyDiscoverItems: [MuzzaLiveItem] = []
@@ -345,45 +365,62 @@ private struct MuzzaHomeView: View {
 
     private func homeItemKey(_ item: MuzzaLiveItem) -> String { "\(item.kind):\(item.id)" }
     private func homeSectionKey(_ section: MuzzaLiveSection) -> String {
-        "\(section.title)\u{1F}\(section.moreItem.map(homeItemKey) ?? "")"
+        if let sourceKey = section.sourceKey {
+            return sourceKey
+        }
+        if let target = section.moreItem {
+            return "browse:\(target.id):\(target.params ?? "")"
+        }
+        let itemSignature = section.items.map(homeItemKey).joined(separator: "\u{1E}")
+        return "\(section.title)\u{1F}items:\(itemSignature)"
     }
 
-    // Blocks above the feed (forgotten/daily/community, then similar) win: items already
-    // shown there are dropped from later blocks, and repeats across feed pages/sections
-    // are dropped too. Section identity includes its navigation target when available.
+    // Blocks above the feed (forgotten/daily/community, then similar) win over repeated
+    // feed items. Within a block, only repeated items in the same logical section merge.
     private func dedupHomeSections(
         _ input: [MuzzaLiveSection], excluding excluded: Set<String>
     ) -> [MuzzaLiveSection] {
-        var seen = excluded
         return mergeSections([], input).compactMap { section in
-            let items = section.items.filter { seen.insert(homeItemKey($0)).inserted }
+            var seen = Set<String>()
+            let items = section.items.filter {
+                !excluded.contains(homeItemKey($0)) && seen.insert(homeItemKey($0)).inserted
+            }
             guard !items.isEmpty else { return nil }
-            return MuzzaLiveSection(title: section.title, items: items, moreItem: section.moreItem)
+            return MuzzaLiveSection(
+                title: section.title,
+                items: items,
+                moreItem: section.moreItem,
+                sourceKey: section.sourceKey
+            )
         }
     }
 
-    private var visibleSimilarSections: [MuzzaLiveSection] {
+    private func refreshHomeSections() {
+        guard selectedParams == nil else {
+            visibleSimilarSections = []
+            visibleSections = dedupHomeSections(sections, excluding: [])
+            refreshSpeedDialItems()
+            return
+        }
         let similarKeys = Set(similar.map(homeSectionKey))
         let matchingFeedSections = sections.filter { similarKeys.contains(homeSectionKey($0)) }
-        return dedupHomeSections(
+        visibleSimilarSections = dedupHomeSections(
             mergeSections(similar, matchingFeedSections),
             excluding: Set((forgottenFavoritesItems + dailyDiscoverItems + communityPlaylistItems).map(homeItemKey))
         )
-    }
 
-    private var visibleSections: [MuzzaLiveSection] {
-        let similarKeys = Set(similar.map(homeSectionKey))
         var excluded = Set((forgottenFavoritesItems + dailyDiscoverItems + communityPlaylistItems).map(homeItemKey))
         for section in visibleSimilarSections {
             excluded.formUnion(section.items.map(homeItemKey))
         }
-        return dedupHomeSections(
+        visibleSections = dedupHomeSections(
             sections.filter { !similarKeys.contains(homeSectionKey($0)) },
             excluding: excluded
         )
+        refreshSpeedDialItems()
     }
 
-    private var speedDialItems: [MuzzaLiveItem] {
+    private func refreshSpeedDialItems() {
         // Mirrors Android: API items plus a "keep listening" mix of library songs, albums, playlists and artists.
         let kinds = ["song", "album", "playlist", "artist"]
         // Android Speed dial filler: quick picks first, then API items and the local mix.
@@ -402,7 +439,7 @@ private struct MuzzaHomeView: View {
             if index < mix.count { pool.append(mix[index]) }
         }
         var seen = Set<String>()
-        return pool.filter { seen.insert("\($0.kind):\($0.id)").inserted }.prefix(26).map { $0 }
+        speedDialItems = pool.filter { seen.insert("\($0.kind):\($0.id)").inserted }.prefix(26).map { $0 }
     }
 
     var body: some View {
@@ -501,34 +538,64 @@ private struct MuzzaHomeView: View {
             .task(id: "\(hideExplicit)-\(selectedParams ?? "")") {
                 if sections.isEmpty || loadedParams != selectedParams || loadedExplicit != hideExplicit { await reload() }
             }
+            .onChange(of: selectedParams) { _ in
+                requestID = UUID()
+                sections = []
+                continuation = nil
+                loadedContinuations.removeAll()
+                loadedParams = nil
+                isLoading = true
+                isLoadingMore = false
+                pageError = nil
+                similar = []
+                recentActivity = []
+                forgottenFavoritesItems = []
+                dailyDiscoverItems = []
+                communityPlaylistItems = []
+                refreshHomeSections()
+            }
             .onChange(of: account.profile?.name) { _ in Task { await reload() } }
+            .onChange(of: playback.recent) { _ in refreshSpeedDialItems() }
+            .onChange(of: playback.albums) { _ in refreshSpeedDialItems() }
+            .onChange(of: playback.playlists) { _ in refreshSpeedDialItems() }
+            .onChange(of: playback.artists) { _ in refreshSpeedDialItems() }
         }
     }
 
     private func reload() async {
         let id = UUID()
+        let params = selectedParams
+        let explicit = hideExplicit
         requestID = id
         isLoading = true
         loadError = nil
         pageError = nil
         defer { if requestID == id { isLoading = false } }
         do {
-            let response = try await MuzzaAPI.home(hideExplicit: hideExplicit, params: selectedParams, continuation: nil)
-            guard !Task.isCancelled, requestID == id else { return }
+            let response = try await MuzzaAPI.home(hideExplicit: explicit, params: params, continuation: nil)
+            guard !Task.isCancelled, requestID == id, selectedParams == params, hideExplicit == explicit else { return }
             sections = dedupSections(response.sections)
             chips = response.chips
             continuation = response.continuation
             loadedContinuations.removeAll()
-            loadedParams = selectedParams
-            loadedExplicit = hideExplicit
-            if selectedParams == nil {
-                if account.profile != nil, let r = try? await MuzzaAPI.recentActivity(hideExplicit: hideExplicit) {
+            loadedParams = params
+            loadedExplicit = explicit
+            refreshHomeSections()
+            if params == nil {
+                if account.profile != nil, let r = try? await MuzzaAPI.recentActivity(hideExplicit: explicit) {
+                    guard !Task.isCancelled, requestID == id, selectedParams == params else { return }
                     recentActivity = r.items
                 }
-                if let r = try? await MuzzaAPI.similar(hideExplicit: hideExplicit) { similar = r.sections }
+                guard !Task.isCancelled, requestID == id, selectedParams == params else { return }
+                if let r = try? await MuzzaAPI.similar(hideExplicit: explicit) {
+                    guard !Task.isCancelled, requestID == id, selectedParams == params else { return }
+                    similar = r.sections
+                    refreshHomeSections()
+                }
+                guard !Task.isCancelled, requestID == id, selectedParams == params else { return }
                 // Android loads daily discover / community playlists in parallel after the
                 // main feed; keep them off the reload path the same way.
-                Task { await loadHomeExtras(request: id) }
+                Task { await loadHomeExtras(request: id, hideExplicit: explicit) }
             }
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
@@ -538,7 +605,7 @@ private struct MuzzaHomeView: View {
 
     // Android HomeViewModel extras: quick picks (Speed dial filler), forgotten favorites,
     // daily discover and community playlists.
-    private func loadHomeExtras(request: UUID) async {
+    private func loadHomeExtras(request: UUID, hideExplicit: Bool) async {
         async let quickPicksResult = try? MuzzaAPI.quickPicks(hideExplicit: hideExplicit)
         async let forgottenResult = try? MuzzaAPI.forgottenFavorites(hideExplicit: hideExplicit)
         async let dailyResult = try? MuzzaAPI.dailyDiscover(hideExplicit: hideExplicit)
@@ -547,11 +614,13 @@ private struct MuzzaHomeView: View {
         let forgotten = await forgottenResult
         let daily = await dailyResult
         let community = await communityResult
-        guard !Task.isCancelled, requestID == request, selectedParams == nil else { return }
+        guard !Task.isCancelled, requestID == request, selectedParams == nil,
+              self.hideExplicit == hideExplicit else { return }
         if let quickPicks { quickPicksItems = quickPicks.items }
         if let forgotten { forgottenFavoritesItems = forgotten.items }
         if let daily { dailyDiscoverItems = daily.items }
         if let community { communityPlaylistItems = community.items }
+        refreshHomeSections()
     }
 
     // Android loadMoreYouTubeItems: append the next page as returned, guarded against
@@ -559,14 +628,17 @@ private struct MuzzaHomeView: View {
     private func loadMore() async {
         guard !isLoading, !isLoadingMore, let token = continuation, !loadedContinuations.contains(token) else { return }
         let id = requestID
+        let params = selectedParams
+        let explicit = hideExplicit
         isLoadingMore = true
         pageError = nil
         defer { if requestID == id { isLoadingMore = false } }
         do {
-            let response = try await MuzzaAPI.home(hideExplicit: hideExplicit, params: selectedParams, continuation: token)
-            guard !Task.isCancelled, requestID == id else { return }
+            let response = try await MuzzaAPI.home(hideExplicit: explicit, params: params, continuation: token)
+            guard !Task.isCancelled, requestID == id, selectedParams == params, hideExplicit == explicit else { return }
             loadedContinuations.insert(token)
             mergeLoadedSections(response.sections)
+            refreshHomeSections()
             if response.continuation == token || response.continuation.map({ loadedContinuations.contains($0) }) == true {
                 pageError = "YouTube returned an invalid continuation."
                 continuation = nil
@@ -605,13 +677,19 @@ private struct MuzzaHomeView: View {
                 result[index] = MuzzaLiveSection(
                     title: current.title,
                     items: items,
-                    moreItem: section.moreItem ?? current.moreItem
+                    moreItem: section.moreItem ?? current.moreItem,
+                    sourceKey: current.sourceKey ?? section.sourceKey
                 )
             } else {
                 var seen = Set<String>()
                 let items = section.items.filter { seen.insert(homeItemKey($0)).inserted }
                 indicesByKey[key] = result.count
-                result.append(MuzzaLiveSection(title: section.title, items: items, moreItem: section.moreItem))
+                result.append(MuzzaLiveSection(
+                    title: section.title,
+                    items: items,
+                    moreItem: section.moreItem,
+                    sourceKey: section.sourceKey
+                ))
             }
         }
         return result

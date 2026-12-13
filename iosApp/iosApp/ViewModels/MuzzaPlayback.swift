@@ -1,6 +1,4 @@
 import AVFoundation
-import CoreImage
-import CoreImage.CIFilterBuiltins
 import Foundation
 import MediaPlayer
 import SwiftUI
@@ -9,6 +7,79 @@ import UIKit
 private struct MuzzaSilenceRange {
     let start: Double
     let end: Double
+}
+
+struct MuzzaCoverPalette: Equatable, Sendable {
+    let seedHex: String
+    let secondaryHex: String
+}
+
+private struct MuzzaDecodedArtwork: @unchecked Sendable {
+    let image: UIImage
+    let palette: MuzzaCoverPalette?
+}
+
+private struct MuzzaArtworkRGB: Sendable {
+    let red: Double
+    let green: Double
+    let blue: Double
+
+    var brightness: Double { max(red, green, blue) }
+
+    var saturation: Double {
+        let minimum = min(red, green, blue)
+        return brightness == 0 ? 0 : (brightness - minimum) / brightness
+    }
+
+    var hue: Double {
+        let minimum = min(red, green, blue)
+        let delta = brightness - minimum
+        guard delta > 0 else { return 0 }
+        let value: Double
+        if brightness == red {
+            value = (green - blue) / delta
+        } else if brightness == green {
+            value = 2 + (blue - red) / delta
+        } else {
+            value = 4 + (red - green) / delta
+        }
+        return (value / 6).truncatingRemainder(dividingBy: 1) + (value < 0 ? 1 : 0)
+    }
+
+    var hex: String {
+        String(
+            format: "%02X%02X%02X",
+            Int((red * 255).rounded()),
+            Int((green * 255).rounded()),
+            Int((blue * 255).rounded())
+        )
+    }
+}
+
+private struct MuzzaArtworkSwatch {
+    var count = 0
+    var red = 0
+    var green = 0
+    var blue = 0
+
+    mutating func add(red: Int, green: Int, blue: Int) {
+        count += 1
+        self.red += red
+        self.green += green
+        self.blue += blue
+    }
+
+    var color: MuzzaArtworkRGB {
+        MuzzaArtworkRGB(
+            red: Double(red) / Double(count * 255),
+            green: Double(green) / Double(count * 255),
+            blue: Double(blue) / Double(count * 255)
+        )
+    }
+
+    var score: Double {
+        Double(count) * (0.25 + color.saturation * 1.6)
+    }
 }
 
 // Decodes a local/cached audio file and returns silent ranges of at least 2 seconds
@@ -110,6 +181,7 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     @Published private(set) var current: MuzzaLiveItem?
+    @Published private(set) var coverPalette: MuzzaCoverPalette?
     @Published private(set) var isPlaying = false
     @Published private(set) var isLoadingAudio = false
     let progress = MuzzaPlaybackProgress()
@@ -198,13 +270,13 @@ final class MuzzaPlayback: ObservableObject {
     private var audioRouteObserver: NSObjectProtocol?
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private static let nowPlayingArtworkCache = NSCache<NSString, UIImage>()
-    private static let artworkColorContext = CIContext(options: [.cacheIntermediates: false])
     private static let playEventsKey = "muzza.playEvents"
     private var nowPlayingArtworkTask: Task<Void, Never>?
+    private var coverPaletteTask: Task<Void, Never>?
     private var nowPlayingArtworkKey: String?
     private var loadedNowPlayingArtworkKey: String?
     private var nowPlayingArtworkImage: UIImage?
-    private var dynamicAccentArtworkKey: String?
+    private var coverPaletteArtworkKey: String?
     private var prefetchedTrackID: String?
     private var prefetchedQueueRevision = -1
     private var prefetchedResourceLoader: MuzzaResourceLoader?
@@ -303,7 +375,7 @@ final class MuzzaPlayback: ObservableObject {
         ) != nil || hasRadioContinuation || isLoadingRadio
     }
 
-    func refreshLibrary() async {
+    func refreshLibrary(forceRemoteSync: Bool = false) async {
         guard !isLibraryLoading else { return }
         isLibraryLoading = true
         libraryError = nil
@@ -326,28 +398,32 @@ final class MuzzaPlayback: ObservableObject {
                 applyLibrary(response, includeRecent: recentAtStart == recentRevision)
             }
             libraryLoaded = true
-            if hasSignedInAccount,
-               UserDefaults.standard.object(forKey: "muzza.syncLikes") as? Bool ?? true {
+            var syncedResponse: MuzzaLiveResponse?
+            let syncLikes = hasSignedInAccount
+                && (UserDefaults.standard.object(forKey: "muzza.syncLikes") as? Bool ?? true)
+                && shouldSyncRemoteLibrary(key: "muzza.lastRemoteLikesSync", force: forceRemoteSync)
+            if syncLikes {
                 do {
-                    let synced = try await MuzzaAPI.syncRemoteLikes()
-                    if revision == libraryRevision {
-                        applyLibrary(synced, includeRecent: recentAtStart == recentRevision)
-                    }
+                    syncedResponse = try await MuzzaAPI.syncRemoteLikes()
+                    UserDefaults.standard.set(Date(), forKey: "muzza.lastRemoteLikesSync")
                 } catch {
                     // Keep the locally cached library available if remote likes cannot be reached.
                 }
             }
             if hasSignedInAccount {
-                do {
-                    let synced = try await MuzzaAPI.syncRemoteCollections()
-                    if revision == libraryRevision {
-                        applyLibrary(synced, includeRecent: recentAtStart == recentRevision)
-                    }
-                } catch {
-                    if revision == libraryRevision {
-                        libraryError = error.localizedDescription
+                if shouldSyncRemoteLibrary(key: "muzza.lastRemoteCollectionsSync", force: forceRemoteSync) {
+                    do {
+                        syncedResponse = try await MuzzaAPI.syncRemoteCollections()
+                        UserDefaults.standard.set(Date(), forKey: "muzza.lastRemoteCollectionsSync")
+                    } catch {
+                        if revision == libraryRevision {
+                            libraryError = error.localizedDescription
+                        }
                     }
                 }
+            }
+            if revision == libraryRevision, let syncedResponse {
+                applyLibrary(syncedResponse, includeRecent: recentAtStart == recentRevision)
             }
         } catch {
             libraryError = error.localizedDescription
@@ -895,59 +971,77 @@ final class MuzzaPlayback: ObservableObject {
         }
     }
 
-    private var creatorCache: [String: String] {
-        get { UserDefaults.standard.dictionary(forKey: "muzza.creatorCache") as? [String: String] ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: "muzza.creatorCache") }
-    }
-    private var creatorLookups = Set<String>()
-
     private func withCreators(_ items: [MuzzaLiveItem]) -> [MuzzaLiveItem] {
-        let cache = creatorCache
-        return items.map { item in
+        items.map { item in
             guard ["album", "playlist"].contains(item.kind), item.hasGenericSubtitle else { return item }
             if let names = item.artists?.map(\.name).filter({ !$0.isEmpty }), !names.isEmpty {
                 return item.withSubtitle(names.joined(separator: ", "))
             }
-            return cache["\(item.kind):\(item.id)"].map(item.withSubtitle) ?? item
+            return item
         }
     }
 
-    // Fills in creator names that the library database doesn't have yet, one collection at a time.
-    private func resolveMissingCreators() {
-        let missing = (albums + playlists).filter {
-            ["album", "playlist"].contains($0.kind) && $0.hasGenericSubtitle
-                && !creatorLookups.contains("\($0.kind):\($0.id)")
-        }
-        guard !missing.isEmpty else { return }
-        Task { [weak self] in
-            for item in missing.prefix(30) {
-                guard let self else { return }
-                let key = "\(item.kind):\(item.id)"
-                self.creatorLookups.insert(key)
-                guard let response = try? await MuzzaAPI.collection(MuzzaCollectionRoute(item: item), hideExplicit: false),
-                      let collection = response.collection else { continue }
-                var name = collection.artists?.map(\.name).filter { !$0.isEmpty }.joined(separator: ", ") ?? ""
-                if name.isEmpty, !collection.hasGenericSubtitle { name = collection.subtitle }
-                guard !name.isEmpty else { continue }
-                var cache = self.creatorCache
-                cache[key] = name
-                self.creatorCache = cache
-                self.albums = self.withCreators(self.albums)
-                self.playlists = self.withCreators(self.playlists)
-            }
-        }
+    private func shouldSyncRemoteLibrary(key: String, force: Bool) -> Bool {
+        guard !force,
+              let lastSync = UserDefaults.standard.object(forKey: key) as? Date else { return true }
+        return Date().timeIntervalSince(lastSync) >= 5 * 60
+    }
+
+    private func resetRemoteSyncTimestamps() {
+        UserDefaults.standard.removeObject(forKey: "muzza.lastRemoteLikesSync")
+        UserDefaults.standard.removeObject(forKey: "muzza.lastRemoteCollectionsSync")
     }
 
     private func applyLibrary(_ response: MuzzaLiveResponse, includeRecent: Bool) {
-        liked = response.items
-        playlists = withCreators(response.playlists).map { $0.withEditable(true) }
-        albums = withCreators(response.albums)
-        defer { resolveMissingCreators() }
-        artists = response.artists
-        downloads = response.downloads
-        if includeRecent { recent = response.recent }
+        var changed = false
+        let nextPlaylists = withCreators(response.playlists).map { $0.withEditable(true) }
+        let nextAlbums = withCreators(response.albums)
+        if liked != response.items {
+            liked = response.items
+            changed = true
+        }
+        if playlists != nextPlaylists {
+            playlists = nextPlaylists
+            changed = true
+        }
+        if albums != nextAlbums {
+            albums = nextAlbums
+            changed = true
+        }
+        if artists != response.artists {
+            artists = response.artists
+            changed = true
+        }
+        if downloads != response.downloads {
+            downloads = response.downloads
+            changed = true
+        }
+        if includeRecent, recent != response.recent {
+            recent = response.recent
+            changed = true
+        }
         libraryError = nil
-        libraryChangeToken += 1
+        if changed { libraryChangeToken += 1 }
+    }
+
+    private func mergeRecent(_ incoming: [MuzzaLiveItem]) {
+        guard !incoming.isEmpty else { return }
+        var itemsByID = recent.reduce(into: [String: MuzzaLiveItem]()) { result, item in
+            result[item.id] = item
+        }
+        for item in incoming {
+            if let current = itemsByID[item.id],
+               (current.playedAt ?? "") >= (item.playedAt ?? "") {
+                continue
+            }
+            itemsByID[item.id] = item
+        }
+        let updated = Array(
+            itemsByID.values
+                .sorted { ($0.playedAt ?? "") > ($1.playedAt ?? "") }
+                .prefix(100)
+        )
+        if recent != updated { recent = updated }
     }
 
     func play(
@@ -1722,6 +1816,7 @@ final class MuzzaPlayback: ObservableObject {
         cancelRadio()
         stopCurrentItem()
         hasSignedInAccount = false
+        resetRemoteSyncTimestamps()
         likeOverrides.removeAll()
         persistQueue()
         updateNowPlaying()
@@ -1753,6 +1848,7 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     func accountDidChange(isSignedIn: Bool) {
+        if hasSignedInAccount != isSignedIn { resetRemoteSyncTimestamps() }
         hasSignedInAccount = isSignedIn
         likeOverrides.removeAll()
     }
@@ -2173,11 +2269,10 @@ final class MuzzaPlayback: ObservableObject {
         }
         if MuzzaLocalLibrary.isLocal(item) { return }
         recentRevision += 1
-        let revision = recentRevision
         Task {
             do {
                 let response = try await MuzzaAPI.recordPlay(item)
-                if revision == recentRevision { recent = response.recent }
+                mergeRecent(response.recent)
             } catch {
                 libraryError = error.localizedDescription
                 message = "Could not save listening history: \(error.localizedDescription)"
@@ -2233,6 +2328,7 @@ final class MuzzaPlayback: ObservableObject {
         guard let current else {
             nowPlayingArtworkTask?.cancel()
             nowPlayingArtworkTask = nil
+            clearCoverPalette()
             nowPlayingArtworkKey = nil
             loadedNowPlayingArtworkKey = nil
             nowPlayingArtworkImage = nil
@@ -2255,7 +2351,6 @@ final class MuzzaPlayback: ObservableObject {
                 loadedNowPlayingArtworkKey = artworkKey
                 nowPlayingArtworkImage = image
                 info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-                if let artworkKey { updateDynamicAccentColor(from: image, key: artworkKey) }
             }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -2266,6 +2361,7 @@ final class MuzzaPlayback: ObservableObject {
         guard let url, url.scheme?.lowercased() == "https", let key else {
             nowPlayingArtworkTask?.cancel()
             nowPlayingArtworkTask = nil
+            clearCoverPalette()
             nowPlayingArtworkKey = nil
             loadedNowPlayingArtworkKey = nil
             nowPlayingArtworkImage = nil
@@ -2274,10 +2370,13 @@ final class MuzzaPlayback: ObservableObject {
         guard nowPlayingArtworkKey != key else { return }
         nowPlayingArtworkKey = key
         nowPlayingArtworkTask?.cancel()
+        if coverPaletteArtworkKey != key {
+            clearCoverPalette()
+        }
         if let cached = Self.nowPlayingArtworkCache.object(forKey: url.absoluteString as NSString) {
             loadedNowPlayingArtworkKey = key
             nowPlayingArtworkImage = cached
-            updateDynamicAccentColor(from: cached, key: key)
+            updateCoverPalette(from: cached, key: key, itemID: item.id)
             var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -2288,12 +2387,28 @@ final class MuzzaPlayback: ObservableObject {
                 let (data, _) = try await URLSession.shared.data(from: url)
                 guard !Task.isCancelled,
                       self.current?.id == item.id,
+                      self.nowPlayingArtworkKey == key else { return }
+                let decoding = Task.detached(priority: .utility) { () -> MuzzaDecodedArtwork? in
+                    guard let image = UIImage(data: data) else { return nil }
+                    guard !Task.isCancelled else { return nil }
+                    return MuzzaDecodedArtwork(
+                        image: image,
+                        palette: image.cgImage.flatMap { Self.extractArtworkPalette(from: $0) }
+                    )
+                }
+                let decoded = await withTaskCancellationHandler(
+                    operation: { await decoding.value },
+                    onCancel: { decoding.cancel() }
+                )
+                guard !Task.isCancelled,
+                      self.current?.id == item.id,
                       self.nowPlayingArtworkKey == key,
-                      let image = UIImage(data: data) else { return }
+                      let decoded else { return }
+                let image = decoded.image
                 Self.nowPlayingArtworkCache.setObject(image, forKey: url.absoluteString as NSString)
                 self.loadedNowPlayingArtworkKey = key
                 self.nowPlayingArtworkImage = image
-                self.updateDynamicAccentColor(from: image, key: key)
+                self.setCoverPalette(decoded.palette, key: key, itemID: item.id)
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                 info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -2303,39 +2418,105 @@ final class MuzzaPlayback: ObservableObject {
 
     func refreshDynamicAccentColor() {
         guard UserDefaults.standard.bool(forKey: "muzza.dynamicColorsFromCover"),
-              let image = nowPlayingArtworkImage,
-              let key = loadedNowPlayingArtworkKey else { return }
-        dynamicAccentArtworkKey = nil
-        updateDynamicAccentColor(from: image, key: key)
+              let palette = coverPalette,
+              let key = coverPaletteArtworkKey,
+              let currentID = current?.id else { return }
+        setCoverPalette(palette, key: key, itemID: currentID)
     }
 
-    private func updateDynamicAccentColor(from image: UIImage, key: String) {
+    private func updateCoverPalette(from image: UIImage, key: String, itemID: String) {
+        guard coverPaletteArtworkKey != key, let cgImage = image.cgImage else { return }
+        coverPaletteArtworkKey = key
+        coverPaletteTask?.cancel()
+        coverPaletteTask = Task.detached(priority: .utility) { [weak self] in
+            let palette = Self.extractArtworkPalette(from: cgImage)
+            await MainActor.run {
+                guard let self,
+                      !Task.isCancelled,
+                      self.current?.id == itemID,
+                      self.loadedNowPlayingArtworkKey == key,
+                      self.nowPlayingArtworkKey == key else { return }
+                self.setCoverPalette(palette, key: key, itemID: itemID)
+            }
+        }
+    }
+
+    private func clearCoverPalette() {
+        coverPaletteTask?.cancel()
+        coverPaletteTask = nil
+        coverPaletteArtworkKey = nil
+        coverPalette = nil
         let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: "muzza.dynamicColorsFromCover"),
-              dynamicAccentArtworkKey != key,
-              let input = CIImage(image: image) else { return }
+        defaults.removeObject(forKey: "muzza.dominantCoverColor")
+        defaults.removeObject(forKey: "muzza.secondaryCoverColor")
+    }
 
-        let filter = CIFilter.areaAverage()
-        filter.inputImage = input
-        filter.extent = input.extent
-        guard let output = filter.outputImage else { return }
+    private func setCoverPalette(_ palette: MuzzaCoverPalette?, key: String, itemID: String) {
+        guard current?.id == itemID,
+              loadedNowPlayingArtworkKey == key,
+              nowPlayingArtworkKey == key else { return }
+        coverPaletteArtworkKey = key
+        coverPalette = palette
+        let defaults = UserDefaults.standard
+        if let palette {
+            defaults.set(palette.seedHex, forKey: "muzza.dominantCoverColor")
+            defaults.set(palette.secondaryHex, forKey: "muzza.secondaryCoverColor")
+        } else {
+            defaults.removeObject(forKey: "muzza.dominantCoverColor")
+            defaults.removeObject(forKey: "muzza.secondaryCoverColor")
+        }
+    }
 
-        var pixel = [UInt8](repeating: 0, count: 4)
-        pixel.withUnsafeMutableBytes { bytes in
-            guard let baseAddress = bytes.baseAddress else { return }
-            Self.artworkColorContext.render(
-                output,
-                toBitmap: baseAddress,
-                rowBytes: 4,
-                bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                format: .RGBA8,
-                colorSpace: CGColorSpaceCreateDeviceRGB()
+    nonisolated private static func extractArtworkPalette(from image: CGImage) -> MuzzaCoverPalette? {
+        let width = 32
+        let height = 32
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let buckets = pixels.withUnsafeMutableBytes { buffer -> [Int: MuzzaArtworkSwatch]? in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            ) else { return nil }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+            var buckets: [Int: MuzzaArtworkSwatch] = [:]
+            for offset in stride(from: 0, to: buffer.count, by: 4) {
+                let alpha = Int(buffer[offset + 3])
+                guard alpha > 16 else { continue }
+                let red = Int(buffer[offset])
+                let green = Int(buffer[offset + 1])
+                let blue = Int(buffer[offset + 2])
+                let color = MuzzaArtworkRGB(
+                    red: Double(red) / 255,
+                    green: Double(green) / 255,
+                    blue: Double(blue) / 255
+                )
+                guard color.brightness > 0.08, color.brightness < 0.98 else { continue }
+                let key = ((red >> 4) << 8) | ((green >> 4) << 4) | (blue >> 4)
+                buckets[key, default: MuzzaArtworkSwatch()].add(red: red, green: green, blue: blue)
+            }
+            return buckets
+        }
+        guard let buckets, !buckets.isEmpty else { return nil }
+        let candidates = buckets.values.sorted { $0.score > $1.score }.map(\.color)
+        guard var seed = candidates.first else { return nil }
+        if seed.saturation < 0.12 {
+            seed = MuzzaArtworkRGB(
+                red: Double(0xED) / 255,
+                green: Double(0x55) / 255,
+                blue: Double(0x64) / 255
             )
         }
-        guard pixel[3] > 0 else { return }
-        let hex = String(format: "%02X%02X%02X", pixel[0], pixel[1], pixel[2])
-        defaults.set(hex, forKey: "muzza.dominantCoverColor")
-        dynamicAccentArtworkKey = key
+        let secondary = candidates.first {
+            let hueDistance = abs(seed.hue - $0.hue)
+            return min(hueDistance, 1 - hueDistance) > 0.08 && $0.saturation > 0.12
+        } ?? candidates.dropFirst().first ?? seed
+        return MuzzaCoverPalette(seedHex: seed.hex, secondaryHex: secondary.hex)
     }
 
     private var queuePersistenceEnabled: Bool {

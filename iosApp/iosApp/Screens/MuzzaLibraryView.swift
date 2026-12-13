@@ -269,10 +269,10 @@ private struct MuzzaLibraryCategoryView: View {
                     if playback.isLibraryLoading && !playback.libraryLoaded {
                         MuzzaSongRowsSkeleton(count: 6)
                     } else if let error = playback.libraryError, !playback.libraryLoaded {
-                        MuzzaErrorView(message: error) { Task { await playback.refreshLibrary() } }
+                        MuzzaErrorView(message: error) { Task { await playback.refreshLibrary(forceRemoteSync: true) } }
                     } else {
                         if let error = playback.libraryError {
-                            MuzzaErrorView(message: error) { Task { await playback.refreshLibrary() } }
+                            MuzzaErrorView(message: error) { Task { await playback.refreshLibrary(forceRemoteSync: true) } }
                         }
                         categoryContent
                     }
@@ -316,7 +316,7 @@ private struct MuzzaLibraryCategoryView: View {
                 if category == .history {
                     await loadHistory()
                 } else {
-                    await playback.refreshLibrary()
+                    await playback.refreshLibrary(forceRemoteSync: true)
                 }
             }
             .task(id: category) {
@@ -822,15 +822,15 @@ struct MuzzaLibraryView: View {
 
     var body: some View {
         NavigationStack {
-            MuzzaCollapsingScrollView(title: "Library", playback: playback, account: account, search: { showSearch = true }, settings: { showSettings = true }, onRefresh: { await playback.refreshLibrary() }) {
+            MuzzaCollapsingScrollView(title: "Library", playback: playback, account: account, search: { showSearch = true }, settings: { showSettings = true }, onRefresh: { await playback.refreshLibrary(forceRemoteSync: true) }) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if playback.isLibraryLoading && !playback.libraryLoaded {
                         MuzzaLibrarySkeleton().padding(.horizontal, 16)
                     } else if let error = playback.libraryError, !playback.libraryLoaded {
-                        MuzzaErrorView(message: error) { Task { await playback.refreshLibrary() } }
+                        MuzzaErrorView(message: error) { Task { await playback.refreshLibrary(forceRemoteSync: true) } }
                     } else {
                         if let error = playback.libraryError {
-                            MuzzaErrorView(message: error) { Task { await playback.refreshLibrary() } }
+                            MuzzaErrorView(message: error) { Task { await playback.refreshLibrary(forceRemoteSync: true) } }
                         }
                         likedCard
                         if liked.count > 3 { recentlyAdded }
@@ -847,8 +847,10 @@ struct MuzzaLibraryView: View {
             .navigationDestination(for: MuzzaLibraryCategory.self) {
                 MuzzaLibraryCategoryView(category: $0, playback: playback, account: account)
             }
-            .task(id: playback.libraryChangeToken) {
-                likedInfo = try? await MuzzaAPI.collection(likedRoute, hideExplicit: false).collection
+            .task {
+                if likedInfo == nil {
+                    likedInfo = try? await MuzzaAPI.collection(likedRoute, hideExplicit: false).collection
+                }
             }
         }
     }

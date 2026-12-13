@@ -5,59 +5,81 @@ import UniformTypeIdentifiers
 import UIKit
 import UserNotifications
 
-private struct MuzzaAlbumArtGradient: View {
-    let artworkURL: String
-    @State private var colors = [Color(.secondarySystemBackground), Color(.systemBackground)]
+private struct MuzzaPlayerCoverPalette {
+    let gradientColors: [Color]
+    let accent: Color
+    let foreground: Color
+    let secondaryForeground: Color
+    let container: Color
 
-    var body: some View {
-        LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
-            .ignoresSafeArea()
-            .task(id: artworkURL) {
-                colors = [Color(.secondarySystemBackground), Color(.systemBackground)]
-                if let palette = await Self.palette(from: artworkURL) {
-                    guard !Task.isCancelled else { return }
-                    colors = palette
-                }
-            }
+    static var neutral: MuzzaPlayerCoverPalette {
+        MuzzaPlayerCoverPalette(
+            gradientColors: [Color(.secondarySystemBackground), Color(.systemBackground)],
+            accent: MuzzaAccent.stored.effectiveColor,
+            foreground: .primary,
+            secondaryForeground: .secondary,
+            container: Color(.secondarySystemFill)
+        )
     }
 
-    private static func palette(from artworkURL: String) async -> [Color]? {
-        let rawURL = artworkURL.hasPrefix("//") ? "https:\(artworkURL)" : artworkURL
-        guard var components = URLComponents(string: rawURL),
-              ["http", "https"].contains(components.scheme?.lowercased() ?? "") else { return nil }
-        components.scheme = "https"
-        guard let url = components.url else { return nil }
+    private init(
+        gradientColors: [Color],
+        accent: Color,
+        foreground: Color,
+        secondaryForeground: Color,
+        container: Color
+    ) {
+        self.gradientColors = gradientColors
+        self.accent = accent
+        self.foreground = foreground
+        self.secondaryForeground = secondaryForeground
+        self.container = container
+    }
 
-        do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200,
-                  let image = UIImage(data: data)?.cgImage else { return nil }
-
-            var pixels = [UInt8](repeating: 0, count: 12)
-            return pixels.withUnsafeMutableBytes { buffer -> [Color]? in
-                guard let context = CGContext(
-                    data: buffer.baseAddress,
-                    width: 1,
-                    height: 3,
-                    bitsPerComponent: 8,
-                    bytesPerRow: 4,
-                    space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-                ) else { return nil }
-                context.interpolationQuality = .high
-                context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 3))
-                return (0..<3).reversed().map { row in
-                    let offset = row * 4
-                    return Color(
-                        red: Double(buffer[offset]) / 255,
-                        green: Double(buffer[offset + 1]) / 255,
-                        blue: Double(buffer[offset + 2]) / 255
-                    )
-                }
-            }
-        } catch {
-            return nil
+    init(_ palette: MuzzaCoverPalette?) {
+        guard let palette,
+              let seedColor = Color(hex: palette.seedHex),
+              let secondaryColor = Color(hex: palette.secondaryHex) else {
+            self = .neutral
+            return
         }
+        let seed = Self.hueAndSaturation(seedColor)
+        let secondary = Self.hueAndSaturation(secondaryColor)
+        let seedSaturation = min(0.72, max(0.38, seed.saturation * 0.68))
+        let secondarySaturation = min(0.58, max(0.28, secondary.saturation * 0.6))
+        gradientColors = [
+            Color(hue: seed.hue, saturation: seedSaturation, brightness: 0.22),
+            Color(hue: secondary.hue, saturation: secondarySaturation, brightness: 0.12)
+        ]
+        accent = Color(
+            hue: seed.hue,
+            saturation: min(1, max(0.7, seed.saturation * 1.5)),
+            brightness: 0.96
+        )
+        foreground = .white
+        secondaryForeground = Color.white.opacity(0.82)
+        container = Color.white.opacity(0.12)
+    }
+
+
+    private static func hueAndSaturation(_ color: Color) -> (hue: Double, saturation: Double) {
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard UIColor(color).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else {
+            return (0, 0)
+        }
+        return (Double(hue), Double(saturation))
+    }
+}
+
+private struct MuzzaAlbumArtGradient: View {
+    let palette: MuzzaPlayerCoverPalette
+
+    var body: some View {
+        LinearGradient(colors: palette.gradientColors, startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea()
     }
 }
 
@@ -190,14 +212,30 @@ struct MuzzaMiniPlayer: View {
 struct MuzzaPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var playback: MuzzaPlayback
+    @State private var coverPalette = MuzzaPlayerCoverPalette.neutral
     @State private var showQueue = false
     @State private var showLyrics = false
     @State private var showPlayerMenu = false
     @State private var rotationAngle: Double = 0
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
+    @AppStorage("muzza.dynamicColorsFromCover") private var dynamicColorsFromCover = false
     @AppStorage("muzza.playerBackgroundStyle") private var playerBackgroundStyle = "default"
 
-    private var accent: Color { MuzzaAccent.selection(rawValue: accentRaw).effectiveColor }
+    private var accent: Color {
+        if dynamicColorsFromCover, playerBackgroundStyle == "gradient" {
+            return coverPalette.accent
+        }
+        return MuzzaAccent.selection(rawValue: accentRaw).effectiveColor
+    }
+    private var playerForeground: Color {
+        playerBackgroundStyle == "gradient" ? coverPalette.foreground : .primary
+    }
+    private var playerSecondaryForeground: Color {
+        playerBackgroundStyle == "gradient" ? coverPalette.secondaryForeground : .secondary
+    }
+    private var playerContainer: Color {
+        playerBackgroundStyle == "gradient" ? coverPalette.container : Color(.secondarySystemFill)
+    }
     @GestureState private var artworkDragX: CGFloat = 0
     @State private var artworkSwipeOffset: CGFloat = 0
 
@@ -272,7 +310,7 @@ struct MuzzaPlayerView: View {
                                             thumbnail: item.thumbnail, kind: "album"
                                         ))) {
                                             Text(item.title).font(.title2.bold()).lineLimit(2)
-                                                .foregroundStyle(.primary)
+                                            .foregroundStyle(playerForeground)
                                         }
                                         .buttonStyle(.plain)
                                     } else {
@@ -292,7 +330,7 @@ struct MuzzaPlayerView: View {
                                         .font(.title2)
                                         .foregroundStyle(accent)
                                         .frame(width: 36, height: 36)
-                                        .background(Color(.secondarySystemFill))
+                                        .background(playerContainer)
                                         .clipShape(Circle())
                                 }
                                 .accessibilityLabel("Player menu")
@@ -301,7 +339,7 @@ struct MuzzaPlayerView: View {
                             HStack {
                                 Button { playback.toggleShuffle() } label: {
                                     Image(systemName: "shuffle").font(.title3)
-                                        .foregroundStyle(playback.isShuffling ? accent : Color.secondary)
+                                        .foregroundStyle(playback.isShuffling ? accent : playerSecondaryForeground)
                                 }
                                 .accessibilityLabel("Shuffle")
                                 .accessibilityValue(playback.isShuffling ? "On" : "Off")
@@ -321,7 +359,7 @@ struct MuzzaPlayerView: View {
                                         }
                                     }
                                     .frame(width: 72, height: 72)
-                                    .background(.regularMaterial).clipShape(Circle())
+                                    .background(playerContainer).clipShape(Circle())
                                 }
                                 .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
                                 Spacer(minLength: 12)
@@ -338,7 +376,7 @@ struct MuzzaPlayerView: View {
                                 Button { playback.cycleRepeat() } label: {
                                     Image(systemName: playback.repeatMode == .one ? "repeat.1" : "repeat")
                                         .font(.title3)
-                                        .foregroundStyle(playback.repeatMode == .off ? Color.secondary : accent)
+                                        .foregroundStyle(playback.repeatMode == .off ? playerSecondaryForeground : accent)
                                 }
                                 .accessibilityLabel("Repeat")
                                 .accessibilityValue(Text(LocalizedStringKey(playback.repeatMode.rawValue.capitalized)))
@@ -349,7 +387,7 @@ struct MuzzaPlayerView: View {
                                         .foregroundStyle(accent)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 48)
-                                .background(Color(.secondarySystemFill))
+                                .background(playerContainer)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Queue")
@@ -358,7 +396,7 @@ struct MuzzaPlayerView: View {
                                         .foregroundStyle(accent)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 48)
-                                .background(Color(.secondarySystemFill))
+                                .background(playerContainer)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Lyrics")
@@ -369,7 +407,7 @@ struct MuzzaPlayerView: View {
                                     }
                                     .disabled(playback.isLoadingRadio)
                                     .frame(maxWidth: .infinity, minHeight: 48)
-                                    .background(Color(.secondarySystemFill))
+                                    .background(playerContainer)
                                     .clipShape(RoundedRectangle(cornerRadius: 12))
                                     .buttonStyle(.plain)
                                     .accessibilityLabel("Start radio")
@@ -380,12 +418,13 @@ struct MuzzaPlayerView: View {
                         }
                     }
                     .padding(24)
+                    .foregroundStyle(playerForeground)
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
                 }
                 .background(
                     Group {
-                        if playerBackgroundStyle == "gradient", let item = playback.current {
-                            MuzzaAlbumArtGradient(artworkURL: item.thumbnail)
+                        if playerBackgroundStyle == "gradient", playback.current != nil {
+                            MuzzaAlbumArtGradient(palette: coverPalette)
                         } else if playerBackgroundStyle == "blur", let item = playback.current, let url = URL(string: item.thumbnail) {
                             ZStack {
                                 AsyncImage(url: url) { image in
@@ -432,6 +471,8 @@ struct MuzzaPlayerView: View {
             }
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
             .toolbar(.hidden, for: .navigationBar)
+            .onAppear { coverPalette = MuzzaPlayerCoverPalette(playback.coverPalette) }
+            .onChange(of: playback.coverPalette) { coverPalette = MuzzaPlayerCoverPalette($0) }
         }
         .simultaneousGesture(
             DragGesture(minimumDistance: 20)
@@ -461,7 +502,7 @@ struct MuzzaPlayerView: View {
     private func artistLinks(for item: MuzzaLiveItem) -> some View {
         let artists = item.artists ?? []
         if artists.isEmpty {
-            Text(item.subtitle).foregroundStyle(.secondary).lineLimit(1)
+            Text(item.subtitle).foregroundStyle(playerSecondaryForeground).lineLimit(1)
         } else {
             HStack(spacing: 4) {
                 ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
@@ -470,13 +511,13 @@ struct MuzzaPlayerView: View {
                             id: id, title: artist.name, subtitle: "Artist",
                             thumbnail: artist.thumbnail ?? "", kind: "artist"
                         ))) {
-                            Text(artist.name).foregroundStyle(.secondary)
+                            Text(artist.name).foregroundStyle(playerSecondaryForeground)
                         }
                         .buttonStyle(.plain)
                     } else {
-                        Text(artist.name).foregroundStyle(.secondary)
+                        Text(artist.name).foregroundStyle(playerSecondaryForeground)
                     }
-                    if index < artists.count - 1 { Text(", ").foregroundStyle(.secondary) }
+                    if index < artists.count - 1 { Text(", ").foregroundStyle(playerSecondaryForeground) }
                 }
             }
             .lineLimit(1)

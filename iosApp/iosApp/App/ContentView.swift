@@ -371,8 +371,16 @@ private struct MuzzaHomeView: View {
         if let target = section.moreItem {
             return "browse:\(target.id):\(target.params ?? "")"
         }
-        let itemSignature = section.items.map(homeItemKey).joined(separator: "\u{1E}")
-        return "\(section.title)\u{1F}items:\(itemSignature)"
+        return homeSectionContentKey(section)
+    }
+
+    private func homeSectionContentKey(_ section: MuzzaLiveSection) -> String {
+        let title = section.title.folding(
+            options: [.caseInsensitive, .diacriticInsensitive],
+            locale: .current
+        )
+        let itemSignature = section.items.map(homeItemKey).sorted().joined(separator: "\u{1E}")
+        return "\(title)\u{1F}items:\(itemSignature)"
     }
 
     // Blocks above the feed (forgotten/daily/community, then similar) win over repeated
@@ -403,7 +411,11 @@ private struct MuzzaHomeView: View {
             return
         }
         let similarKeys = Set(similar.map(homeSectionKey))
-        let matchingFeedSections = sections.filter { similarKeys.contains(homeSectionKey($0)) }
+        let similarContentKeys = Set(similar.map(homeSectionContentKey))
+        let matchingFeedSections = sections.filter {
+            similarKeys.contains(homeSectionKey($0))
+                || similarContentKeys.contains(homeSectionContentKey($0))
+        }
         visibleSimilarSections = dedupHomeSections(
             mergeSections(similar, matchingFeedSections),
             excluding: Set((forgottenFavoritesItems + dailyDiscoverItems + communityPlaylistItems).map(homeItemKey))
@@ -414,7 +426,10 @@ private struct MuzzaHomeView: View {
             excluded.formUnion(section.items.map(homeItemKey))
         }
         visibleSections = dedupHomeSections(
-            sections.filter { !similarKeys.contains(homeSectionKey($0)) },
+            sections.filter {
+                !similarKeys.contains(homeSectionKey($0))
+                    && !similarContentKeys.contains(homeSectionContentKey($0))
+            },
             excluding: excluded
         )
         refreshSpeedDialItems()
@@ -664,13 +679,16 @@ private struct MuzzaHomeView: View {
     ) -> [MuzzaLiveSection] {
         var result = existing
         var indicesByKey: [String: Int] = [:]
+        var indicesByContentKey: [String: Int] = [:]
         for (index, section) in result.enumerated() where indicesByKey[homeSectionKey(section)] == nil {
             indicesByKey[homeSectionKey(section)] = index
+            indicesByContentKey[homeSectionContentKey(section)] = index
         }
 
         for section in incoming {
             let key = homeSectionKey(section)
-            if let index = indicesByKey[key] {
+            let contentKey = homeSectionContentKey(section)
+            if let index = indicesByKey[key] ?? indicesByContentKey[contentKey] {
                 let current = result[index]
                 var seen = Set(current.items.map(homeItemKey))
                 let items = current.items + section.items.filter { seen.insert(homeItemKey($0)).inserted }
@@ -680,10 +698,13 @@ private struct MuzzaHomeView: View {
                     moreItem: section.moreItem ?? current.moreItem,
                     sourceKey: current.sourceKey ?? section.sourceKey
                 )
+                indicesByKey[key] = index
+                indicesByContentKey[homeSectionContentKey(result[index])] = index
             } else {
                 var seen = Set<String>()
                 let items = section.items.filter { seen.insert(homeItemKey($0)).inserted }
                 indicesByKey[key] = result.count
+                indicesByContentKey[contentKey] = result.count
                 result.append(MuzzaLiveSection(
                     title: section.title,
                     items: items,

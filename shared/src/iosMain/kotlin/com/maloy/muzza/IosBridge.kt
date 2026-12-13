@@ -6,6 +6,7 @@ import com.maloy.innertube.models.Artist
 import com.maloy.innertube.models.ArtistItem
 import com.maloy.innertube.models.BrowseEndpoint
 import com.maloy.innertube.models.GridRenderer
+import com.maloy.innertube.models.MusicNavigationButtonRenderer
 import com.maloy.innertube.models.NavigationEndpoint
 import com.maloy.innertube.models.MusicResponsiveListItemRenderer
 import com.maloy.innertube.models.MusicTwoRowItemRenderer
@@ -329,6 +330,36 @@ private fun WatchEndpoint.sectionIdentityKey(): String =
 private fun NavigationEndpoint?.sectionIdentityKey(): String? =
     this?.browseEndpoint?.sectionIdentityKey()
         ?: this?.anyWatchEndpoint?.sectionIdentityKey()
+
+private fun MusicNavigationButtonRenderer.toIosGenreItemOrNull(): IosMediaItem? {
+    val title = buttonText.runs?.firstOrNull()?.text ?: return null
+    val endpoint = clickCommand.browseEndpoint ?: return null
+    return IosMediaItem(
+        id = endpoint.browseId,
+        title = title,
+        subtitle = "",
+        thumbnail = "",
+        kind = "genre",
+        params = endpoint.params,
+        stripeColor = solid?.leftStripeColor,
+    )
+}
+
+private suspend fun fetchIosMoodAndGenresSections(): List<IosMediaSection> {
+    val response = YouTube.extractionTransport().innerTube
+        .browse(WEB_REMIX, browseId = "FEmusic_moods_and_genres")
+        .body<BrowseResponse>()
+    val contents = response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()
+        ?.tabRenderer?.content?.sectionListRenderer?.contents.orEmpty()
+    return contents.mapNotNull { content ->
+        val grid = content.gridRenderer ?: return@mapNotNull null
+        val title = grid.header?.gridHeaderRenderer?.title?.runs?.firstOrNull()?.text
+            ?: return@mapNotNull null
+        val items = grid.items.mapNotNull { it.musicNavigationButtonRenderer?.toIosGenreItemOrNull() }
+            .distinctBy { it.id to it.params }
+        items.takeIf { it.isNotEmpty() }?.let { IosMediaSection(title, it) }
+    }
+}
 
 private fun MusicTwoRowItemRenderer.toIosMediaItemOrNull(): IosMediaItem? {
     ArtistItemsPage.fromMusicTwoRowItemRenderer(this)?.let { return it.toIosMediaItem() }
@@ -846,9 +877,9 @@ fun fetchIosHome(
 fun fetchIosExplore(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
     val page = YouTube.explore().getOrThrow()
     val newMixes = YouTube.newReleasesMixesPlaylists().getOrThrow().newMixesPlaylists
-    val moodsAndGenres = YouTube.moodAndGenres().getOrThrow()
+    val moodsAndGenres = fetchIosMoodAndGenresSections()
         .flatMap { it.items }
-        .distinctBy { it.endpoint.browseId to it.endpoint.params }
+        .distinctBy { it.id to it.params }
     IosBridgeResponse(
         sections = buildList {
             newMixes.iosItems(hideExplicit).takeIf { it.isNotEmpty() }?.let {
@@ -1146,20 +1177,7 @@ fun fetchIosCollection(
             fetchIosGenrePage(id, params, continuation, hideExplicit)
         }
         kind == "moodAndGenres" -> {
-            val sections = YouTube.moodAndGenres().getOrThrow().mapNotNull { group ->
-                group.items.map { item ->
-                    IosMediaItem(
-                        id = item.endpoint.browseId,
-                        title = item.title,
-                        subtitle = "",
-                        thumbnail = "",
-                        kind = "genre",
-                        params = item.endpoint.params,
-                        stripeColor = item.stripeColor,
-                    )
-                }.takeIf { it.isNotEmpty() }?.let { IosMediaSection(group.title, it) }
-            }
-            IosBridgeResponse(sections = sections)
+            IosBridgeResponse(sections = fetchIosMoodAndGenresSections())
         }
         else -> throw IllegalArgumentException("Unsupported collection type.")
     }

@@ -197,7 +197,7 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
         .filter { it.dateDownload != null }
         .sortedByDescending { it.dateDownload }
         .map { songToIosMediaItem(it.toModel()) }
-    val recent = eventQueries.selectRecent(Int.MAX_VALUE).executeAsList()
+    val recent = eventQueries.selectRecent(Long.MAX_VALUE).executeAsList()
         .distinctBy { it.songId }
         .mapNotNull { event ->
             songQueries.selectById(event.songId).executeAsOneOrNull()?.toModel()

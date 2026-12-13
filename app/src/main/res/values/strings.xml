@@ -112,6 +112,13 @@
     <string name="filter_bookmarked">Bookmarked</string>
     <string name="no_results_found">No results found</string>
     <string name="speak_now">Speak now…</string>
+    <string name="recognize_song">Recognize song</string>
+    <string name="recognize_song_tap">Tap to identify the song that is playing, or sing or hum it</string>
+    <string name="recognize_song_listening">Listening… play, sing or hum a song</string>
+    <string name="recognize_song_found">Found it</string>
+    <string name="recognize_song_no_match">No song recognized. Try again closer to the music.</string>
+    <string name="recognize_song_failed">Recognition failed: %1$s</string>
+    <string name="recognize_song_unsupported">Song recognition needs Android 10 or newer.</string>
 
     <!-- Library -->
     <string name="library_albums_empty_with_chip">Albums from chip \"%s\" will up show here</string>

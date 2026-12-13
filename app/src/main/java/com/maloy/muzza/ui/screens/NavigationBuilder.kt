@@ -88,6 +88,9 @@ fun NavGraphBuilder.navigationBuilder(
     composable(route = "settings/appearance/theme") {
         ThemeScreen(navController)
     }
+    composable("recognize") {
+        RecognitionScreen(navController, scrollBehavior)
+    }
     composable("settings/account/listen_together") {
         ListenTogetherSettings(navController, scrollBehavior)
     }

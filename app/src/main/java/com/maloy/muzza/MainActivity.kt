@@ -141,6 +141,7 @@ import com.maloy.muzza.playback.MusicService
 import com.maloy.muzza.playback.MusicService.MusicBinder
 import com.maloy.muzza.playback.PlayerConnection
 import com.maloy.muzza.playback.queues.YouTubeQueue
+import com.maloy.muzza.recognition.isSongRecognitionSupported
 import com.maloy.muzza.ui.component.BottomSheetMenu
 import com.maloy.muzza.ui.component.IconButton
 import com.maloy.muzza.ui.component.LocalMenuState
@@ -945,6 +946,19 @@ class MainActivity : ComponentActivity() {
                                                 Icon(
                                                     painter = painterResource(R.drawable.mic),
                                                     contentDescription = null
+                                                )
+                                            }
+                                        }
+                                        if (query.text.isEmpty() && isSongRecognitionSupported) {
+                                            IconButton(
+                                                onClick = {
+                                                    onActiveChange(false)
+                                                    navController.navigate("recognize")
+                                                }
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.music_recognize),
+                                                    contentDescription = stringResource(R.string.recognize_song)
                                                 )
                                             }
                                         }

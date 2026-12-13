@@ -197,7 +197,7 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
         .filter { it.dateDownload != null }
         .sortedByDescending { it.dateDownload }
         .map { songToIosMediaItem(it.toModel()) }
-    val recent = eventQueries.selectRecent(Long.MAX_VALUE).executeAsList()
+    val recent = eventQueries.selectRecent(100).executeAsList()
         .distinctBy { it.songId }
         .mapNotNull { event ->
             songQueries.selectById(event.songId).executeAsOneOrNull()?.toModel()
@@ -238,6 +238,18 @@ internal fun MuzzaDatabase.localPlaylistResponse(id: String): IosBridgeResponse 
 
 fun fetchIosLibrary(completion: (String) -> Unit) = iosRequest(completion) {
     withIosDatabase { it.libraryResponse() }
+}
+
+fun fetchIosHistory(completion: (String) -> Unit) = iosRequest(completion) {
+    withIosDatabase { db ->
+        val recent = db.eventQueries.selectRecent(Long.MAX_VALUE).executeAsList()
+            .distinctBy { it.songId }
+            .mapNotNull { event ->
+                db.songQueries.selectById(event.songId).executeAsOneOrNull()?.toModel()
+                    ?.let { songToIosMediaItem(it).copy(playedAt = event.timestamp) }
+            }
+        IosBridgeResponse(recent = recent)
+    }
 }
 
 fun importIosLikes(json: String, completion: (String) -> Unit) = iosRequest(completion) {

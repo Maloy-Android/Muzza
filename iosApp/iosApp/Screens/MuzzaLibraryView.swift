@@ -78,6 +78,10 @@ private struct MuzzaLibraryCategoryView: View {
     @State private var playlistSearchText = ""
     @State private var librarySearchText = ""
     @State private var historySearchText = ""
+    @State private var completeHistory: [MuzzaLiveItem] = []
+    @State private var isLoadingHistory = false
+    @State private var historyLoaded = false
+    @State private var historyError: String?
 
     init(category: MuzzaLibraryCategory, playback: MuzzaPlayback, account: MuzzaAccount) {
         self.category = category
@@ -90,7 +94,8 @@ private struct MuzzaLibraryCategoryView: View {
     }
 
     private var recent: [MuzzaLiveItem] {
-        playback.recent.filter { !hideExplicit || !($0.explicit ?? false) }
+        let items = category == .history && historyLoaded ? completeHistory : playback.recent
+        return items.filter { !hideExplicit || !($0.explicit ?? false) }
     }
 
     private var sortedLiked: [MuzzaLiveItem] {
@@ -308,7 +313,15 @@ private struct MuzzaLibraryCategoryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
             .refreshable {
-                await playback.refreshLibrary()
+                if category == .history {
+                    await loadHistory()
+                } else {
+                    await playback.refreshLibrary()
+                }
+            }
+            .task(id: category) {
+                guard category == .history, !historyLoaded else { return }
+                await loadHistory()
             }
             .fullScreenCover(item: $navigationDestination) { destination in
                 MuzzaCollectionScreenCover(route: destination, playback: playback)
@@ -388,7 +401,13 @@ private struct MuzzaLibraryCategoryView: View {
         }
         .confirmationDialog("Clear listening history?", isPresented: $showClearHistory, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) {
-                Task { _ = await playback.clearHistory() }
+                Task {
+                    if await playback.clearHistory() {
+                        completeHistory = []
+                        historyLoaded = true
+                        historyError = nil
+                    }
+                }
             }
             Button("Cancel", role: .cancel) {}
         }
@@ -397,6 +416,19 @@ private struct MuzzaLibraryCategoryView: View {
                 Task { _ = await playback.clearDownloads() }
             }
             Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func loadHistory() async {
+        guard !isLoadingHistory else { return }
+        isLoadingHistory = true
+        defer { isLoadingHistory = false }
+        do {
+            completeHistory = try await MuzzaAPI.history()
+            historyLoaded = true
+            historyError = nil
+        } catch {
+            historyError = error.localizedDescription
         }
     }
 
@@ -521,7 +553,13 @@ private struct MuzzaLibraryCategoryView: View {
                 }
             }
         case .history:
-            if sortedRecent.isEmpty {
+            if let historyError, !historyLoaded {
+                MuzzaErrorView(message: historyError) {
+                    Task { await loadHistory() }
+                }
+            } else if isLoadingHistory && !historyLoaded {
+                MuzzaSongRowsSkeleton(count: 6)
+            } else if sortedRecent.isEmpty {
                 MuzzaEmptyView(symbol: "clock", message: "No listening history yet.")
             } else {
                 VStack(alignment: .leading, spacing: 14) {

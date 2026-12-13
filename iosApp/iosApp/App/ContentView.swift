@@ -379,12 +379,15 @@ private struct MuzzaHomeView: View {
     private func dedupHomeSections(
         _ input: [MuzzaLiveSection], excluding excluded: Set<String>
     ) -> [MuzzaLiveSection] {
+        var seenSectionContents = Set<Set<String>>()
         return mergeSections([], input).compactMap { section in
             var seen = Set<String>()
             let items = section.items.filter {
                 !excluded.contains(homeItemKey($0)) && seen.insert(homeItemKey($0)).inserted
             }
             guard !items.isEmpty else { return nil }
+            let contentKey = Set(items.map(homeItemKey))
+            guard seenSectionContents.insert(contentKey).inserted else { return nil }
             return MuzzaLiveSection(
                 title: section.title,
                 items: items,

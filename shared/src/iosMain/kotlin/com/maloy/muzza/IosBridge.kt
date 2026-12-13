@@ -500,10 +500,11 @@ private fun SectionListRenderer.Content.toIosMediaSection(
         musicCarouselShelfRenderer != null -> {
             val renderer = musicCarouselShelfRenderer ?: return null
             val header = renderer.header?.musicCarouselShelfBasicHeaderRenderer ?: return null
-            title = header.title.runs.firstOrNull()?.text ?: return null
-            val titleRun = header.title.runs.firstOrNull()
+            val titleRuns = header.title.runs.orEmpty()
+            val titleRun = titleRuns.firstOrNull()
+            title = titleRun?.text ?: return null
             val moreEndpoint = header.moreContentButton?.buttonRenderer?.navigationEndpoint
-            endpoint = header.title.runs.firstNotNullOfOrNull {
+            endpoint = titleRuns.firstNotNullOfOrNull {
                 it.navigationEndpoint?.browseEndpoint
             } ?: moreEndpoint?.browseEndpoint
             val thumbnail = header.thumbnail?.musicThumbnailRenderer?.getThumbnailUrl()

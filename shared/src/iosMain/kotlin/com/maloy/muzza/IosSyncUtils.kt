@@ -133,6 +133,7 @@ fun syncIosCollections(completion: (String) -> Unit) = iosRequest(completion) {
         val albumArtists = albumPage.album.artists.orEmpty().map { artist ->
             IosArtistMetadata(artist.id, artist.name, isProfile = artist.isProfile)
         }
+        saveIosAlbumArtists(item.id, albumArtists.ifEmpty { item.artists })
         withIosDatabase { db ->
             db.transaction {
                 db.saveIosLibraryCollection(albumMetadata, "albums")
@@ -157,6 +158,7 @@ private fun MuzzaDatabase.saveIosLibraryCollection(item: IosMediaItem, category:
     when (category) {
         "albums" -> {
             val existing = albumQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
+            saveIosAlbumArtists(item.id, item.artists)
             val album = (existing ?: AlbumEntity(
                 id = item.id,
                 title = item.title,

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 private struct MuzzaBottomOverlayMetrics: Equatable {
     var tabBarHeight: CGFloat = 0
@@ -17,7 +18,8 @@ private struct MuzzaBottomOverlayMetricsKey: PreferenceKey {
 }
 
 enum MuzzaAccent: String, CaseIterable {
-    case coral, blue, green, purple, orange, pink, white, black
+    case coral, blue, green, purple, orange, pink
+    case adaptive = "default"
 
     var title: LocalizedStringKey { LocalizedStringKey(rawValue.capitalized) }
 
@@ -29,8 +31,7 @@ enum MuzzaAccent: String, CaseIterable {
         case .purple: return .purple
         case .orange: return .orange
         case .pink: return .pink
-        case .white: return .white
-        case .black: return .black
+        case .adaptive: return Color(uiColor: .label)
         }
     }
 
@@ -42,6 +43,51 @@ enum MuzzaAccent: String, CaseIterable {
             return color
         }
         return color
+    }
+
+    var contrastColor: Color {
+        let defaults = UserDefaults.standard
+        let hasCoverColor = defaults.bool(forKey: "muzza.dynamicColorsFromCover")
+            && Color(hex: defaults.string(forKey: "muzza.dominantCoverColor") ?? "") != nil
+        if self == .adaptive && !hasCoverColor {
+            return Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark ? .black : .white
+            })
+        }
+
+        let rgb: (Double, Double, Double)
+        if hasCoverColor,
+           let rawHex = defaults.string(forKey: "muzza.dominantCoverColor"),
+           let value = UInt64(rawHex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted), radix: 16) {
+            rgb = (
+                Double((value >> 16) & 0xFF) / 255,
+                Double((value >> 8) & 0xFF) / 255,
+                Double(value & 0xFF) / 255
+            )
+        } else {
+            switch self {
+            case .coral: rgb = (237.0 / 255, 85.0 / 255, 100.0 / 255)
+            case .blue: rgb = (0, 0.478, 1)
+            case .green: rgb = (0.204, 0.780, 0.349)
+            case .purple: rgb = (0.686, 0.322, 0.871)
+            case .orange: rgb = (1, 0.584, 0)
+            case .pink: rgb = (1, 0.176, 0.333)
+            case .adaptive: return .white
+            }
+        }
+        func linear(_ component: Double) -> Double {
+            component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(rgb.0) + 0.7152 * linear(rgb.1) + 0.0722 * linear(rgb.2)
+        return luminance > 0.45 ? .black : .white
+    }
+
+    static func selection(rawValue: String) -> MuzzaAccent {
+        if rawValue == "white" || rawValue == "black" {
+            UserDefaults.standard.set(adaptive.rawValue, forKey: "muzza.accentColor")
+            return .adaptive
+        }
+        return MuzzaAccent(rawValue: rawValue) ?? .coral
     }
 }
 
@@ -63,13 +109,13 @@ extension MuzzaAccent {
     // Sheets/covers do not reliably inherit the root tint, so presented screens
     // apply the stored accent explicitly at their root.
     static var stored: MuzzaAccent {
-        MuzzaAccent(rawValue: UserDefaults.standard.string(forKey: "muzza.accentColor") ?? "") ?? .coral
+        selection(rawValue: UserDefaults.standard.string(forKey: "muzza.accentColor") ?? "")
     }
 }
 
 extension View {
     func muzzaTint() -> some View {
-        tint(MuzzaAccent.stored.color)
+        tint(MuzzaAccent.stored.effectiveColor)
     }
 }
 
@@ -114,8 +160,15 @@ struct ContentView: View {
     @StateObject private var account = MuzzaAccount()
     @AppStorage("muzza.themeMode") private var themeMode = MuzzaThemePreference.initialValue
     @AppStorage("muzza.accentColor") private var accentColor = MuzzaAccent.coral.rawValue
+    @AppStorage("muzza.dynamicColorsFromCover") private var dynamicColorsFromCover = false
+    @AppStorage("muzza.dominantCoverColor") private var dominantCoverColor = ""
 
-    private var accentTint: Color { MuzzaAccent(rawValue: accentColor)?.effectiveColor ?? MuzzaAccent.coral.effectiveColor }
+    private var accentTint: Color {
+        if dynamicColorsFromCover, let dynamicColor = Color(hex: dominantCoverColor) {
+            return dynamicColor
+        }
+        return MuzzaAccent.selection(rawValue: accentColor).effectiveColor
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -188,7 +241,7 @@ struct ContentView: View {
         @Binding var selectedTab: Int
         @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
 
-        private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.color ?? MuzzaAccent.coral.color }
+        private var accent: Color { MuzzaAccent.selection(rawValue: accentRaw).effectiveColor }
 
         private enum Tab: Int, CaseIterable, Identifiable {
             case home
@@ -291,22 +344,18 @@ private struct MuzzaHomeView: View {
     }
 
     private func homeItemKey(_ item: MuzzaLiveItem) -> String { "\(item.kind):\(item.id)" }
+    private func homeSectionKey(_ section: MuzzaLiveSection) -> String {
+        "\(section.title)\u{1F}\(section.moreItem.map(homeItemKey) ?? "")"
+    }
 
     // Blocks above the feed (forgotten/daily/community, then similar) win: items already
     // shown there are dropped from later blocks, and repeats across feed pages/sections
-    // are dropped too. Deduplication is by item identity, never by section title.
+    // are dropped too. Section identity includes its navigation target when available.
     private func dedupHomeSections(
         _ input: [MuzzaLiveSection], excluding excluded: Set<String>
     ) -> [MuzzaLiveSection] {
         var seen = excluded
-        var seenSectionKeys = Set<String>()
-        return input.compactMap { section in
-            // Continuation pages can repeat an already-shown shelf with a fresh batch of
-            // items; drop repeated sections by their more-endpoint identity (not title).
-            if let moreItem = section.moreItem {
-                let sectionKey = "section:\(moreItem.kind):\(moreItem.id):\(moreItem.params ?? "")"
-                guard seenSectionKeys.insert(sectionKey).inserted else { return nil }
-            }
+        return mergeSections([], input).compactMap { section in
             let items = section.items.filter { seen.insert(homeItemKey($0)).inserted }
             guard !items.isEmpty else { return nil }
             return MuzzaLiveSection(title: section.title, items: items, moreItem: section.moreItem)
@@ -314,18 +363,24 @@ private struct MuzzaHomeView: View {
     }
 
     private var visibleSimilarSections: [MuzzaLiveSection] {
+        let similarKeys = Set(similar.map(homeSectionKey))
+        let matchingFeedSections = sections.filter { similarKeys.contains(homeSectionKey($0)) }
         dedupHomeSections(
-            similar,
+            mergeSections(similar, matchingFeedSections),
             excluding: Set((forgottenFavoritesItems + dailyDiscoverItems + communityPlaylistItems).map(homeItemKey))
         )
     }
 
     private var visibleSections: [MuzzaLiveSection] {
+        let similarKeys = Set(similar.map(homeSectionKey))
         var excluded = Set((forgottenFavoritesItems + dailyDiscoverItems + communityPlaylistItems).map(homeItemKey))
         for section in visibleSimilarSections {
             excluded.formUnion(section.items.map(homeItemKey))
         }
-        return dedupHomeSections(sections, excluding: excluded)
+        return dedupHomeSections(
+            sections.filter { !similarKeys.contains(homeSectionKey($0)) },
+            excluding: excluded
+        )
     }
 
     private var speedDialItems: [MuzzaLiveItem] {
@@ -358,13 +413,15 @@ private struct MuzzaHomeView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(chips) { chip in
+                                    let isSelected = selectedParams == chip.params
                                     Button {
                                         selectedParams = selectedParams == chip.params ? nil : chip.params
                                     } label: {
                                         Text(chip.title)
                                             .font(.subheadline.weight(.semibold))
                                             .padding(.horizontal, 16).padding(.vertical, 10)
-                                            .background(selectedParams == chip.params ? MuzzaAccent.stored.color : Color(.secondarySystemFill))
+                                            .foregroundStyle(isSelected ? MuzzaAccent.stored.contrastColor : Color.primary)
+                                            .background(isSelected ? MuzzaAccent.stored.effectiveColor : Color(.secondarySystemFill))
                                             .clipShape(Capsule())
                                     }
                                     .buttonStyle(.plain)
@@ -523,37 +580,41 @@ private struct MuzzaHomeView: View {
     }
 
     private func dedupSections(_ incoming: [MuzzaLiveSection]) -> [MuzzaLiveSection] {
-        var seenTitles = Set<String>()
-        var result: [MuzzaLiveSection] = []
-        for section in incoming {
-            guard seenTitles.insert(section.title).inserted else { continue }
-            var seenItems = Set<String>()
-            let items = section.items.filter {
-                let key = "\($0.kind):\($0.id)"
-                guard seenItems.insert(key).inserted else { return false }
-                return true
-            }
-            result.append(MuzzaLiveSection(title: section.title, items: items, moreItem: section.moreItem))
-        }
-        return result
+        mergeSections([], incoming)
     }
 
     private func mergeLoadedSections(_ incoming: [MuzzaLiveSection]) {
-        var seenTitles = Set<String>(sections.map { $0.title })
-        var seenItemKeys = Set<String>()
-        for section in sections {
-            for item in section.items { seenItemKeys.insert("\(item.kind):\(item.id)") }
+        sections = mergeSections(sections, incoming)
+    }
+
+    private func mergeSections(
+        _ existing: [MuzzaLiveSection], _ incoming: [MuzzaLiveSection]
+    ) -> [MuzzaLiveSection] {
+        var result = existing
+        var indicesByKey: [String: Int] = [:]
+        for (index, section) in result.enumerated() where indicesByKey[homeSectionKey(section)] == nil {
+            indicesByKey[homeSectionKey(section)] = index
         }
+
         for section in incoming {
-            guard seenTitles.insert(section.title).inserted else { continue }
-            var seenItems = Set<String>()
-            let items = section.items.filter {
-                let key = "\($0.kind):\($0.id)"
-                guard !seenItemKeys.contains(key), seenItems.insert(key).inserted else { return false }
-                return true
+            let key = homeSectionKey(section)
+            if let index = indicesByKey[key] {
+                let current = result[index]
+                var seen = Set(current.items.map(homeItemKey))
+                let items = current.items + section.items.filter { seen.insert(homeItemKey($0)).inserted }
+                result[index] = MuzzaLiveSection(
+                    title: current.title,
+                    items: items,
+                    moreItem: section.moreItem ?? current.moreItem
+                )
+            } else {
+                var seen = Set<String>()
+                let items = section.items.filter { seen.insert(homeItemKey($0)).inserted }
+                indicesByKey[key] = result.count
+                result.append(MuzzaLiveSection(title: section.title, items: items, moreItem: section.moreItem))
             }
-            sections.append(MuzzaLiveSection(title: section.title, items: items, moreItem: section.moreItem))
         }
+        return result
     }
 }
 

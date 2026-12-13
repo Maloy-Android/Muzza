@@ -130,6 +130,17 @@ func testMediaRules() {
     expect(MuzzaMediaRules.isValidCachedFile(indexedSize: 64, fileSize: 64), "intact cache entry is reused")
     expect(!MuzzaMediaRules.isValidCachedFile(indexedSize: 64, fileSize: 31), "partial cache entry is invalidated")
     expect(!MuzzaMediaRules.isValidCachedFile(indexedSize: 64, fileSize: nil), "missing cache file is invalidated")
+    expect(MuzzaMediaRules.shouldCachePreparedAudio(purpose: .playing), "playing audio keeps cache behavior")
+    expect(!MuzzaMediaRules.shouldCachePreparedAudio(purpose: .prefetch), "prefetched audio is not cached")
+    let radio = MuzzaMediaRules.alignRadioQueue(
+        items: ["collection-first", "radio-a", "radio-a", "radio-b"],
+        currentID: nil,
+        excludedIDs: ["collection-first"],
+        preferredIndex: 3,
+        id: { $0 }
+    )
+    expect(radio?.items == ["radio-a", "radio-b"], "collection radio excludes and deduplicates collection seed")
+    expect(radio?.index == 1, "collection radio aligns preferred radio index")
 }
 
 testContentRangeValidation()

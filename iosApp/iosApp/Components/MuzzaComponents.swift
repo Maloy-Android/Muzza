@@ -49,9 +49,15 @@ struct MuzzaHeader: View {
             }
                 .accessibilityLabel("Search")
             Menu {
-                Button("History") { showHistory = true }
-                Button("Statistics") { showStats = true }
-                Button("Settings") { settings() }
+                Button { showHistory = true } label: {
+                    Label("History", systemImage: "clock.arrow.circlepath")
+                }
+                Button { showStats = true } label: {
+                    Label("Statistics", systemImage: "chart.bar")
+                }
+                Button(action: settings) {
+                    Label("Settings", systemImage: "gearshape")
+                }
             } label: {
                 if let profile = account.profile, let avatarUrl = profile.thumbnailUrl, let url = URL(string: avatarUrl) {
                     AsyncImage(url: url) { image in
@@ -842,7 +848,7 @@ struct MuzzaPlayerSlider: View {
     @State private var previewProgress: Double?
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
 
-    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.color ?? MuzzaAccent.coral.color }
+    private var accent: Color { MuzzaAccent.selection(rawValue: accentRaw).effectiveColor }
 
     init(playback: MuzzaPlayback) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -1362,7 +1368,7 @@ struct MuzzaCollectionScreenCover: View {
                     }
                 }
         }
-        .tint(MuzzaAccent(rawValue: accentColor)?.color ?? MuzzaAccent.coral.color)
+        .tint(MuzzaAccent.selection(rawValue: accentColor).effectiveColor)
     }
 }
 

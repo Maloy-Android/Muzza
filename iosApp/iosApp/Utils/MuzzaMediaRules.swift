@@ -1,5 +1,10 @@
 import Foundation
 
+enum MuzzaAudioPreparationPurpose: Equatable {
+    case playing
+    case prefetch
+}
+
 enum MuzzaMediaRules {
     static func albumArtists<Artist>(
         explicit: [Artist]?,
@@ -72,6 +77,38 @@ enum MuzzaMediaRules {
     static func isValidCachedFile(indexedSize: Int64, fileSize: Int64?) -> Bool {
         guard let fileSize else { return false }
         return indexedSize > 0 && fileSize == indexedSize
+    }
+
+    static func shouldCachePreparedAudio(purpose: MuzzaAudioPreparationPurpose) -> Bool {
+        purpose == .playing
+    }
+
+    static func alignRadioQueue<Item>(
+        items: [Item],
+        currentID: String?,
+        excludedIDs: Set<String> = [],
+        preferredIndex: Int?,
+        id: (Item) -> String
+    ) -> (items: [Item], index: Int)? {
+        let preferredID = preferredIndex.flatMap { index in
+            items.indices.contains(index) ? id(items[index]) : nil
+        }
+        var seen = Set<String>()
+        let filtered = items.filter { item in
+            let itemID = id(item)
+            return !itemID.isEmpty && !excludedIDs.contains(itemID) && seen.insert(itemID).inserted
+        }
+        guard !filtered.isEmpty else { return nil }
+
+        let index: Int
+        if let currentID, let match = filtered.firstIndex(where: { id($0) == currentID }) {
+            index = match
+        } else if let preferredID, let match = filtered.firstIndex(where: { id($0) == preferredID }) {
+            index = match
+        } else {
+            index = 0
+        }
+        return (filtered, index)
     }
 
     private static func unique<Item>(_ items: [Item], key: (Item) -> String) -> [Item] {

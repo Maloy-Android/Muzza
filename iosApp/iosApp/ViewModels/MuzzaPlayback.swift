@@ -1,4 +1,6 @@
 import AVFoundation
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import Foundation
 import MediaPlayer
 import SwiftUI
@@ -196,11 +198,13 @@ final class MuzzaPlayback: ObservableObject {
     private var audioRouteObserver: NSObjectProtocol?
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private static let nowPlayingArtworkCache = NSCache<NSString, UIImage>()
+    private static let artworkColorContext = CIContext(options: [.cacheIntermediates: false])
     private static let playEventsKey = "muzza.playEvents"
     private var nowPlayingArtworkTask: Task<Void, Never>?
     private var nowPlayingArtworkKey: String?
     private var loadedNowPlayingArtworkKey: String?
     private var nowPlayingArtworkImage: UIImage?
+    private var dynamicAccentArtworkKey: String?
     private var prefetchedTrackID: String?
     private var prefetchedQueueRevision = -1
     private var prefetchedResourceLoader: MuzzaResourceLoader?
@@ -1090,15 +1094,23 @@ final class MuzzaPlayback: ObservableObject {
                       response.items.contains(where: { $0.id != selected.id }) else {
                     throw MuzzaAPIError.requestFailed("YouTube did not return radio tracks.")
                 }
-                var items = response.items
-                var index = response.currentIndex.flatMap { candidate in
-                    items.indices.contains(candidate) && items[candidate].id == selected.id ? candidate : nil
-                } ?? items.firstIndex(where: { $0.id == selected.id })
-                if index == nil {
+                let radioItems = response.items.filter { $0.kind == "song" }
+                guard let aligned = MuzzaMediaRules.alignRadioQueue(
+                    items: radioItems,
+                    currentID: selected.id,
+                    preferredIndex: response.currentIndex,
+                    id: { $0.id }
+                ) else {
+                    throw MuzzaAPIError.requestFailed("YouTube did not return radio tracks.")
+                }
+                var items = aligned.items
+                var index = aligned.index
+                if !items.contains(where: { $0.id == selected.id }) {
                     items.insert(selected, at: 0)
                     index = 0
+                } else if let selectedIndex = items.firstIndex(where: { $0.id == selected.id }) {
+                    index = selectedIndex
                 }
-                guard let index else { throw MuzzaAPIError.requestFailed("The radio queue is invalid.") }
                 var tokens = items.map { _ in UUID() }
                 tokens[index] = currentToken
                 queue = items
@@ -1131,6 +1143,8 @@ final class MuzzaPlayback: ObservableObject {
     func playCollection(_ item: MuzzaLiveItem, shuffled: Bool = false, radio: Bool = false) {
         guard !isLoadingCollection else { return }
         isLoadingCollection = true
+        let queueIdentityAtRequest = queueIdentity
+        let queueRevisionAtRequest = queueRevision
         Task {
             defer { isLoadingCollection = false }
             do {
@@ -1138,6 +1152,8 @@ final class MuzzaPlayback: ObservableObject {
                     MuzzaCollectionRoute(item: item),
                     hideExplicit: UserDefaults.standard.bool(forKey: "muzza.hideExplicit")
                 )
+                guard queueIdentity == queueIdentityAtRequest,
+                      queueRevision == queueRevisionAtRequest else { return }
                 var seen = Set<String>()
                 let songs = (response.items + response.sections.flatMap(\.items)).filter {
                     $0.kind == "song" && seen.insert($0.id).inserted
@@ -1149,14 +1165,89 @@ final class MuzzaPlayback: ObservableObject {
                     guard let endpoint = response.collection?.radioEndpoint ?? item.radioEndpoint else {
                         throw MuzzaAPIError.requestFailed("YouTube did not provide a radio endpoint for this collection.")
                     }
-                    startRadio(first, endpoint: endpoint, queueTitle: item.title)
+                    startCollectionRadio(
+                        endpoint: endpoint,
+                        excludingTrackID: first.id,
+                        queueTitle: item.title
+                    )
                 } else if shuffled {
                     playShuffled(songs, queueTitle: item.title)
                 } else {
                     play(first, in: songs, startingAt: 0, queueTitle: item.title)
                 }
             } catch {
+                guard queueIdentity == queueIdentityAtRequest,
+                      queueRevision == queueRevisionAtRequest else { return }
                 message = error.localizedDescription
+            }
+        }
+    }
+
+    private func startCollectionRadio(
+        endpoint: MuzzaRadioEndpoint,
+        excludingTrackID: String,
+        queueTitle: String?
+    ) {
+        cancelRadio()
+        queueIdentity = UUID()
+        let identity = queueIdentity
+        let requestID = UUID()
+        radioRequestID = requestID
+        isLoadingRadio = true
+        radioTask = Task {
+            defer {
+                if queueIdentity == identity && radioRequestID == requestID {
+                    isLoadingRadio = false
+                    radioTask = nil
+                }
+            }
+
+            do {
+                let response = try await MuzzaAPI.radio(
+                    endpoint: endpoint,
+                    continuation: nil,
+                    hideExplicit: UserDefaults.standard.bool(forKey: "muzza.hideExplicit")
+                )
+                guard !Task.isCancelled, queueIdentity == identity else { return }
+                let radioItems = response.items.filter { $0.kind == "song" }
+                guard let aligned = MuzzaMediaRules.alignRadioQueue(
+                    items: radioItems,
+                    currentID: nil,
+                    excludedIDs: [excludingTrackID],
+                    preferredIndex: response.currentIndex,
+                    id: { $0.id }
+                ) else {
+                    throw MuzzaAPIError.requestFailed("YouTube did not return radio tracks.")
+                }
+                guard let nextEndpoint = response.radioEndpoint else {
+                    throw MuzzaAPIError.requestFailed("YouTube did not return a radio continuation.")
+                }
+
+                var items = aligned.items
+                guard let selected = items.indices.contains(aligned.index) ? items[aligned.index] : nil else {
+                    throw MuzzaAPIError.requestFailed("The radio queue is invalid.")
+                }
+                let tokens = items.map { _ in UUID() }
+                queue = items
+                queueTokens = tokens
+                queueIndex = aligned.index
+                originalQueue = items
+                originalTokens = tokens
+                if isShuffling && !shuffleUpcoming() {
+                    isShuffling = false
+                    UserDefaults.standard.set(false, forKey: "muzza.shuffle")
+                }
+                self.radioEndpoint = nextEndpoint
+                radioContinuation = response.continuation
+                hasRadioContinuation = response.continuation != nil
+                if let queueTitle { self.queueTitle = queueTitle }
+                queueRevision += 1
+                persistQueue()
+                start(selected)
+            } catch {
+                guard !Task.isCancelled, queueIdentity == identity else { return }
+                pendingRadioAdvance = nil
+                message = "Could not start radio: \(error.localizedDescription)"
             }
         }
     }
@@ -1677,7 +1768,7 @@ final class MuzzaPlayback: ObservableObject {
 
         playbackTask = Task {
             do {
-                let prepared = try await prepareAudioAsset(for: item)
+                let prepared = try await prepareAudioAsset(for: item, purpose: .playing)
                 guard !Task.isCancelled, id == playbackID else { return }
                 resourceLoader = prepared.loader
                 try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
@@ -1708,7 +1799,10 @@ final class MuzzaPlayback: ObservableObject {
         }
     }
 
-    private func prepareAudioAsset(for item: MuzzaLiveItem) async throws -> PreparedAudioAsset {
+    private func prepareAudioAsset(
+        for item: MuzzaLiveItem,
+        purpose: MuzzaAudioPreparationPurpose
+    ) async throws -> PreparedAudioAsset {
         if MuzzaLocalLibrary.isLocal(item) {
             guard let local = MuzzaLocalLibrary.fileURL(for: item.id) else { throw MuzzaDownloadError.missingFile }
             scheduleSilenceComputation(id: item.id, url: local)
@@ -1730,7 +1824,9 @@ final class MuzzaPlayback: ObservableObject {
               url.scheme?.lowercased() == "https" else {
             throw MuzzaAPIError.invalidAudioURL
         }
-        MuzzaAudioCache.store(item, url: url, headers: response.headers, expectedLength: response.contentLength)
+        if MuzzaMediaRules.shouldCachePreparedAudio(purpose: purpose) {
+            MuzzaAudioCache.store(item, url: url, headers: response.headers, expectedLength: response.contentLength)
+        }
         let loudnessDb = response.loudnessDb ?? response.perceptualLoudnessDb
         let userAgent = response.headers.first { $0.key.lowercased() == "user-agent" }?.value
         let needsHeaders = response.headers.keys.contains { $0.lowercased() != "user-agent" }
@@ -1800,7 +1896,7 @@ final class MuzzaPlayback: ObservableObject {
         let expectedQueueRevision = queueRevision
         prefetchTask = Task { @MainActor in
             do {
-                let prepared = try await prepareAudioAsset(for: next)
+                let prepared = try await prepareAudioAsset(for: next, purpose: .prefetch)
                 guard !Task.isCancelled,
                       playbackID == expectedPlaybackID,
                       queueRevision == expectedQueueRevision,
@@ -2159,6 +2255,7 @@ final class MuzzaPlayback: ObservableObject {
                 loadedNowPlayingArtworkKey = artworkKey
                 nowPlayingArtworkImage = image
                 info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                if let artworkKey { updateDynamicAccentColor(from: image, key: artworkKey) }
             }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -2180,6 +2277,7 @@ final class MuzzaPlayback: ObservableObject {
         if let cached = Self.nowPlayingArtworkCache.object(forKey: url.absoluteString as NSString) {
             loadedNowPlayingArtworkKey = key
             nowPlayingArtworkImage = cached
+            updateDynamicAccentColor(from: cached, key: key)
             var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -2195,11 +2293,49 @@ final class MuzzaPlayback: ObservableObject {
                 Self.nowPlayingArtworkCache.setObject(image, forKey: url.absoluteString as NSString)
                 self.loadedNowPlayingArtworkKey = key
                 self.nowPlayingArtworkImage = image
+                self.updateDynamicAccentColor(from: image, key: key)
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                 info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info
             } catch {}
         }
+    }
+
+    func refreshDynamicAccentColor() {
+        guard UserDefaults.standard.bool(forKey: "muzza.dynamicColorsFromCover"),
+              let image = nowPlayingArtworkImage,
+              let key = loadedNowPlayingArtworkKey else { return }
+        dynamicAccentArtworkKey = nil
+        updateDynamicAccentColor(from: image, key: key)
+    }
+
+    private func updateDynamicAccentColor(from image: UIImage, key: String) {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: "muzza.dynamicColorsFromCover"),
+              dynamicAccentArtworkKey != key,
+              let input = CIImage(image: image) else { return }
+
+        let filter = CIFilter.areaAverage()
+        filter.inputImage = input
+        filter.extent = input.extent
+        guard let output = filter.outputImage else { return }
+
+        var pixel = [UInt8](repeating: 0, count: 4)
+        pixel.withUnsafeMutableBytes { bytes in
+            guard let baseAddress = bytes.baseAddress else { return }
+            Self.artworkColorContext.render(
+                output,
+                toBitmap: baseAddress,
+                rowBytes: 4,
+                bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                format: .RGBA8,
+                colorSpace: CGColorSpaceCreateDeviceRGB()
+            )
+        }
+        guard pixel[3] > 0 else { return }
+        let hex = String(format: "%02X%02X%02X", pixel[0], pixel[1], pixel[2])
+        defaults.set(hex, forKey: "muzza.dominantCoverColor")
+        dynamicAccentArtworkKey = key
     }
 
     private var queuePersistenceEnabled: Bool {

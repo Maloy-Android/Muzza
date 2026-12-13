@@ -19,12 +19,28 @@ import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import platform.Foundation.NSUUID
+import platform.Foundation.NSUserDefaults
 import kotlin.time.Clock
 
 private val iosDriver by lazy { DatabaseDriverFactory().createDriver() }
 private val iosDatabase by lazy { MuzzaDatabase(iosDriver) }
 private val iosDatabaseMutex = Mutex()
+private const val IOS_ALBUM_ARTISTS_KEY_PREFIX = "muzza.ios.albumArtists."
+
+internal fun saveIosAlbumArtists(albumID: String, artists: List<IosArtistMetadata>) {
+    if (artists.isEmpty()) return
+    NSUserDefaults.standardUserDefaults.setObject(
+        iosJson.encodeToString(artists),
+        forKey = IOS_ALBUM_ARTISTS_KEY_PREFIX + albumID,
+    )
+}
+
+private fun savedIosAlbumArtists(albumID: String): List<IosArtistMetadata>? =
+    NSUserDefaults.standardUserDefaults
+        .stringForKey(IOS_ALBUM_ARTISTS_KEY_PREFIX + albumID)
+        ?.let { encoded -> runCatching { iosJson.decodeFromString<List<IosArtistMetadata>>(encoded) }.getOrNull() }
 
 internal class IosDuplicateSongException : IllegalStateException("This song is already in the playlist.")
 
@@ -153,7 +169,7 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
         )
     }
     val albums = albumQueries.selectAll().executeAsList().filter { it.bookmarkedAt != null }.map { album ->
-        val artists = songAlbumMapQueries.selectByAlbum(album.id).executeAsList()
+        val artists = savedIosAlbumArtists(album.id) ?: songAlbumMapQueries.selectByAlbum(album.id).executeAsList()
             .flatMap { albumSong ->
                 songArtistMapQueries.selectArtistsBySong(albumSong.songId).executeAsList()
             }
@@ -181,7 +197,7 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
         .filter { it.dateDownload != null }
         .sortedByDescending { it.dateDownload }
         .map { songToIosMediaItem(it.toModel()) }
-    val recent = eventQueries.selectRecent(100).executeAsList()
+    val recent = eventQueries.selectRecent(Int.MAX_VALUE).executeAsList()
         .distinctBy { it.songId }
         .mapNotNull { event ->
             songQueries.selectById(event.songId).executeAsOneOrNull()?.toModel()
@@ -255,6 +271,7 @@ fun setIosCollectionSaved(json: String, saved: Boolean, completion: (String) -> 
             "album" -> {
                 val existing = db.albumQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
                 require(saved || existing != null) { "Album not found in the library." }
+                saveIosAlbumArtists(item.id, item.artists)
                 val album = (existing ?: AlbumEntity(
                     id = item.id, title = item.title, songCount = 0, duration = 0, lastUpdateTime = time,
                 )).copy(

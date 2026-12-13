@@ -2,7 +2,64 @@ import Foundation
 import Shared
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 import UserNotifications
+
+private struct MuzzaAlbumArtGradient: View {
+    let artworkURL: String
+    @State private var colors = [Color(.secondarySystemBackground), Color(.systemBackground)]
+
+    var body: some View {
+        LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea()
+            .task(id: artworkURL) {
+                colors = [Color(.secondarySystemBackground), Color(.systemBackground)]
+                if let palette = await Self.palette(from: artworkURL) {
+                    guard !Task.isCancelled else { return }
+                    colors = palette
+                }
+            }
+    }
+
+    private static func palette(from artworkURL: String) async -> [Color]? {
+        let rawURL = artworkURL.hasPrefix("//") ? "https:\(artworkURL)" : artworkURL
+        guard var components = URLComponents(string: rawURL),
+              ["http", "https"].contains(components.scheme?.lowercased() ?? "") else { return nil }
+        components.scheme = "https"
+        guard let url = components.url else { return nil }
+
+        do {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let image = UIImage(data: data)?.cgImage else { return nil }
+
+            var pixels = [UInt8](repeating: 0, count: 12)
+            return pixels.withUnsafeMutableBytes { buffer -> [Color]? in
+                guard let context = CGContext(
+                    data: buffer.baseAddress,
+                    width: 1,
+                    height: 3,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                ) else { return nil }
+                context.interpolationQuality = .high
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 3))
+                return (0..<3).reversed().map { row in
+                    let offset = row * 4
+                    return Color(
+                        red: Double(buffer[offset]) / 255,
+                        green: Double(buffer[offset + 1]) / 255,
+                        blue: Double(buffer[offset + 2]) / 255
+                    )
+                }
+            }
+        } catch {
+            return nil
+        }
+    }
+}
 
 private struct MuzzaBackupDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
@@ -34,7 +91,7 @@ struct MuzzaMiniPlayer: View {
     @State private var isClearingQueue = false
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
 
-    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.effectiveColor ?? MuzzaAccent.coral.effectiveColor }
+    private var accent: Color { MuzzaAccent.selection(rawValue: accentRaw).effectiveColor }
 
     init(playback: MuzzaPlayback, open: @escaping () -> Void) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -140,7 +197,7 @@ struct MuzzaPlayerView: View {
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
     @AppStorage("muzza.playerBackgroundStyle") private var playerBackgroundStyle = "default"
 
-    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.effectiveColor ?? MuzzaAccent.coral.effectiveColor }
+    private var accent: Color { MuzzaAccent.selection(rawValue: accentRaw).effectiveColor }
     @GestureState private var artworkDragX: CGFloat = 0
     @State private var artworkSwipeOffset: CGFloat = 0
 
@@ -327,7 +384,9 @@ struct MuzzaPlayerView: View {
                 }
                 .background(
                     Group {
-                        if playerBackgroundStyle == "blur", let item = playback.current, let url = URL(string: item.thumbnail) {
+                        if playerBackgroundStyle == "gradient", let item = playback.current {
+                            MuzzaAlbumArtGradient(artworkURL: item.thumbnail)
+                        } else if playerBackgroundStyle == "blur", let item = playback.current, let url = URL(string: item.thumbnail) {
                             ZStack {
                                 AsyncImage(url: url) { image in
                                     image.resizable().scaledToFill()
@@ -442,7 +501,7 @@ private struct MuzzaPlayerActionsView: View {
     @State private var navigationDestination: MuzzaCollectionRoute?
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
 
-    private var accent: Color { MuzzaAccent(rawValue: accentRaw)?.effectiveColor ?? MuzzaAccent.coral.effectiveColor }
+    private var accent: Color { MuzzaAccent.selection(rawValue: accentRaw).effectiveColor }
 
     var body: some View {
         NavigationStack {
@@ -766,7 +825,7 @@ struct MuzzaSettingsView: View {
                         Picker("Accent color", selection: $accentColor) {
                             ForEach(MuzzaAccent.allCases, id: \.rawValue) { accent in
                                 HStack {
-                                    Circle().fill(accent.color).frame(width: 12, height: 12)
+                                    Circle().fill(accent.effectiveColor).frame(width: 12, height: 12)
                                     Text(accent.title)
                                 }
                                 .tag(accent.rawValue)
@@ -779,6 +838,9 @@ struct MuzzaSettingsView: View {
                         }
                         Toggle("Pure black", isOn: $pureBlack)
                         Toggle("Dynamic colors from cover", isOn: $dynamicColorsFromCover)
+                            .onChange(of: dynamicColorsFromCover) { _ in
+                                playback.refreshDynamicAccentColor()
+                            }
                         Picker("Player background", selection: $playerBackgroundStyle) {
                             Text("Default").tag("default")
                             Text("Gradient").tag("gradient")

@@ -1,5 +1,7 @@
 import Foundation
+import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 private func muzzaLocalizedCount(
@@ -121,6 +123,13 @@ private struct MuzzaLibraryCategoryView: View {
     private var filteredArtists: [MuzzaLiveItem] {
         sortedArtists.filter {
             MuzzaMediaRules.searchMatches(query: librarySearchText, title: $0.title, subtitle: $0.subtitle)
+        }.map { artist in
+            let count = liked.filter { song in
+                song.artists?.contains { $0.id == artist.id } == true
+            }.count
+            return artist.withSubtitle(
+                muzzaLocalizedCount(count, singular: "song", few: "songs few", plural: "songs")
+            )
         }
     }
 
@@ -281,9 +290,9 @@ private struct MuzzaLibraryCategoryView: View {
                     } label: {
                         Image(systemName: "plus")
                             .font(.title2.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(MuzzaAccent.stored.contrastColor)
                             .frame(width: 56, height: 56)
-                            .background(Color.accentColor)
+                            .background(MuzzaAccent.stored.effectiveColor)
                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                             .shadow(radius: 4, y: 2)
                     }
@@ -858,7 +867,7 @@ struct MuzzaLibraryView: View {
         } else {
             Image(systemName: "heart.fill")
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(MuzzaAccent.stored.contrastColor)
                 .frame(width: 36, height: 36)
                 .background(LinearGradient(
                     colors: [Color.accentColor, Color.accentColor.opacity(0.5)],
@@ -992,6 +1001,18 @@ struct MuzzaLibraryView: View {
                             .frame(width: 120, alignment: .leading)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            MuzzaCollectionPlaybackActions(item: artist, playback: playback)
+                            Button {
+                                playback.toggleSaved(artist)
+                            } label: {
+                                Label(
+                                    playback.isSaved(artist) ? "Remove from library" : "Save",
+                                    systemImage: playback.isSaved(artist) ? "bookmark.slash" : "bookmark"
+                                )
+                            }
+                            .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -1412,7 +1433,7 @@ struct MuzzaCollectionView: View {
                             playback: playback,
                             layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
                             mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
-                            showsTitle: !isBrowsePage,
+                            showsTitle: true,
                             showsSeeAll: !isBrowsePage,
                             hidesArtistNavigation: route.kind == "artist",
                             usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind),
@@ -1511,29 +1532,35 @@ struct MuzzaCollectionView: View {
 
     @ViewBuilder
     private func playbackButtons(_ collection: MuzzaLiveItem?) -> some View {
-        if let first = songs.first {
+        let tracks = route.kind == "artist" ? artistTracks : songs
+        if let first = tracks.first {
             Button {
-                playback.play(first, in: songs, startingAt: 0, queueTitle: collectionTitle)
+                playback.play(first, in: tracks, startingAt: 0, queueTitle: collectionTitle)
             } label: {
                 Label("Play", systemImage: "play.fill")
+                    .foregroundStyle(MuzzaAccent.stored.contrastColor)
             }
             .buttonStyle(.borderedProminent)
             Button {
-                playback.playShuffled(songs, queueTitle: collectionTitle)
+                playback.playShuffled(tracks, queueTitle: collectionTitle)
             } label: {
                 Label("Shuffle", systemImage: "shuffle")
             }
             .buttonStyle(.bordered)
-            if let collection, collection.radioEndpoint != nil || collection.playlistId != nil {
-                Button {
-                    playback.playCollection(collection, radio: true)
-                } label: {
-                    Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
-                }
-                .buttonStyle(.bordered)
-                .disabled(playback.isLoadingCollection || playback.isLoadingRadio)
-            }
         }
+        if let collection, collection.radioEndpoint != nil || collection.playlistId != nil {
+            Button {
+                playback.playCollection(collection, radio: true)
+            } label: {
+                Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+            }
+            .buttonStyle(.bordered)
+            .disabled(playback.isLoadingCollection || playback.isLoadingRadio)
+        }
+    }
+
+    private var artistTracks: [MuzzaLiveItem] {
+        uniqueItems(songs + sections.flatMap(\.items).filter { $0.kind == "song" })
     }
 
     private var titleFrameReader: some View {
@@ -1659,7 +1686,7 @@ struct MuzzaCollectionView: View {
                     Spacer()
                     Image(systemName: autoPlaylistIcon)
                         .font(.system(size: 80, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(MuzzaAccent.stored.contrastColor)
                         .frame(width: 220, height: 220)
                         .background(LinearGradient(
                             colors: [Color.accentColor, Color.accentColor.opacity(0.45)],
@@ -1669,18 +1696,10 @@ struct MuzzaCollectionView: View {
                     Spacer()
                 }
                 .padding(.top, 8)
-            } else if route.kind == "localPlaylist" && collection.thumbnail.isEmpty {
+            } else if route.kind == "localPlaylist" {
                 HStack {
                     Spacer()
-                    Image(systemName: "music.note.list")
-                        .font(.system(size: 80, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 220, height: 220)
-                        .background(LinearGradient(
-                            colors: [Color.accentColor, Color.accentColor.opacity(0.45)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        ))
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    MuzzaLocalPlaylistArtwork(item: collection, size: 220)
                     Spacer()
                 }
                 .padding(.top, 8)
@@ -1892,6 +1911,8 @@ struct MuzzaCollectionView: View {
         requestID = id
         let key = "\(route.kind)-\(route.id)-\(route.params ?? "")-\(hideExplicit)"
         let canPreserveItems = loadedKey == key
+        let preservedContinuation = canPreserveItems ? continuation : nil
+        let preservedRelatedContinuation = canPreserveItems ? relatedContinuation : nil
         isLoading = true
         loadError = nil
         pageError = nil
@@ -1902,6 +1923,7 @@ struct MuzzaCollectionView: View {
             resolvedCollection = nil
             continuation = nil
             relatedContinuation = nil
+            loadedContinuations.removeAll()
         }
         defer { if requestID == id { isLoading = false } }
         do {
@@ -1918,10 +1940,9 @@ struct MuzzaCollectionView: View {
                     }.count
                 }
             }
-            continuation = response.continuation
-            relatedContinuation = response.relatedContinuation
+            continuation = canPreserveItems ? preservedContinuation : response.continuation
+            relatedContinuation = canPreserveItems ? preservedRelatedContinuation : response.relatedContinuation
             loadedKey = key
-            loadedContinuations.removeAll()
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             loadError = error.localizedDescription
@@ -2000,7 +2021,9 @@ struct MuzzaCollectionView: View {
         var merged = fresh
         for oldSection in old {
             if let index = merged.firstIndex(where: {
-                $0.title == oldSection.title && $0.moreItem?.id == oldSection.moreItem?.id
+                $0.title == oldSection.title
+                    && $0.moreItem?.kind == oldSection.moreItem?.kind
+                    && $0.moreItem?.id == oldSection.moreItem?.id
             }) {
                 let current = merged[index]
                 var seen = Set<String>()
@@ -2017,5 +2040,144 @@ struct MuzzaCollectionView: View {
             }
         }
         return merged
+    }
+}
+
+private enum MuzzaLocalPlaylistArtworkStore {
+    private static let maximumDimension: CGFloat = 1200
+
+    private static func fileURL(for playlistID: String) -> URL {
+        let directory = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        )[0].appendingPathComponent("Muzza/PlaylistArtwork", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        )
+        var hash: UInt64 = 14695981039346656037
+        for byte in playlistID.utf8 {
+            hash = (hash ^ UInt64(byte)) &* 1099511628211
+        }
+        return directory.appendingPathComponent("playlist-\(String(hash, radix: 16)).jpg")
+    }
+
+    static func image(for playlistID: String) -> UIImage? {
+        UIImage(contentsOfFile: fileURL(for: playlistID).path)
+    }
+
+    @discardableResult
+    static func save(_ data: Data, for playlistID: String) throws -> UIImage {
+        guard let source = UIImage(data: data), source.size.width > 0, source.size.height > 0 else {
+            throw MuzzaAPIError.requestFailed("The selected image could not be read.")
+        }
+        let scale = min(1, maximumDimension / max(source.size.width, source.size.height))
+        let size = CGSize(width: source.size.width * scale, height: source.size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { _ in source.draw(in: CGRect(origin: .zero, size: size)) }
+        guard let jpeg = image.jpegData(compressionQuality: 0.88) else {
+            throw MuzzaAPIError.requestFailed("The selected image could not be saved.")
+        }
+        let url = fileURL(for: playlistID)
+        try jpeg.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: url.path
+        )
+        return image
+    }
+
+    static func remove(for playlistID: String) throws {
+        let url = fileURL(for: playlistID)
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+}
+
+private struct MuzzaLocalPlaylistArtwork: View {
+    let item: MuzzaLiveItem
+    let size: CGFloat
+    @State private var customArtwork: UIImage?
+    @State private var photoSelection: PhotosPickerItem?
+    @State private var artworkError: String?
+    @State private var showRemoveConfirmation = false
+
+    var body: some View {
+        PhotosPicker(selection: $photoSelection, matching: .images) {
+            artwork
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if customArtwork != nil {
+                Button(role: .destructive) {
+                    showRemoveConfirmation = true
+                } label: {
+                    Label("Remove custom cover", systemImage: "trash")
+                }
+            }
+        }
+        .confirmationDialog("Remove custom cover?", isPresented: $showRemoveConfirmation) {
+            Button("Remove", role: .destructive) {
+                do {
+                    try MuzzaLocalPlaylistArtworkStore.remove(for: item.id)
+                    customArtwork = nil
+                } catch {
+                    artworkError = error.localizedDescription
+                }
+            }
+        }
+        .alert(
+            "Could not update artwork",
+            isPresented: Binding(
+                get: { artworkError != nil },
+                set: { if !$0 { artworkError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { artworkError = nil }
+        } message: {
+            Text(artworkError ?? "")
+        }
+        .task(id: item.id) {
+            customArtwork = MuzzaLocalPlaylistArtworkStore.image(for: item.id)
+        }
+        .onChange(of: photoSelection) { selection in
+            guard let selection else { return }
+            Task {
+                do {
+                    guard let data = try await selection.loadTransferable(type: Data.self) else {
+                        throw MuzzaAPIError.requestFailed("No image was selected.")
+                    }
+                    customArtwork = try MuzzaLocalPlaylistArtworkStore.save(data, for: item.id)
+                } catch {
+                    artworkError = error.localizedDescription
+                }
+                if photoSelection == selection { photoSelection = nil }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var artwork: some View {
+        if let customArtwork {
+            Image(uiImage: customArtwork)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        } else if !item.thumbnail.isEmpty {
+            MuzzaArtwork(item: item, size: size)
+        } else {
+            Image(systemName: "music.note.list")
+                .font(.system(size: 80, weight: .semibold))
+                .foregroundStyle(MuzzaAccent.stored.contrastColor)
+                .frame(width: size, height: size)
+                .background(LinearGradient(
+                    colors: [Color.accentColor, Color.accentColor.opacity(0.45)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ))
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
     }
 }

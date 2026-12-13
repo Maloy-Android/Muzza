@@ -365,7 +365,7 @@ private struct MuzzaHomeView: View {
     private var visibleSimilarSections: [MuzzaLiveSection] {
         let similarKeys = Set(similar.map(homeSectionKey))
         let matchingFeedSections = sections.filter { similarKeys.contains(homeSectionKey($0)) }
-        dedupHomeSections(
+        return dedupHomeSections(
             mergeSections(similar, matchingFeedSections),
             excluding: Set((forgottenFavoritesItems + dailyDiscoverItems + communityPlaylistItems).map(homeItemKey))
         )

@@ -868,8 +868,6 @@ fun fetchIosExplore(hideExplicit: Boolean, completion: (String) -> Unit) = iosRe
     val page = YouTube.explore().getOrThrow()
     val newMixes = YouTube.newReleasesMixesPlaylists().getOrThrow().newMixesPlaylists
     val moodsAndGenres = fetchIosMoodAndGenresSections()
-        .flatMap { it.items }
-        .distinctBy { it.id to it.params }
     IosBridgeResponse(
         sections = buildList {
             newMixes.iosItems(hideExplicit).takeIf { it.isNotEmpty() }?.let {
@@ -905,20 +903,8 @@ fun fetchIosExplore(hideExplicit: Boolean, completion: (String) -> Unit) = iosRe
                     ),
                 )
             }
-            moodsAndGenres.takeIf { it.isNotEmpty() }?.let { genres ->
-                add(
-                    IosMediaSection(
-                        title = "Moods and genres",
-                        items = genres,
-                        moreItem = IosMediaItem(
-                            id = "moodAndGenres",
-                            title = "Moods and genres",
-                            subtitle = "",
-                            thumbnail = "",
-                            kind = "moodAndGenres",
-                        ),
-                    ),
-                )
+            moodsAndGenres.forEach { section ->
+                if (section.items.isNotEmpty()) add(section)
             }
         },
     )

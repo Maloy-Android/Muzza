@@ -905,15 +905,27 @@ struct MuzzaLibraryView: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
         .contextMenu {
-            Button {
-                playback.playCollection(muzzaCollectionItem(
-                    id: "liked-songs", title: likedTitle, subtitle: "", thumbnail: "", kind: "likedPlaylist"
-                ))
-            } label: { Label("Play", systemImage: "play.fill") }
-            .disabled(liked.isEmpty)
-            Button {
-                playback.playShuffled(liked, queueTitle: likedTitle)
-            } label: { Label("Shuffle", systemImage: "shuffle") }
+             Button {
+                 playback.playCollection(muzzaCollectionItem(
+                     id: "liked-songs", title: likedTitle, subtitle: "", thumbnail: "", kind: "likedPlaylist"
+                 ))
+             } label: { Label("Play", systemImage: "play.fill") }
+             .disabled(liked.isEmpty)
+             Button {
+                 playback.playCollection(
+                     muzzaCollectionItem(
+                         id: "liked-songs", title: likedTitle, subtitle: "", thumbnail: "", kind: "likedPlaylist",
+                         radioEndpoint: MuzzaRadioEndpoint(
+                             videoId: nil, playlistId: "LM", playlistSetVideoId: nil, params: nil, index: nil
+                         )
+                     ),
+                     radio: true
+                 )
+             } label: { Label("Start radio", systemImage: "dot.radiowaves.left.and.right") }
+             .disabled(liked.isEmpty || playback.isLoadingRadio)
+             Button {
+                 playback.playShuffled(liked, queueTitle: likedTitle)
+             } label: { Label("Shuffle", systemImage: "shuffle") }
             .disabled(liked.isEmpty)
         }
     }

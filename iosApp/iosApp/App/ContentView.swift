@@ -313,12 +313,17 @@ private struct MuzzaHomeView: View {
     }
 
     private var visibleSimilarSections: [MuzzaLiveSection] {
-        let feedKeys = Set(sections.compactMap(\.sourceKey))
-        let feedItemKeys = Set(sections.flatMap(\.items).map { "\($0.kind):\($0.id)" })
+        var seenSectionKeys = Set(sections.flatMap { sectionIdentityKeys(for: $0) })
+        var seenItemKeys = Set(sections.flatMap(\.items).map(itemIdentity))
+        seenItemKeys.formUnion(dailyDiscoverItems.map(itemIdentity))
+        seenItemKeys.formUnion(communityPlaylistItems.map(itemIdentity))
         return similar.compactMap { section in
-            if let sourceKey = section.sourceKey, feedKeys.contains(sourceKey) { return nil }
-            let items = section.items.filter { !feedItemKeys.contains("\($0.kind):\($0.id)") }
+            let sectionKeys = sectionIdentityKeys(for: section)
+            if !seenSectionKeys.isDisjoint(with: sectionKeys) { return nil }
+            let items = section.items.filter { !seenItemKeys.contains(itemIdentity($0)) }
             guard !items.isEmpty else { return nil }
+            seenSectionKeys.formUnion(sectionKeys)
+            seenItemKeys.formUnion(items.map(itemIdentity))
             return MuzzaLiveSection(
                 title: section.title,
                 items: items,
@@ -595,32 +600,74 @@ private struct MuzzaHomeView: View {
         _ incoming: [MuzzaLiveSection]
     ) -> [MuzzaLiveSection] {
         var merged = existing
-        var indicesBySource: [String: Int] = [:]
-        for (index, section) in merged.enumerated() {
-            if let sourceKey = section.sourceKey, indicesBySource[sourceKey] == nil {
-                indicesBySource[sourceKey] = index
-            }
-        }
-
         for section in incoming {
-            if let sourceKey = section.sourceKey, let index = indicesBySource[sourceKey] {
+            guard !section.items.isEmpty else { continue }
+            if let index = merged.firstIndex(where: { sectionsRepresentSameContent($0, section) }) {
                 let current = merged[index]
-                var seenItems = Set(current.items.map { "\($0.kind):\($0.id)" })
-                let newItems = section.items.filter { seenItems.insert("\($0.kind):\($0.id)").inserted }
+                var seenItems = Set(current.items.map(itemIdentity))
+                let newItems = section.items.filter { seenItems.insert(itemIdentity($0)).inserted }
                 merged[index] = MuzzaLiveSection(
-                    title: current.title,
+                    title: preferredSectionTitle(current, section),
                     items: current.items + newItems,
                     moreItem: current.moreItem ?? section.moreItem,
-                    sourceKey: sourceKey
+                    sourceKey: current.sourceKey ?? section.sourceKey
                 )
             } else {
-                if let sourceKey = section.sourceKey {
-                    indicesBySource[sourceKey] = merged.count
+                var seenItems = Set<String>()
+                let uniqueItems = section.items.filter { seenItems.insert(itemIdentity($0)).inserted }
+                if !uniqueItems.isEmpty {
+                    merged.append(MuzzaLiveSection(
+                        title: section.title,
+                        items: uniqueItems,
+                        moreItem: section.moreItem,
+                        sourceKey: section.sourceKey
+                    ))
                 }
-                merged.append(section)
             }
         }
         return merged
+    }
+
+    private func itemIdentity(_ item: MuzzaLiveItem) -> String {
+        "\(item.kind):\(item.id)"
+    }
+
+    private func normalizedTitle(_ title: String) -> String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .lowercased()
+    }
+
+    private func sectionIdentityKeys(for section: MuzzaLiveSection) -> Set<String> {
+        var keys = Set<String>()
+        if let sourceKey = section.sourceKey, !sourceKey.isEmpty { keys.insert("source:\(sourceKey)") }
+        let title = normalizedTitle(section.title)
+        if !title.isEmpty { keys.insert("title:\(title)") }
+        let items = section.items.map(itemIdentity)
+        if !items.isEmpty { keys.insert("items:\(items.sorted().joined(separator: ","))") }
+        return keys
+    }
+
+    private func sectionsRepresentSameContent(_ lhs: MuzzaLiveSection, _ rhs: MuzzaLiveSection) -> Bool {
+        if let leftSource = lhs.sourceKey, let rightSource = rhs.sourceKey,
+           !leftSource.isEmpty, leftSource == rightSource { return true }
+        let leftTitle = normalizedTitle(lhs.title)
+        let rightTitle = normalizedTitle(rhs.title)
+        if !leftTitle.isEmpty && leftTitle == rightTitle { return true }
+        let leftItems = Set(lhs.items.map(itemIdentity))
+        let rightItems = Set(rhs.items.map(itemIdentity))
+        guard !leftItems.isEmpty, !rightItems.isEmpty else { return false }
+        let overlap = leftItems.intersection(rightItems).count
+        let smaller = min(leftItems.count, rightItems.count)
+        return overlap == smaller && Double(overlap) / Double(max(leftItems.count, rightItems.count)) >= 0.5
+    }
+
+    private func preferredSectionTitle(_ lhs: MuzzaLiveSection, _ rhs: MuzzaLiveSection) -> String {
+        let left = lhs.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let right = rhs.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if left.isEmpty { return right }
+        if right.isEmpty { return left }
+        return left.count >= right.count ? left : right
     }
 
 }

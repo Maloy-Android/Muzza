@@ -105,6 +105,8 @@ final class MuzzaPlaybackProgress: ObservableObject {
 
 @MainActor
 final class MuzzaPlayback: ObservableObject {
+    private static let remoteLibrarySyncInterval: TimeInterval = 30 * 60
+
     private struct PreparedAudioAsset {
         let asset: AVURLAsset
         let loader: MuzzaResourceLoader?
@@ -150,8 +152,11 @@ final class MuzzaPlayback: ObservableObject {
     @Published private(set) var libraryChangeToken = 0
     @Published var libraryError: String?
     @Published var message: String?
+    @Published var playbackError: String?
     @Published var importedM3USongs: [MuzzaLiveItem] = []
     @Published var showImportPlaylistDialog = false
+    @Published private(set) var addToPlaylistItems: [MuzzaLiveItem] = []
+    @Published var showAddToPlaylistDialog = false
 
     private let primaryPlayer = AVPlayer()
     private let secondaryPlayer = AVPlayer()
@@ -843,6 +848,21 @@ final class MuzzaPlayback: ObservableObject {
         }
     }
 
+    func presentAddToPlaylist(for items: [MuzzaLiveItem]) {
+        let addablePlaylists = playlists.contains {
+            $0.kind == "localPlaylist" ||
+                ($0.kind == "playlist" && $0.isEditable == true && canSyncPlaylists)
+        }
+        guard !items.isEmpty, addablePlaylists else { return }
+        addToPlaylistItems = items
+        showAddToPlaylistDialog = true
+    }
+
+    func dismissAddToPlaylistDialog() {
+        showAddToPlaylistDialog = false
+        addToPlaylistItems = []
+    }
+
     func deletePlaylist(_ playlist: MuzzaLiveItem) async -> Bool {
         await changeLibrary { try await MuzzaAPI.deletePlaylist(playlist) }
     }
@@ -912,7 +932,7 @@ final class MuzzaPlayback: ObservableObject {
     private func shouldSyncRemoteLibrary(key: String, force: Bool) -> Bool {
         guard !force,
               let lastSync = UserDefaults.standard.object(forKey: key) as? Date else { return true }
-        return Date().timeIntervalSince(lastSync) >= 5 * 60
+        return Date().timeIntervalSince(lastSync) >= Self.remoteLibrarySyncInterval
     }
 
     private func resetRemoteSyncTimestamps() {
@@ -1783,6 +1803,7 @@ final class MuzzaPlayback: ObservableObject {
 
     private func start(_ item: MuzzaLiveItem) {
         stopCurrentItem()
+        playbackError = nil
         let id = playbackID
         finishedPlaybackID = nil
         current = item
@@ -1814,13 +1835,18 @@ final class MuzzaPlayback: ObservableObject {
                 resourceLoader?.invalidate()
                 resourceLoader = nil
                 if UserDefaults.standard.bool(forKey: "muzza.autoSkipError") {
-                    message = nil
                     next()
                 } else {
-                    message = error.localizedDescription
+                    playbackError = error.localizedDescription
                 }
             }
         }
+    }
+
+    func retryCurrentPlayback() {
+        guard let current else { return }
+        playbackError = nil
+        start(current)
     }
 
     private func prepareAudioAsset(
@@ -2077,10 +2103,9 @@ final class MuzzaPlayback: ObservableObject {
                     self.resourceLoader?.invalidate()
                     self.resourceLoader = nil
                     if UserDefaults.standard.bool(forKey: "muzza.autoSkipError") {
-                        self.message = nil
                         self.next()
                     } else {
-                        self.message = item.error?.localizedDescription ?? "The audio could not be played."
+                        self.playbackError = item.error?.localizedDescription ?? "The audio could not be played."
                     }
                 default:
                     break
@@ -2108,10 +2133,9 @@ final class MuzzaPlayback: ObservableObject {
                 self.resourceLoader?.invalidate()
                 self.resourceLoader = nil
                 if UserDefaults.standard.bool(forKey: "muzza.autoSkipError") {
-                    self.message = nil
                     self.next()
                 } else {
-                    self.message = error?.localizedDescription ?? "Playback stopped unexpectedly."
+                    self.playbackError = error?.localizedDescription ?? "Playback stopped unexpectedly."
                 }
             }
         }

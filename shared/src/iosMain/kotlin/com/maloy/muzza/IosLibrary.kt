@@ -216,8 +216,7 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
 }
 
 private fun MuzzaDatabase.recentHistory(limit: Long): List<IosMediaItem> =
-    eventQueries.selectRecent(limit).executeAsList()
-        .distinctBy { it.songId }
+    eventQueries.selectRecentBySong(limit).executeAsList()
         .mapNotNull { event ->
             songQueries.selectById(event.songId).executeAsOneOrNull()?.toModel()
                 ?.let { songToIosMediaItem(it).copy(playedAt = event.timestamp) }
@@ -617,7 +616,14 @@ fun fetchIosSimilar(hideExplicit: Boolean, completion: (String) -> Unit) = iosRe
                     kind = "artist",
                 )
                 items.iosItems(hideExplicit).shuffled().takeIf { it.isNotEmpty() }
-                    ?.let { IosMediaSection(artist.name, it, header) }
+                    ?.let {
+                        IosMediaSection(
+                            title = artist.name,
+                            items = it,
+                            moreItem = header,
+                            sourceKey = "browse:${artist.id}:",
+                        )
+                    }
             }
         }
         val songJobs = songs.map { song ->
@@ -633,7 +639,14 @@ fun fetchIosSimilar(hideExplicit: Boolean, completion: (String) -> Unit) = iosRe
                     thumbnail = song.thumbnail, kind = "album",
                 )
                 items.iosItems(hideExplicit).shuffled().takeIf { it.isNotEmpty() }
-                    ?.let { IosMediaSection(song.title, it, header) }
+                    ?.let {
+                        IosMediaSection(
+                            title = song.title,
+                            items = it,
+                            moreItem = header,
+                            sourceKey = "similar-song:${song.id}",
+                        )
+                    }
             }
         }
         (artistJobs + songJobs).awaitAll().filterNotNull().shuffled()

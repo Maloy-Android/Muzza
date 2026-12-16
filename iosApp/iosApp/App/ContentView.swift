@@ -185,6 +185,11 @@ struct ContentView: View {
         .fullScreenCover(isPresented: $showSearch) { MuzzaSearchView(playback: playback).tint(accentTint) }
         .fullScreenCover(isPresented: $showSettings) { MuzzaSettingsView(playback: playback, account: account).tint(accentTint) }
         .fullScreenCover(isPresented: $showPlayer) { MuzzaPlayerView(playback: playback).tint(accentTint) }
+        .sheet(isPresented: $playback.showAddToPlaylistDialog, onDismiss: {
+            playback.dismissAddToPlaylistDialog()
+        }) {
+            MuzzaAddToPlaylistDialog(playback: playback).muzzaTint()
+        }
         .onChange(of: account.revision) { _ in
             playback.accountDidChange(isSignedIn: account.profile != nil)
             Task { await playback.refreshLibrary() }
@@ -307,11 +312,40 @@ private struct MuzzaHomeView: View {
         _showSettings = showSettings
     }
 
+    private var visibleSimilarSections: [MuzzaLiveSection] {
+        let feedKeys = Set(sections.compactMap(\.sourceKey))
+        let feedItemKeys = Set(sections.flatMap(\.items).map { "\($0.kind):\($0.id)" })
+        return similar.compactMap { section in
+            if let sourceKey = section.sourceKey, feedKeys.contains(sourceKey) { return nil }
+            let items = section.items.filter { !feedItemKeys.contains("\($0.kind):\($0.id)") }
+            guard !items.isEmpty else { return nil }
+            return MuzzaLiveSection(
+                title: section.title,
+                items: items,
+                moreItem: section.moreItem,
+                sourceKey: section.sourceKey
+            )
+        }
+    }
+
+    private var visibleDailyDiscoverItems: [MuzzaLiveItem] {
+        itemsNotInHomeFeed(dailyDiscoverItems)
+    }
+
+    private var visibleCommunityPlaylistItems: [MuzzaLiveItem] {
+        itemsNotInHomeFeed(communityPlaylistItems)
+    }
+
+    private func itemsNotInHomeFeed(_ items: [MuzzaLiveItem]) -> [MuzzaLiveItem] {
+        let feedItemKeys = Set(sections.flatMap(\.items).map { "\($0.kind):\($0.id)" })
+        return items.filter { !feedItemKeys.contains("\($0.kind):\($0.id)") }
+    }
+
     private func refreshSpeedDialItems() {
         // Mirrors Android: API items plus a "keep listening" mix of library songs, albums, playlists and artists.
         let kinds = ["song", "album", "playlist", "artist"]
         // Android Speed dial filler: quick picks first, then API items and the local mix.
-        let homeSections = (selectedParams == nil ? similar : []) + sections
+        let homeSections = (selectedParams == nil ? visibleSimilarSections : []) + sections
         let home = (quickPicksItems + homeSections.flatMap(\.items)).filter { kinds.contains($0.kind) }
         let local: [[MuzzaLiveItem]] = [
             playback.recent.filter { !hideExplicit || !($0.explicit ?? false) },
@@ -372,24 +406,26 @@ private struct MuzzaHomeView: View {
                             usesSongGrid: true
                         )
                     }
-                    if selectedParams == nil, !dailyDiscoverItems.isEmpty {
+                    if selectedParams == nil, !visibleDailyDiscoverItems.isEmpty {
                         MuzzaMediaSectionView(
                             section: MuzzaLiveSection(
-                                title: "Your daily discover", items: dailyDiscoverItems, moreItem: nil
+                                title: "Your daily discover", items: visibleDailyDiscoverItems, moreItem: nil
                             ),
-                            playback: playback
+                            playback: playback,
+                            homeExtraStyle: .dailyDiscover
                         )
                     }
-                    if selectedParams == nil, !communityPlaylistItems.isEmpty {
+                    if selectedParams == nil, !visibleCommunityPlaylistItems.isEmpty {
                         MuzzaMediaSectionView(
                             section: MuzzaLiveSection(
-                                title: "From the community", items: communityPlaylistItems, moreItem: nil
+                                title: "From the community", items: visibleCommunityPlaylistItems, moreItem: nil
                             ),
-                            playback: playback
+                            playback: playback,
+                            homeExtraStyle: .community
                         )
                     }
                     if selectedParams == nil {
-                        ForEach(Array(similar.enumerated()), id: \.offset) { _, section in
+                        ForEach(Array(visibleSimilarSections.enumerated()), id: \.offset) { _, section in
                             MuzzaMediaSectionView(section: section, playback: playback, isSimilar: true)
                         }
                         if let similarError {
@@ -468,7 +504,7 @@ private struct MuzzaHomeView: View {
         do {
             let response = try await MuzzaAPI.home(hideExplicit: explicit, params: params, continuation: nil)
             guard !Task.isCancelled, requestID == id, selectedParams == params, hideExplicit == explicit else { return }
-            sections = response.sections
+            sections = mergeHomeSections([], response.sections)
             chips = response.chips
             continuation = response.continuation
             loadedContinuations.removeAll()
@@ -498,7 +534,7 @@ private struct MuzzaHomeView: View {
         do {
             let response = try await MuzzaAPI.similar(hideExplicit: hideExplicit)
             guard !Task.isCancelled, requestID == request, selectedParams == nil else { return }
-            similar = response.sections
+            similar = mergeHomeSections([], response.sections)
             refreshSpeedDialItems()
         } catch {
             guard !Task.isCancelled, requestID == request, selectedParams == nil else { return }
@@ -540,7 +576,7 @@ private struct MuzzaHomeView: View {
             let response = try await MuzzaAPI.home(hideExplicit: explicit, params: params, continuation: token)
             guard !Task.isCancelled, requestID == id, selectedParams == params, hideExplicit == explicit else { return }
             loadedContinuations.insert(token)
-            sections.append(contentsOf: response.sections)
+            sections = mergeHomeSections(sections, response.sections)
             refreshSpeedDialItems()
             if response.continuation == token || response.continuation.map({ loadedContinuations.contains($0) }) == true {
                 pageError = "YouTube returned an invalid continuation."
@@ -552,6 +588,39 @@ private struct MuzzaHomeView: View {
             guard !Task.isCancelled, requestID == id else { return }
             pageError = error.localizedDescription
         }
+    }
+
+    private func mergeHomeSections(
+        _ existing: [MuzzaLiveSection],
+        _ incoming: [MuzzaLiveSection]
+    ) -> [MuzzaLiveSection] {
+        var merged = existing
+        var indicesBySource: [String: Int] = [:]
+        for (index, section) in merged.enumerated() {
+            if let sourceKey = section.sourceKey, indicesBySource[sourceKey] == nil {
+                indicesBySource[sourceKey] = index
+            }
+        }
+
+        for section in incoming {
+            if let sourceKey = section.sourceKey, let index = indicesBySource[sourceKey] {
+                let current = merged[index]
+                var seenItems = Set(current.items.map { "\($0.kind):\($0.id)" })
+                let newItems = section.items.filter { seenItems.insert("\($0.kind):\($0.id)").inserted }
+                merged[index] = MuzzaLiveSection(
+                    title: current.title,
+                    items: current.items + newItems,
+                    moreItem: current.moreItem ?? section.moreItem,
+                    sourceKey: sourceKey
+                )
+            } else {
+                if let sourceKey = section.sourceKey {
+                    indicesBySource[sourceKey] = merged.count
+                }
+                merged.append(section)
+            }
+        }
+        return merged
     }
 
 }

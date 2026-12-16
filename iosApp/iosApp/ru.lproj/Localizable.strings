@@ -82,6 +82,10 @@
 "Close player" = "Закрыть плеер";
 "Queue" = "Очередь";
 "Lyrics" = "Текст";
+"Playback error" = "Ошибка воспроизведения";
+"Dismiss" = "Закрыть";
+"Community playlist" = "Плейлист сообщества";
+"No playlists available" = "Нет доступных плейлистов";
 "Lyrics from LRCLIB or KuGou" = "Текст предоставлен LRCLIB или KuGou";
 "Previous" = "Предыдущая";
 "Next" = "Следующая";
@@ -155,6 +159,10 @@
 "Audio cache" = "Кэш аудио";
 "Cached songs limit" = "Лимит кэша треков";
 "Cached songs" = "Кэшированные треки";
+"Cached audio duration" = "Длительность кэшированных треков";
+"Cache remaining" = "Остаток кэша";
+"%d hr %d min" = "%d ч %d мин";
+"%d min" = "%d мин";
 "Clear cached songs" = "Очистить кэш треков";
 "Songs you play are kept on disk so they replay without a connection. They appear in the Cached auto playlist." = "Прослушанные треки сохраняются на диске и воспроизводятся без интернета. Они отображаются в авто плейлисте «Кэш».";
 "Clear listening history" = "Очистить историю прослушиваний";

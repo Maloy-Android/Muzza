@@ -1,5 +1,93 @@
 import SwiftUI
 
+struct MuzzaAddToPlaylistMenuButton: View {
+    let item: MuzzaLiveItem
+    @ObservedObject var playback: MuzzaPlayback
+
+    var body: some View {
+        Button {
+            playback.presentAddToPlaylist(for: [item])
+        } label: {
+            Label("Add to playlist", systemImage: "text.badge.plus")
+        }
+        .disabled(playback.isLibraryBusy)
+    }
+}
+
+struct MuzzaAddToPlaylistDialog: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var playback: MuzzaPlayback
+    @State private var errorMessage: String?
+    @State private var isAdding = false
+
+    private var playlists: [MuzzaLiveItem] {
+        playback.playlists.filter {
+            $0.kind == "localPlaylist" ||
+                ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+                if playlists.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "music.note.list")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("No playlists available")
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 180)
+                } else {
+                    ForEach(playlists) { playlist in
+                        Button {
+                            add(to: playlist)
+                        } label: {
+                            Label(playlist.title, systemImage: "music.note.list")
+                        }
+                        .disabled(isAdding || playback.isLibraryBusy)
+                    }
+                }
+            }
+            .navigationTitle("Add to playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .overlay {
+                if isAdding { ProgressView() }
+            }
+        }
+    }
+
+    private func add(to playlist: MuzzaLiveItem) {
+        guard !isAdding else { return }
+        isAdding = true
+        errorMessage = nil
+        Task {
+            do {
+                for item in playback.addToPlaylistItems {
+                    try await playback.add(item, to: playlist, allowDuplicate: false)
+                }
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isAdding = false
+        }
+    }
+}
+
 struct MuzzaPageBackground: ViewModifier {
     @AppStorage("muzza.pureBlack") private var pureBlack = false
     @Environment(\.colorScheme) private var colorScheme
@@ -338,29 +426,11 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                     Label(playback.isDownloaded(item) ? "Remove download" : "Download", systemImage: "arrow.down.circle")
                 }
             }
-            let addablePlaylists = playback.playlists.filter {
+            if playback.playlists.contains(where: {
                 $0.kind == "localPlaylist" ||
                     ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-            }
-            if !addablePlaylists.isEmpty {
-                Menu {
-                    ForEach(addablePlaylists) { target in
-                        Button {
-                            Task {
-                                do {
-                                    try await playback.add(item, to: target, allowDuplicate: false)
-                                } catch {
-                                    playback.message = error.localizedDescription
-                                }
-                            }
-                        } label: {
-                            Label(target.title, systemImage: "music.note.list")
-                        }
-                    }
-                } label: {
-                    Label("Add to playlist", systemImage: "text.badge.plus")
-                }
-                .disabled(playback.isLibraryBusy)
+            }) {
+                MuzzaAddToPlaylistMenuButton(item: item, playback: playback)
             }
         }
         let targets = muzzaNavigationTargets(for: item)
@@ -943,6 +1013,7 @@ struct MuzzaMediaSectionView: View {
     var hidesArtistNavigation = false
     var usesSongGrid = false
     var isSimilar = false
+    var homeExtraStyle: HomeExtraStyle? = nil
     var onOpenLibrary: (() -> Void)? = nil
     var fallbackArtistName: String? = nil
     var showsAlbumReleaseYearForLibrarySection = false
@@ -951,6 +1022,11 @@ struct MuzzaMediaSectionView: View {
         case horizontal
         case grid
         case list
+    }
+
+    enum HomeExtraStyle: Equatable {
+        case dailyDiscover
+        case community
     }
 
     var body: some View {
@@ -990,7 +1066,21 @@ struct MuzzaMediaSectionView: View {
                     }
                 }
             }
-            if section.items.allSatisfy({ $0.kind == "genre" }) {
+            if let homeExtraStyle {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(section.items) { item in
+                            MuzzaHomeExtraCard(
+                                item: item,
+                                style: homeExtraStyle,
+                                playback: playback
+                            ) {
+                                navigationDestination = MuzzaCollectionRoute(item: item)
+                            }
+                        }
+                    }
+                }
+            } else if section.items.allSatisfy({ $0.kind == "genre" }) {
                 if layout == .grid {
                     // Chunked rows instead of LazyVGrid: inside the collection page's
                     // LazyVStack, popping back from a pushed genre page could otherwise
@@ -1192,29 +1282,11 @@ struct MuzzaMediaSectionView: View {
                         }
                     }
                 }
-                let addablePlaylists = playback.playlists.filter {
+                if playback.playlists.contains(where: {
                     $0.kind == "localPlaylist" ||
                         ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-                }
-                if !addablePlaylists.isEmpty {
-                    Menu {
-                        ForEach(addablePlaylists) { target in
-                            Button {
-                                Task {
-                                    do {
-                                        try await playback.add(item, to: target, allowDuplicate: false)
-                                    } catch {
-                                        playback.message = error.localizedDescription
-                                    }
-                                }
-                            } label: {
-                                Label(target.title, systemImage: "music.note.list")
-                            }
-                        }
-                    } label: {
-                        Label("Add to playlist", systemImage: "text.badge.plus")
-                    }
-                    .disabled(playback.isLibraryBusy)
+                }) {
+                    MuzzaAddToPlaylistMenuButton(item: item, playback: playback)
                 }
                 let navigationTargets = muzzaNavigationTargets(for: item)
                 if !navigationTargets.isEmpty {
@@ -1251,29 +1323,11 @@ struct MuzzaMediaSectionView: View {
                               systemImage: playback.isSaved(item) ? "bookmark.slash" : "bookmark")
                     }
                     .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-                    let addablePlaylists = playback.playlists.filter {
+                    if playback.playlists.contains(where: {
                         $0.kind == "localPlaylist" ||
                             ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-                    }
-                    if !addablePlaylists.isEmpty {
-                        Menu {
-                            ForEach(addablePlaylists) { target in
-                                Button {
-                                    Task {
-                                        do {
-                                            try await playback.add(item, to: target, allowDuplicate: false)
-                                        } catch {
-                                            playback.message = error.localizedDescription
-                                        }
-                                    }
-                                } label: {
-                                    Label(target.title, systemImage: "music.note.list")
-                                }
-                            }
-                        } label: {
-                            Label("Add to playlist", systemImage: "text.badge.plus")
-                        }
-                        .disabled(playback.isLibraryBusy)
+                    }) {
+                        MuzzaAddToPlaylistMenuButton(item: item, playback: playback)
                     }
                     // Album menus keep "Go to artist" generally, but not inside
                     // Similar sections and not on the artist screen itself.
@@ -1444,6 +1498,109 @@ func muzzaNavigationTargets(for item: MuzzaLiveItem) -> [MuzzaNavigationTarget] 
         )]
     default:
         return []
+    }
+}
+
+private struct MuzzaHomeExtraCard: View {
+    let item: MuzzaLiveItem
+    let style: MuzzaMediaSectionView.HomeExtraStyle
+    @ObservedObject var playback: MuzzaPlayback
+    let open: () -> Void
+
+    private var width: CGFloat { style == .dailyDiscover ? 260 : 320 }
+    private var dailySubtitle: String {
+        let artists = item.artists?.map(\.name).joined(separator: ", ")
+        guard let artists, !artists.isEmpty else { return item.subtitle }
+        return artists
+    }
+
+    var body: some View {
+        Button(action: activate) {
+            Group {
+                switch style {
+                case .dailyDiscover:
+                    dailyDiscoverCard
+                case .community:
+                    communityCard
+                }
+            }
+            .frame(width: width)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            MuzzaAddToPlaylistMenuButton(item: item, playback: playback)
+            Button { playback.enqueue(item, playNext: false) } label: {
+                Label("Add to queue", systemImage: "text.badge.plus")
+            }
+        }
+    }
+
+    private var dailyDiscoverCard: some View {
+        ZStack(alignment: .bottomLeading) {
+            MuzzaArtwork(item: item, size: width, aspectRatio: 0.9)
+                .frame(width: width, height: 320)
+                .overlay {
+                    LinearGradient(
+                        colors: [.black.opacity(0.12), .clear, .black.opacity(0.9)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.title)
+                    .font(.title3.bold())
+                    .lineLimit(2)
+                    .foregroundStyle(.white)
+                Text(dailySubtitle)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .foregroundStyle(.white.opacity(0.8))
+                if !item.subtitle.isEmpty, item.subtitle != dailySubtitle {
+                    Text(item.subtitle)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+            }
+            .padding(18)
+        }
+        .frame(height: 320)
+    }
+
+    private var communityCard: some View {
+        HStack(spacing: 14) {
+            MuzzaArtwork(item: item, size: 96)
+                .frame(width: 96, height: 96)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            VStack(alignment: .leading, spacing: 6) {
+                Text(item.title)
+                    .font(.headline.weight(.semibold))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(item.subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Label("Community playlist", systemImage: "person.2")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(height: 152)
+        .background(Color(.secondarySystemFill))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private func activate() {
+        if style == .dailyDiscover {
+            playback.play(item, in: [item], startingAt: 0, queueTitle: item.title)
+        } else {
+            open()
+        }
     }
 }
 
@@ -1690,23 +1847,11 @@ struct MuzzaSongRow: View {
             }
         }
 
-        let addablePlaylists = playback.playlists.filter {
+        if playback.playlists.contains(where: {
             $0.kind == "localPlaylist" ||
                 ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-        }
-        if !addablePlaylists.isEmpty {
-            Menu {
-                ForEach(addablePlaylists) { target in
-                    Button {
-                        add(to: target, allowDuplicate: false)
-                    } label: {
-                        Label(target.title, systemImage: "music.note.list")
-                    }
-                }
-            } label: {
-                Label("Add to playlist", systemImage: "text.badge.plus")
-            }
-            .disabled(playback.isLibraryBusy)
+        }) {
+            MuzzaAddToPlaylistMenuButton(item: item, playback: playback)
         }
         if !MuzzaLocalLibrary.isLocal(item) {
             if playback.isDownloaded(item) {

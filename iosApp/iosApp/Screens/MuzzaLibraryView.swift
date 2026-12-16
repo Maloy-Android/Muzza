@@ -4,6 +4,20 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private struct MuzzaHistoryEntry: Identifiable {
+    let index: Int
+    let item: MuzzaLiveItem
+
+    var id: String { item.id }
+}
+
+private struct MuzzaHistoryGroup: Identifiable {
+    let title: String
+    var entries: [MuzzaHistoryEntry]
+
+    var id: String { title }
+}
+
 private func muzzaLocalizedCount(
     _ count: Int,
     singular: String,
@@ -82,6 +96,14 @@ private struct MuzzaLibraryCategoryView: View {
     @State private var isLoadingHistory = false
     @State private var historyLoaded = false
     @State private var historyError: String?
+    @State private var groupedHistory: [MuzzaHistoryGroup] = []
+
+    private static let historyDateParser: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return formatter
+    }()
 
     init(category: MuzzaLibraryCategory, playback: MuzzaPlayback, account: MuzzaAccount) {
         self.category = category
@@ -252,12 +274,12 @@ private struct MuzzaLibraryCategoryView: View {
                                         ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
                                 }
                                 if !addablePlaylists.isEmpty {
-                                    Menu {
-                                        ForEach(addablePlaylists) { playlist in
-                                            Button(String(format: NSLocalizedString("Add to %@", comment: ""), playlist.title)) {
-                                                batchAdd(to: playlist)
-                                            }
-                                        }
+                                    Button {
+                                        let items = (category == .songs ? sortedLiked
+                                            : category == .downloads ? sortedDownloads : sortedRecent)
+                                            .filter { selectedIDs.contains($0.id) }
+                                        playback.presentAddToPlaylist(for: items)
+                                        selectedIDs.removeAll()
                                     } label: {
                                         Label("Playlist", systemImage: "text.badge.plus")
                                     }
@@ -323,6 +345,14 @@ private struct MuzzaLibraryCategoryView: View {
                 guard category == .history, !historyLoaded else { return }
                 await loadHistory()
             }
+            .onAppear {
+                if category == .history, historyLoaded {
+                    groupedHistory = historyGroups(filteredRecent)
+                }
+            }
+            .onChange(of: historySearchText) { _ in refreshHistoryGroups() }
+            .onChange(of: hideExplicit) { _ in refreshHistoryGroups() }
+            .onChange(of: sortMode) { _ in refreshHistoryGroups() }
             .fullScreenCover(item: $navigationDestination) { destination in
                 MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
@@ -406,6 +436,7 @@ private struct MuzzaLibraryCategoryView: View {
                         completeHistory = []
                         historyLoaded = true
                         historyError = nil
+                        groupedHistory = []
                     }
                 }
             }
@@ -427,6 +458,7 @@ private struct MuzzaLibraryCategoryView: View {
             completeHistory = try await MuzzaAPI.history()
             historyLoaded = true
             historyError = nil
+            refreshHistoryGroups()
         } catch {
             historyError = error.localizedDescription
         }
@@ -562,19 +594,16 @@ private struct MuzzaLibraryCategoryView: View {
             } else if sortedRecent.isEmpty {
                 MuzzaEmptyView(symbol: "clock", message: "No listening history yet.")
             } else {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     searchField(placeholder: "Search in history", text: $historySearchText)
                     if filteredRecent.isEmpty {
                         MuzzaEmptyView(symbol: "magnifyingglass", message: "No matching songs.")
                     } else {
-                        let groups = historyGroups(filteredRecent)
-                        ForEach(groups, id: \.title) { group in
+                        ForEach(groupedHistory) { group in
                             Text(LocalizedStringKey(group.title)).font(.title2.bold()).foregroundStyle(Color.accentColor)
                                 .padding(.top, 8)
-                            ForEach(group.items) { item in
-                                if let index = filteredRecent.firstIndex(where: { $0.id == item.id }) {
-                                    selectableSongRow(item: item, queue: filteredRecent, index: index)
-                                }
+                            ForEach(group.entries) { entry in
+                                selectableSongRow(item: entry.item, queue: filteredRecent, index: entry.index)
                             }
                         }
                     }
@@ -639,14 +668,12 @@ private struct MuzzaLibraryCategoryView: View {
         }
     }
 
-    private func historyGroups(_ items: [MuzzaLiveItem]) -> [(title: String, items: [MuzzaLiveItem])] {
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+    private func historyGroups(_ items: [MuzzaLiveItem]) -> [MuzzaHistoryGroup] {
         let calendar = Calendar.current
         let now = Date()
         func title(_ item: MuzzaLiveItem) -> String {
-            guard let raw = item.playedAt, let date = parser.date(from: String(raw.prefix(19))) else {
+            guard let raw = item.playedAt,
+                  let date = Self.historyDateParser.date(from: String(raw.prefix(19))) else {
                 return NSLocalizedString("Earlier", comment: "")
             }
             let days = calendar.dateComponents(
@@ -660,16 +687,24 @@ private struct MuzzaLibraryCategoryView: View {
             default: return NSLocalizedString("Earlier", comment: "")
             }
         }
-        var result: [(title: String, items: [MuzzaLiveItem])] = []
-        for item in items {
+        var result: [MuzzaHistoryGroup] = []
+        var groupIndices: [String: Int] = [:]
+        for (index, item) in items.enumerated() {
             let name = title(item)
-            if let index = result.firstIndex(where: { $0.title == name }) {
-                result[index].items.append(item)
+            let entry = MuzzaHistoryEntry(index: index, item: item)
+            if let groupIndex = groupIndices[name] {
+                result[groupIndex].entries.append(entry)
             } else {
-                result.append((name, [item]))
+                groupIndices[name] = result.count
+                result.append(MuzzaHistoryGroup(title: name, entries: [entry]))
             }
         }
         return result
+    }
+
+    private func refreshHistoryGroups() {
+        guard category == .history, historyLoaded else { return }
+        groupedHistory = historyGroups(filteredRecent)
     }
 
     @MainActor
@@ -738,21 +773,6 @@ private struct MuzzaLibraryCategoryView: View {
         }
     }
 
-    private func batchAdd(to playlist: MuzzaLiveItem) {
-        let items = (category == .songs ? sortedLiked : category == .downloads ? sortedDownloads : sortedRecent)
-            .filter { selectedIDs.contains($0.id) }
-        Task {
-            for item in items {
-                do {
-                    try await playback.add(item, to: playlist, allowDuplicate: false)
-                } catch {
-                    playback.message = error.localizedDescription
-                    break
-                }
-            }
-            selectedIDs.removeAll()
-        }
-    }
 }
 
 struct MuzzaLibraryView: View {
@@ -1473,7 +1493,7 @@ struct MuzzaCollectionView: View {
                             playback: playback,
                             layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
                             mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
-                            showsTitle: true,
+                            showsTitle: !isBrowsePage,
                             showsSeeAll: !isBrowsePage,
                             hidesArtistNavigation: route.kind == "artist",
                             usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind),

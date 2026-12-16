@@ -149,6 +149,7 @@ struct MuzzaPlayerView: View {
     @ObservedObject var playback: MuzzaPlayback
     @State private var showQueue = false
     @State private var showLyrics = false
+    @State private var showSleepTimerOptions = false
     @State private var showPlayerMenu = false
     @State private var rotationAngle: Double = 0
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
@@ -257,6 +258,25 @@ struct MuzzaPlayerView: View {
                                 }
                                 .accessibilityLabel("Player menu")
                             }
+                            if let playbackError = playback.playbackError {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Label("Playback error", systemImage: "exclamationmark.triangle.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text(playbackError)
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                    HStack {
+                                        Button("Retry") { playback.retryCurrentPlayback() }
+                                        Spacer()
+                                        Button("Dismiss") { playback.playbackError = nil }
+                                    }
+                                    .font(.footnote.weight(.semibold))
+                                }
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(playerContainer, in: RoundedRectangle(cornerRadius: 12))
+                            }
                             MuzzaPlayerSlider(playback: playback)
                             HStack {
                                 Button { playback.toggleShuffle() } label: {
@@ -305,35 +325,43 @@ struct MuzzaPlayerView: View {
                             }
                             HStack(spacing: 16) {
                                 Button { showQueue = true } label: {
-                                    Image(systemName: "list.bullet")
-                                        .foregroundStyle(accent)
+                                    VStack(spacing: 4) {
+                                        Image(systemName: "list.bullet")
+                                        Text("Queue").font(.caption2)
+                                    }
+                                    .foregroundStyle(accent)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 48)
                                 .background(playerContainer)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Queue")
+                                Button { showSleepTimerOptions = true } label: {
+                                    VStack(spacing: 4) {
+                                        Image(systemName: "moon.zzz")
+                                        Text(playback.sleepTimerActive
+                                             ? timeText(playback.sleepTimerRemaining) : "Sleep timer")
+                                            .font(.caption2)
+                                    }
+                                    .foregroundStyle(accent)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(playerContainer)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Sleep timer")
                                 Button { showLyrics = true } label: {
-                                    Image(systemName: "text.alignleft")
-                                        .foregroundStyle(accent)
+                                    VStack(spacing: 4) {
+                                        Image(systemName: "text.alignleft")
+                                        Text("Lyrics").font(.caption2)
+                                    }
+                                    .foregroundStyle(accent)
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 48)
                                 .background(playerContainer)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Lyrics")
-                                if !MuzzaLocalLibrary.isLocal(item) {
-                                    Button { playback.startRadio(item) } label: {
-                                        Image(systemName: "dot.radiowaves.left.and.right")
-                                            .foregroundStyle(accent)
-                                    }
-                                    .disabled(playback.isLoadingRadio)
-                                    .frame(maxWidth: .infinity, minHeight: 48)
-                                    .background(playerContainer)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Start radio")
-                                }
                             }
                         } else {
                             MuzzaEmptyView(symbol: "music.note", message: "No song selected.")
@@ -404,6 +432,17 @@ struct MuzzaPlayerView: View {
         )
         .fullScreenCover(isPresented: $showQueue) { MuzzaQueueView(playback: playback).muzzaTint() }
         .fullScreenCover(isPresented: $showLyrics) { MuzzaLyricsView(playback: playback).muzzaTint() }
+        .confirmationDialog("Sleep timer", isPresented: $showSleepTimerOptions) {
+            Button("15 minutes") { playback.startSleepTimer(minutes: 15) }
+            Button("30 minutes") { playback.startSleepTimer(minutes: 30) }
+            Button("45 minutes") { playback.startSleepTimer(minutes: 45) }
+            Button("60 minutes") { playback.startSleepTimer(minutes: 60) }
+            Button("End of current song") { playback.startSleepTimerAtEndOfSong() }
+            if playback.sleepTimerActive {
+                Button("Cancel timer", role: .destructive) { playback.cancelSleepTimer() }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .fullScreenCover(isPresented: $showPlayerMenu) {
             if let item = playback.current {
                 MuzzaPlayerActionsView(item: item, playback: playback)
@@ -581,29 +620,17 @@ private struct MuzzaPlayerActionsView: View {
                     }
                 }
 
-                let addablePlaylists = playback.playlists.filter {
+                if playback.playlists.contains(where: {
                     $0.kind == "localPlaylist" ||
                         ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-                }
-                if !addablePlaylists.isEmpty {
+                }) {
                     Section("Playlist") {
-                        ForEach(addablePlaylists) { playlist in
-                            Button {
-                                Task {
-                                    do {
-                                        try await playback.add(item, to: playlist, allowDuplicate: false)
-                                    } catch {
-                                        playback.message = error.localizedDescription
-                                    }
-                                }
-                            } label: {
-                                Label(
-                                    String(format: NSLocalizedString("Add to %@", comment: ""), playlist.title),
-                                    systemImage: "text.badge.plus"
-                                )
-                            }
-                            .disabled(playback.isLibraryBusy)
+                        Button {
+                            playback.presentAddToPlaylist(for: [item])
+                        } label: {
+                            Label("Add to playlist", systemImage: "text.badge.plus")
                         }
+                        .disabled(playback.isLibraryBusy)
                     }
                 }
             }
@@ -757,6 +784,30 @@ struct MuzzaSettingsView: View {
     init(playback: MuzzaPlayback, account: MuzzaAccount) {
         _playback = ObservedObject(wrappedValue: playback)
         _account = ObservedObject(wrappedValue: account)
+    }
+
+    private var cachedAudioDuration: String {
+        let totalSeconds = playback.cachedSongs.reduce(0) { $0 + max(0, $1.duration ?? 0) }
+        let hours = totalSeconds / 3_600
+        let minutes = (totalSeconds % 3_600) / 60
+        if hours > 0 {
+            return String.localizedStringWithFormat(
+                NSLocalizedString("%d hr %d min", comment: ""),
+                hours,
+                minutes
+            )
+        }
+        return String.localizedStringWithFormat(
+            NSLocalizedString("%d min", comment: ""),
+            minutes
+        )
+    }
+
+    private var cacheRemainingPercent: Int? {
+        let limit = MuzzaAudioCache.limitBytes
+        guard limit > 0 else { return nil }
+        let remaining = max(0, limit - MuzzaAudioCache.totalSize)
+        return Int((Double(remaining) / Double(limit) * 100).rounded())
     }
 
     private func applyContentLocale() {
@@ -916,6 +967,13 @@ struct MuzzaSettingsView: View {
                             Text("2 GB").tag(2048)
                         }
                         LabeledContent("Cached songs", value: "\(playback.cachedSongs.count)")
+                        LabeledContent("Cached audio duration", value: cachedAudioDuration)
+                        if let cacheRemainingPercent {
+                            LabeledContent("Cache remaining", value: "\(cacheRemainingPercent)%")
+                            ProgressView(value: Double(cacheRemainingPercent), total: 100)
+                        } else {
+                            LabeledContent("Cache remaining", value: NSLocalizedString("Off", comment: ""))
+                        }
                         Button("Clear cached songs", role: .destructive) { MuzzaAudioCache.clear() }
                         Text("Songs you play are kept on disk so they replay without a connection. They appear in the Cached auto playlist.")
                             .font(.footnote).foregroundStyle(.secondary)

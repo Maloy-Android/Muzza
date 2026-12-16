@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS event (
 );
 
 CREATE INDEX IF NOT EXISTS event_songId ON event(songId);
+CREATE INDEX IF NOT EXISTS event_songId_timestamp ON event(songId, timestamp DESC, id DESC);
 
 insert:
 INSERT INTO event(songId, timestamp, playTime) VALUES (?, ?, ?);
@@ -15,6 +16,21 @@ SELECT * FROM event WHERE songId = :songId ORDER BY timestamp DESC;
 
 selectRecent:
 SELECT * FROM event ORDER BY timestamp DESC LIMIT :limit;
+
+selectRecentBySong:
+SELECT event.*
+FROM event
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM event AS newer
+    WHERE newer.songId = event.songId
+      AND (
+          newer.timestamp > event.timestamp
+          OR (newer.timestamp = event.timestamp AND newer.id > event.id)
+      )
+)
+ORDER BY event.timestamp DESC, event.id DESC
+LIMIT :limit;
 
 selectTopSongIds:
 SELECT songId FROM event GROUP BY songId ORDER BY COUNT(*) DESC, MAX(timestamp) DESC LIMIT :limit;

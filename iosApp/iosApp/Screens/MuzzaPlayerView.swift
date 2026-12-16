@@ -786,20 +786,10 @@ struct MuzzaSettingsView: View {
         _account = ObservedObject(wrappedValue: account)
     }
 
-    private var cachedAudioDuration: String {
-        let totalSeconds = playback.cachedSongs.reduce(0) { $0 + max(0, $1.duration ?? 0) }
-        let hours = totalSeconds / 3_600
-        let minutes = (totalSeconds % 3_600) / 60
-        if hours > 0 {
-            return String.localizedStringWithFormat(
-                NSLocalizedString("%d hr %d min", comment: ""),
-                hours,
-                minutes
-            )
-        }
-        return String.localizedStringWithFormat(
-            NSLocalizedString("%d min", comment: ""),
-            minutes
+    private var cachedAudioSize: String {
+        ByteCountFormatter.string(
+            fromByteCount: MuzzaAudioCache.totalSize,
+            countStyle: .file
         )
     }
 
@@ -967,7 +957,7 @@ struct MuzzaSettingsView: View {
                             Text("2 GB").tag(2048)
                         }
                         LabeledContent("Cached songs", value: "\(playback.cachedSongs.count)")
-                        LabeledContent("Cached audio duration", value: cachedAudioDuration)
+                        LabeledContent("Cached audio size", value: cachedAudioSize)
                         if let cacheRemainingPercent {
                             LabeledContent("Cache remaining", value: "\(cacheRemainingPercent)%")
                             ProgressView(value: Double(cacheRemainingPercent), total: 100)

@@ -159,10 +159,8 @@
 "Audio cache" = "Кэш аудио";
 "Cached songs limit" = "Лимит кэша треков";
 "Cached songs" = "Кэшированные треки";
-"Cached audio duration" = "Длительность кэшированных треков";
+"Cached audio size" = "Размер кэшированных файлов";
 "Cache remaining" = "Остаток кэша";
-"%d hr %d min" = "%d ч %d мин";
-"%d min" = "%d мин";
 "Clear cached songs" = "Очистить кэш треков";
 "Songs you play are kept on disk so they replay without a connection. They appear in the Cached auto playlist." = "Прослушанные треки сохраняются на диске и воспроизводятся без интернета. Они отображаются в авто плейлисте «Кэш».";
 "Clear listening history" = "Очистить историю прослушиваний";

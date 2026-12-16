@@ -911,6 +911,17 @@ struct MuzzaLibraryView: View {
                 ))
             } label: { Label("Play", systemImage: "play.fill") }
             .disabled(liked.isEmpty)
+            if let endpoint = likedInfo?.radioEndpoint {
+                Button {
+                    playback.playCollection(
+                        muzzaCollectionItem(
+                            id: "liked-songs", title: likedTitle, subtitle: "", thumbnail: "",
+                            kind: "likedPlaylist", radioEndpoint: endpoint
+                        ),
+                        radio: true
+                    )
+                } label: { Label("Start radio", systemImage: "dot.radiowaves.left.and.right") }
+            }
             Button {
                 playback.playShuffled(liked, queueTitle: likedTitle)
             } label: { Label("Shuffle", systemImage: "shuffle") }
@@ -1608,7 +1619,9 @@ struct MuzzaCollectionView: View {
             }
             .buttonStyle(.bordered)
         }
-        if let collection, collection.radioEndpoint != nil || collection.playlistId != nil {
+        if let collection,
+           collection.radioEndpoint != nil
+            || (route.kind != "likedPlaylist" && collection.playlistId != nil) {
             Button {
                 playback.playCollection(collection, radio: true)
             } label: {

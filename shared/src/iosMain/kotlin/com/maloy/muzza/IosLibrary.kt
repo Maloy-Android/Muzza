@@ -409,6 +409,8 @@ fun fetchIosLocalPlaylist(id: String, completion: (String) -> Unit) = iosRequest
 }
 
 fun fetchIosLikedPlaylist(completion: (String) -> Unit) = iosRequest(completion) {
+    val remoteRadioEndpoint = YouTube.playlist("LM").getOrNull()
+        ?.playlist?.radioEndpoint?.toIosPlayableEndpoint()
     withIosDatabase { db ->
         val songs = db.songQueries.selectLiked().executeAsList()
             .map { db.songToIosMediaItem(it.toModel()) }
@@ -426,7 +428,7 @@ fun fetchIosLikedPlaylist(completion: (String) -> Unit) = iosRequest(completion)
                 kind = "likedPlaylist",
                 artists = listOfNotNull(author),
                 playlistId = "LM",
-                radioEndpoint = IosPlayableRadioEndpoint(playlistId = "LM", params = stored?.radioEndpointParams),
+                radioEndpoint = remoteRadioEndpoint,
                 description = stored?.description,
                 songCountText = "${songs.size} ${if (songs.size == 1) "song" else "songs"}",
                 authorAvatarUrl = stored?.playlistAuthorAvatarUrl,

@@ -266,7 +266,7 @@ internal fun YTItem.toIosMediaItem(): IosMediaItem {
     )
 }
 
-private fun WatchEndpoint.toIosPlayableEndpoint() = IosPlayableRadioEndpoint(
+internal fun WatchEndpoint.toIosPlayableEndpoint() = IosPlayableRadioEndpoint(
     videoId = videoId,
     playlistId = playlistId,
     playlistSetVideoId = playlistSetVideoId,

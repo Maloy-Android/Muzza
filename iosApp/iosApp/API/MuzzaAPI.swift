@@ -509,7 +509,17 @@ enum MuzzaAudioCache {
         index.values.sorted { $0.lastUsed > $1.lastUsed }.map(\.item)
     }
 
-    static var totalSize: Int64 { index.values.reduce(0) { $0 + $1.size } }
+    static var totalSize: Int64 {
+        index.reduce(into: Int64(0)) { total, entry in
+            guard let url = fileURL(entry.key),
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let size = (attributes[.size] as? NSNumber)?.int64Value,
+                  MuzzaMediaRules.isValidCachedFile(indexedSize: entry.value.size, fileSize: size) else {
+                return
+            }
+            total += size
+        }
+    }
 
     static func cachedURL(for id: String) -> URL? {
         guard var entry = index[id], let url = fileURL(id) else { return nil }

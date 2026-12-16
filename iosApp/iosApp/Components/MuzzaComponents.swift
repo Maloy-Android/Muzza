@@ -51,23 +51,8 @@ struct MuzzaAddToPlaylistDialog: View {
                         Button {
                             add(to: playlist)
                         } label: {
-                            HStack(spacing: 12) {
-                                MuzzaArtwork(item: playlist, size: 48)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(playlist.title)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(2)
-                                    if !playlist.subtitle.isEmpty && !playlist.hasGenericSubtitle {
-                                        Text(playlist.subtitle)
-                                            .font(.footnote)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                            }
+                            Label(playlist.title, systemImage: "music.note.list")
                         }
-                        .buttonStyle(.plain)
                         .disabled(isAdding || playback.isLibraryBusy)
                     }
                 }
@@ -1684,13 +1669,12 @@ struct MuzzaMediaCard: View {
 }
 
 func muzzaCollectionItem(
-    id: String, title: String, subtitle: String, thumbnail: String, kind: String,
-    radioEndpoint: MuzzaRadioEndpoint? = nil
+    id: String, title: String, subtitle: String, thumbnail: String, kind: String
 ) -> MuzzaLiveItem {
     MuzzaLiveItem(
         id: id, title: title, subtitle: subtitle, thumbnail: thumbnail, kind: kind,
         params: nil, explicit: false, duration: nil, entryId: nil, downloadPath: nil,
-        remoteLiked: nil, radioEndpoint: radioEndpoint
+        remoteLiked: nil
     )
 }
 

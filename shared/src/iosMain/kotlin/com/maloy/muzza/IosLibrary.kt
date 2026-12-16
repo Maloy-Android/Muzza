@@ -322,12 +322,6 @@ fun setIosCollectionSaved(json: String, saved: Boolean, completion: (String) -> 
                     lastUpdateTime = time,
                     bookmarkedAt = if (saved) time else null,
                     isEditable = item.isEditable,
-                    playlistAuthorsId = item.artists.firstOrNull()?.id ?: existing?.playlistAuthorsId,
-                    playlistAuthorName = item.artists.firstOrNull()?.name ?: existing?.playlistAuthorName,
-                    playlistAuthorAvatarUrl = item.artists.firstOrNull()?.thumbnail
-                        ?: existing?.playlistAuthorAvatarUrl,
-                    radioEndpointParams = item.radioEndpoint?.params ?: existing?.radioEndpointParams,
-                    description = item.description ?: existing?.description,
                 )
                 db.playlistQueries.upsert(playlist.toDb())
             }

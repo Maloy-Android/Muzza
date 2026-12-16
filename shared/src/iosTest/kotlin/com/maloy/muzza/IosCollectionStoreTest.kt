@@ -9,6 +9,7 @@ import com.maloy.muzza.data.db.createIosDatabaseDriver
 import com.maloy.muzza.data.db.toDb
 import com.maloy.muzza.db.MuzzaDatabase
 import com.maloy.muzza.domain.model.SongEntity
+import com.maloy.muzza.domain.model.ArtistEntity
 import kotlinx.datetime.LocalDateTime
 import platform.Foundation.NSUUID
 import kotlin.test.Test
@@ -83,6 +84,14 @@ class IosCollectionStoreTest {
             assertEquals(listOf("song-1", "song-2"), store.load(key)?.items?.map { it.id })
             assertEquals(2, db.playlistSongMapQueries.selectByPlaylist("PL123").executeAsList().size)
 
+            val partialRefresh = IosBridgeResponse(collection = playlist, items = listOf(song), continuation = "more")
+            assertTrue(store.needsCompleteRefresh(key, partialRefresh))
+            assertFailsWith<IllegalStateException> {
+                db.saveIosCollectionPage(
+                    driver, store, key, partialRefresh, continuation = null, fetchedAt = 350,
+                )
+            }
+            assertEquals(listOf("song-1", "song-2"), store.load(key)?.items?.map { it.id })
             assertFailsWith<IllegalStateException> {
                 db.saveIosCollectionPage(
                     driver, store, key, IosBridgeResponse(collection = playlist), continuation = null, fetchedAt = 400,
@@ -162,6 +171,21 @@ class IosCollectionStoreTest {
             assertEquals("Original album", album.title)
             assertEquals("album-art", album.thumbnailUrl)
             assertEquals("Original artist", db.songQueries.selectById(song.id).executeAsOne().artistName)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun bookmarkedProfileKeepsItsProfileType() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            val time = now()
+            db.artistQueries.upsert(
+                ArtistEntity(id = "profile", name = "Profile", lastUpdateTime = time, bookmarkedAt = time, isProfile = true).toDb(),
+            )
+            assertTrue(db.libraryResponse().artists.single().artists.single().isProfile)
         } finally {
             driver.close()
         }

@@ -113,13 +113,21 @@ fun syncIosCollections(completion: (String) -> Unit) = iosRequest(completion) {
     )
     val syncedItems = mutableMapOf<String, List<IosMediaItem>>()
 
-    for ((category, kind) in categories) {
+    for ((category, kind) in categories + ("profiles" to "artist")) {
         val items = buildList {
             var continuation: String? = null
             val seenContinuations = mutableSetOf<String>()
             while (true) {
                 val page = fetchIosYouTubeLibraryPage(category, hideExplicit = false, continuation = continuation)
-                addAll(page.items.filter { it.kind == kind && (category != "playlists" || it.id !in setOf("LM", "SE")) })
+                addAll(page.items.filter {
+                    it.kind == kind && (category != "playlists" || it.id !in setOf("LM", "SE"))
+                }.map { item ->
+                    if (category == "profiles") {
+                        item.copy(artists = listOf(IosArtistMetadata(item.id, item.title, item.thumbnail, isProfile = true)))
+                    } else {
+                        item
+                    }
+                })
                 val next = page.continuation?.takeIf(String::isNotBlank) ?: break
                 check(seenContinuations.add(next)) { "YouTube returned a repeated $category continuation." }
                 continuation = next
@@ -127,6 +135,7 @@ fun syncIosCollections(completion: (String) -> Unit) = iosRequest(completion) {
         }.distinctBy { it.id }.reversed()
         syncedItems[category] = items
     }
+    syncedItems["artists"] = (syncedItems.getValue("artists") + syncedItems.getValue("profiles")).distinctBy { it.id }
 
     withIosDatabase { db ->
         check(iosCollectionScope == scope && iosLibraryWriteVersion == revision) {
@@ -197,6 +206,9 @@ fun hydrateIosLibrary(completion: (String) -> Unit) =
     val scope = iosCollectionScope
     val revision = withIosDatabase { iosLibraryWriteVersion }
     val (albums, playlists) = withIosDatabase { db ->
+        check(iosCollectionScope == scope && iosLibraryWriteVersion == revision) {
+            "The library changed while it was being synchronized. Try again."
+        }
         val library = db.libraryResponse()
         val missingAlbums = library.albums.filter { item ->
             val key = iosCollectionKey("album", item.id, null)
@@ -230,6 +242,7 @@ fun hydrateIosLibrary(completion: (String) -> Unit) =
     var consecutiveFailures = 0
     var hydratedCount = 0
     for (item in albums) {
+        val key = iosCollectionKey("album", item.id, null)
         try {
             val page = YouTube.album(item.id, withSongs = true)?.getOrThrow()
                 ?: throw IllegalStateException("Album details are unavailable.")
@@ -250,11 +263,12 @@ fun hydrateIosLibrary(completion: (String) -> Unit) =
                     ?.let { listOf(IosMediaSection("Other versions", it)) }.orEmpty(),
             )
             withIosDatabase { db ->
-                check(iosCollectionScope == scope && iosLibraryWriteVersion == revision) {
+                check(iosCollectionScope == scope && iosLibraryWriteVersion == revision &&
+                    iosCollectionKey("album", item.id, null) == key) {
                     "The library changed while it was being synchronized. Try again."
                 }
                 db.saveIosCollectionPage(
-                    iosDriver, iosCollectionStore, iosCollectionKey("album", item.id, null),
+                    iosDriver, iosCollectionStore, key,
                     response, continuation = null, fetchedAt = Clock.System.now().epochSeconds,
                 )
             }
@@ -263,19 +277,26 @@ fun hydrateIosLibrary(completion: (String) -> Unit) =
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (withIosDatabase { iosCollectionScope != scope || iosLibraryWriteVersion != revision }) throw error
+            if (withIosDatabase {
+                iosCollectionScope != scope || iosLibraryWriteVersion != revision ||
+                    iosCollectionKey("album", item.id, null) != key
+            }) throw error
             failures += item.title
             consecutiveFailures++
             if (consecutiveFailures >= 3) break
         }
     }
     for (item in playlists.takeIf { consecutiveFailures < 3 }.orEmpty()) {
+        val key = iosCollectionKey("playlist", item.id, null)
         try {
             val first = YouTube.playlist(item.id, setLogin = true).getOrThrow()
             val songs = first.songs.iosItems(hideExplicit = false).toMutableList()
             var continuation = first.songsContinuation
             val seen = mutableSetOf<String>()
             while (continuation != null) {
+                check(iosCollectionKey("playlist", item.id, null) == key) {
+                    "The account or content language changed while loading this collection."
+                }
                 check(seen.add(continuation)) { "YouTube returned a repeated playlist continuation." }
                 val page = YouTube.playlistContinuation(continuation, setLogin = true).getOrThrow()
                 songs += page.songs.iosItems(hideExplicit = false)
@@ -287,11 +308,12 @@ fun hydrateIosLibrary(completion: (String) -> Unit) =
                 relatedContinuation = first.continuation,
             )
             withIosDatabase { db ->
-                check(iosCollectionScope == scope && iosLibraryWriteVersion == revision) {
+                check(iosCollectionScope == scope && iosLibraryWriteVersion == revision &&
+                    iosCollectionKey("playlist", item.id, null) == key) {
                     "The library changed while it was being synchronized. Try again."
                 }
                 db.saveIosCollectionPage(
-                    iosDriver, iosCollectionStore, iosCollectionKey("playlist", item.id, null),
+                    iosDriver, iosCollectionStore, key,
                     response, continuation = null, fetchedAt = Clock.System.now().epochSeconds,
                 )
             }
@@ -300,7 +322,10 @@ fun hydrateIosLibrary(completion: (String) -> Unit) =
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (withIosDatabase { iosCollectionScope != scope || iosLibraryWriteVersion != revision }) throw error
+            if (withIosDatabase {
+                iosCollectionScope != scope || iosLibraryWriteVersion != revision ||
+                    iosCollectionKey("playlist", item.id, null) != key
+            }) throw error
             failures += item.title
             consecutiveFailures++
             if (consecutiveFailures >= 3) break
@@ -315,7 +340,7 @@ private fun MuzzaDatabase.saveIosLibraryCollection(item: IosMediaItem, category:
     when (category) {
         "albums" -> {
             val existing = albumQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
-            saveIosAlbumArtists(item.id, item.artists)
+            if (!hasSavedIosAlbumDetails(item.id)) saveIosAlbumArtists(item.id, item.artists)
             val title = item.title.takeUnless(::isGenericIosAlbumTitle) ?: existing?.title ?: item.title
             val album = (existing ?: AlbumEntity(
                 id = item.id,

@@ -4,14 +4,59 @@ import com.maloy.innertube.models.SongItem
 import com.maloy.innertube.models.Artist
 import com.maloy.innertube.models.Album
 import com.maloy.innertube.models.WatchEndpoint
+import com.maloy.innertube.models.MusicResponsiveListItemRenderer
+import com.maloy.innertube.models.MusicShelfRenderer
+import com.maloy.innertube.models.ResponseContext
+import com.maloy.innertube.models.Run
+import com.maloy.innertube.models.Runs
+import com.maloy.innertube.models.response.BrowseResponse
 import com.maloy.innertube.pages.NextResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class IosBridgeTest {
+    @Test
+    fun libraryContinuationReadsAppendedItemsAndRejectsInvalidPages() {
+        val title = MusicResponsiveListItemRenderer.FlexColumn(
+            MusicResponsiveListItemRenderer.FlexColumn.MusicResponsiveListItemFlexColumnRenderer(
+                text = Runs(listOf(Run("Song", null))), navigationEndpoint = null,
+            ),
+        )
+        val row = MusicResponsiveListItemRenderer(
+            badges = null,
+            fixedColumns = null,
+            flexColumns = listOf(title),
+            thumbnail = null,
+            menu = null,
+            playlistItemData = MusicResponsiveListItemRenderer.PlaylistItemData(null, "song-1"),
+            overlay = null,
+            navigationEndpoint = null,
+        )
+        val response = BrowseResponse(
+            contents = null,
+            continuationContents = null,
+            onResponseReceivedActions = listOf(
+                BrowseResponse.ResponseAction(
+                    BrowseResponse.ResponseAction.ContinuationItems(
+                        listOf(MusicShelfRenderer.Content(row, continuationItemRenderer = null)),
+                    ),
+                ),
+            ),
+            header = null,
+            microformat = null,
+            responseContext = ResponseContext(null, null),
+            background = null,
+        )
+        assertEquals(listOf("song-1"), response.toIosLibraryPage("next", hideExplicit = false).items.map { it.id })
+        assertFailsWith<IllegalStateException> {
+            response.copy(onResponseReceivedActions = null).toIosLibraryPage("next", hideExplicit = false)
+        }
+    }
+
     @Test
     fun cancelledRequestsProduceAnExplicitResponse() = runBlocking {
         val response = iosResponse { throw CancellationException() }

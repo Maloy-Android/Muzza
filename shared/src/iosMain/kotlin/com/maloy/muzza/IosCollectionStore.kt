@@ -108,7 +108,7 @@ internal class IosCollectionStore(private val driver: SqlDriver) {
             QueryResult.Value(
                 if (cursor.next().value) {
                     Header(
-                        response = iosJson.decodeFromString(requireNotNull(cursor.getString(0))),
+                        response = iosJson.decodeFromString<IosBridgeResponse>(requireNotNull(cursor.getString(0))),
                         cachedAt = requireNotNull(cursor.getLong(1)),
                         itemCount = requireNotNull(cursor.getLong(2)),
                         sectionCount = requireNotNull(cursor.getLong(3)),
@@ -156,6 +156,12 @@ internal class IosCollectionStore(private val driver: SqlDriver) {
         return saved.response.continuation == null
     }
 
+    fun needsCompleteRefresh(key: IosCollectionKey, page: IosBridgeResponse): Boolean {
+        val saved = header(encodedKey(key)) ?: return false
+        return page.continuation != null && saved.itemCount > 0 &&
+            (saved.response.continuation == null || saved.itemCount > page.items.size)
+    }
+
     // Returns the first inserted item position, or null if this continuation was already consumed.
     fun writePage(
         key: IosCollectionKey,
@@ -166,6 +172,9 @@ internal class IosCollectionStore(private val driver: SqlDriver) {
         val encoded = encodedKey(key)
         val existing = header(encoded)
         if (continuation == null && existing != null) {
+            check(!needsCompleteRefresh(key, page)) {
+                "The full collection must be loaded before replacing its saved copy."
+            }
             val explicitlyEmptyPlaylist = key.kind == "playlist" &&
                 page.collection?.songCountText?.let { Regex("""^\D*0(?:\D|$)""").containsMatchIn(it) } == true
             val unexpectedlyEmpty = when (key.kind) {
@@ -308,7 +317,7 @@ internal class IosCollectionStore(private val driver: SqlDriver) {
             { cursor -> QueryResult.Value(if (cursor.next().value) cursor.getString(0) else null) },
             1,
         ) { bindString(0, id) }.value
-        return encoded?.let { iosJson.decodeFromString(it) }
+        return encoded?.let { iosJson.decodeFromString<List<IosArtistMetadata>>(it) }
     }
 
     fun saveAlbumArtists(id: String, artists: List<IosArtistMetadata>) {

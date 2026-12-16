@@ -350,7 +350,7 @@ fun setIosCollectionSaved(json: String, saved: Boolean, completion: (String) -> 
                 "album" -> {
                     val existing = db.albumQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
                     require(saved || existing != null) { "Album not found in the library." }
-                    saveIosAlbumArtists(item.id, item.artists)
+                    if (!hasSavedIosAlbumDetails(item.id)) saveIosAlbumArtists(item.id, item.artists)
                     val title = item.title.takeUnless(::isGenericIosAlbumTitle) ?: existing?.title ?: item.title
                     val album = (existing ?: AlbumEntity(
                         id = item.id, title = title, songCount = 0, duration = 0, lastUpdateTime = time,
@@ -650,7 +650,9 @@ fun addIosSongToPlaylist(
                         val position = db.playlistSongMapQueries.countByPlaylist(playlist.id).executeAsOne()
                         db.playlistSongMapQueries.insert(playlist.id, item.id, position)
                     }
-                    iosCollectionStore.recordPlaylistAddition(scope, playlist.browseId ?: playlist.id, item)
+                    iosCollectionStore.recordPlaylistAddition(
+                        scope, (playlist.browseId ?: playlist.id).removePrefix("VL"), item,
+                    )
                 }
                 iosLibraryWriteVersion++
                 db.libraryResponse()

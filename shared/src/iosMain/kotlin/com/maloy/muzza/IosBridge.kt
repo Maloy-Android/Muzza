@@ -717,17 +717,24 @@ private suspend fun fetchIosLibraryPage(
             setLogin = true,
         ).body<BrowseResponse>()
     }
+    return response.toIosLibraryPage(continuation, hideExplicit)
+}
 
-    val sectionContents = response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()
-        ?.tabRenderer?.content?.sectionListRenderer?.contents
-        .orEmpty()
-    val continuationContents = response.continuationContents
-    val gridContinuation = continuationContents?.gridContinuation
-    val musicShelfContinuation = continuationContents?.musicShelfContinuation
-    val sectionListContinuation = continuationContents?.sectionListContinuation
-    val appendItems = response.onResponseReceivedActions?.flatMap {
+internal fun BrowseResponse.toIosLibraryPage(continuation: String?, hideExplicit: Boolean): IosBridgeResponse {
+    val sectionList = contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()
+        ?.tabRenderer?.content?.sectionListRenderer ?: contents?.sectionListRenderer
+    val sectionContents = sectionList?.contents.orEmpty()
+    val continuationData = continuationContents
+    val gridContinuation = continuationData?.gridContinuation
+    val musicShelfContinuation = continuationData?.musicShelfContinuation
+    val sectionListContinuation = continuationData?.sectionListContinuation
+    val appendItems = onResponseReceivedActions?.flatMap {
         it.appendContinuationItemsAction?.continuationItems.orEmpty()
     }.orEmpty()
+    check(
+        if (continuation == null) sectionList != null
+        else continuationData != null || onResponseReceivedActions != null
+    ) { "YouTube returned an invalid library page." }
     val items = when {
         gridContinuation != null ->
             gridContinuation.items.toIosLibraryItems(hideExplicit)
@@ -746,6 +753,8 @@ private suspend fun fetchIosLibraryPage(
                 else -> emptyList()
             }
         }.distinctBy { "${it.kind}:${it.id}" }
+        appendItems.isNotEmpty() -> appendItems.mapNotNull { it.musicResponsiveListItemRenderer }
+            .toIosLibraryItems(hideExplicit)
         sectionContents.isNotEmpty() -> sectionContents.flatMap { content ->
             val grid = content.gridRenderer
             val shelf = content.musicShelfRenderer
@@ -762,9 +771,9 @@ private suspend fun fetchIosLibraryPage(
         }.distinctBy { "${it.kind}:${it.id}" }
         else -> emptyList()
     }
-    val nextContinuation = continuationContents?.gridContinuation?.continuations?.getContinuation()
-        ?: continuationContents?.musicShelfContinuation?.continuations?.getContinuation()
-        ?: continuationContents?.sectionListContinuation?.continuations?.getContinuation()
+    val nextContinuation = continuationData?.gridContinuation?.continuations?.getContinuation()
+        ?: continuationData?.musicShelfContinuation?.continuations?.getContinuation()
+        ?: continuationData?.sectionListContinuation?.continuations?.getContinuation()
         ?: appendItems.getContinuation()
         ?: sectionContents?.firstNotNullOfOrNull { content ->
             content.gridRenderer?.continuations?.getContinuation()
@@ -805,7 +814,16 @@ internal suspend fun fetchIosPlaylistSongs(
         response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()
             ?.tabRenderer?.content?.sectionListRenderer?.contents.orEmpty()
     val continuationSections = response.continuationContents?.sectionListContinuation?.contents.orEmpty()
-    val rows = initialSections.flatMap { it.musicPlaylistShelfRenderer?.contents.orEmpty() } +
+    check(
+        if (continuation == null) {
+            initialSections.any { it.musicPlaylistShelfRenderer != null || it.musicShelfRenderer != null }
+        } else {
+            response.continuationContents != null || response.onResponseReceivedActions != null
+        }
+    ) { "YouTube returned an invalid playlist page." }
+    val rows = initialSections.flatMap {
+        it.musicPlaylistShelfRenderer?.contents ?: it.musicShelfRenderer?.contents.orEmpty()
+    } +
         continuationSections.flatMap {
             it.musicPlaylistShelfRenderer?.contents ?: it.musicShelfRenderer?.contents.orEmpty()
         } +
@@ -826,6 +844,8 @@ internal suspend fun fetchIosPlaylistSongs(
         ?: initialSections.firstNotNullOfOrNull { section ->
             section.musicPlaylistShelfRenderer?.let { shelf ->
                 shelf.contents.getContinuation() ?: shelf.continuations?.getContinuation()
+            } ?: section.musicShelfRenderer?.let { shelf ->
+                shelf.contents.orEmpty().getContinuation() ?: shelf.continuations?.getContinuation()
             }
         }
     return IosBridgeResponse(items = items, continuation = nextContinuation)
@@ -1093,7 +1113,7 @@ fun fetchIosCollection(
         null
     }
     val fetchHideExplicit = if (cacheKey != null) false else hideExplicit
-    val result = when {
+    var result = when {
         kind == "playlistRelated" && continuation != null -> {
             val page = YouTube.playlistContinuation(continuation, setLogin = useLogin).getOrThrow()
             IosBridgeResponse(
@@ -1231,6 +1251,40 @@ fun fetchIosCollection(
         }
         else -> throw IllegalArgumentException("Unsupported collection type.")
     }
+    if (cacheKey != null && continuation == null && kind in setOf("album", "playlist") &&
+        result.continuation != null && withIosDatabase { iosCollectionStore.needsCompleteRefresh(cacheKey, result) }
+    ) {
+        val items = result.items.toMutableList()
+        val sections = result.sections.toMutableList()
+        val seen = mutableSetOf<String>()
+        var next = result.continuation
+        while (next != null) {
+            check(iosCollectionKey(kind, id, params) == cacheKey) {
+                "The account or content language changed while loading this collection."
+            }
+            check(seen.add(next)) { "YouTube returned a repeated collection continuation." }
+            if (kind == "album") {
+                val albumPlaylistId = result.collection?.playlistId
+                    ?: throw IllegalStateException("Album playlist identifier is unavailable.")
+                val page = fetchIosPlaylistSongs(albumPlaylistId, next, setLogin = false, hideExplicit = false)
+                items += page.items.map { song ->
+                    song.copy(
+                        album = result.collection?.album ?: song.album,
+                        artists = song.artists.ifEmpty { result.collection?.artists.orEmpty() },
+                    )
+                }
+                next = page.continuation
+            } else {
+                val page = YouTube.playlistContinuation(next, setLogin = useLogin).getOrThrow()
+                items += page.songs.iosItems(hideExplicit = false).map { it.copy(playlistId = cacheKey.id) }
+                page.similarPlaylists.iosItems(hideExplicit = false).takeIf { it.isNotEmpty() }?.let {
+                    sections += IosMediaSection("Similar playlists", it)
+                }
+                next = page.continuation
+            }
+        }
+        result = result.copy(items = items, sections = sections, continuation = null)
+    }
     if (cacheKey != null) {
         check(iosCollectionKey(cacheKey.kind, id, if (kind == "playlistRelated") null else params) == cacheKey) {
             "The account or content language changed while loading this collection."
@@ -1269,6 +1323,7 @@ internal suspend fun fetchIosYouTubeLibraryPage(
         val browseId = when (category) {
             "albums" -> "FEmusic_liked_albums"
             "artists" -> "FEmusic_library_corpus_artists"
+            "profiles" -> "FEmusic_library_user_profile_channels_list"
             "playlists" -> "FEmusic_liked_playlists"
             else -> throw IllegalArgumentException("Unsupported library category.")
         }

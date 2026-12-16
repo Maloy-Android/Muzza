@@ -394,7 +394,7 @@ fun setIosCollectionSaved(json: String, saved: Boolean, completion: (String) -> 
                         radioEndpointParams = item.radioEndpoint?.params ?: existing?.radioEndpointParams,
                         lastUpdateTime = time,
                         bookmarkedAt = if (saved) time else null,
-                        isEditable = item.isEditable,
+                        isEditable = item.isEditable || existing?.isEditable == true,
                     )
                     db.playlistQueries.upsert(playlist.toDb())
                 }

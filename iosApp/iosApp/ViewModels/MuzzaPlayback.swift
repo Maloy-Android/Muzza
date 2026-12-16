@@ -197,7 +197,11 @@ final class MuzzaPlayback: ObservableObject {
     private var radioContinuation: String?
     private var pendingRadioAdvance: UUID?
     private var radioRequestID = UUID()
-    private var libraryRevision = 0
+    private var libraryRevision = 0 {
+        didSet {
+            if libraryHydrationTask != nil { pendingLibraryHydration = true }
+        }
+    }
     private var recentRevision = 0
     private var recentPlayedAt: [String: Date] = [:]
     @Published private var playEvents: [MuzzaPlayEvent] = []
@@ -333,6 +337,9 @@ final class MuzzaPlayback: ObservableObject {
                 pendingLibraryRefresh = false
                 pendingForcedLibraryRefresh = false
                 Task { await refreshLibrary(forceRemoteSync: force) }
+            } else if pendingLibraryHydration && libraryHydrationTask == nil {
+                pendingLibraryHydration = false
+                hydrateLibrary()
             }
         }
         do {
@@ -389,6 +396,10 @@ final class MuzzaPlayback: ObservableObject {
 
     private func hydrateLibrary() {
         guard hasSignedInAccount else { return }
+        guard !isLibraryBusy, !isLibraryLoading else {
+            pendingLibraryHydration = true
+            return
+        }
         guard libraryHydrationTask == nil else {
             pendingLibraryHydration = true
             return
@@ -406,12 +417,22 @@ final class MuzzaPlayback: ObservableObject {
             do {
                 let response = try await MuzzaAPI.hydrateLibrary()
                 guard !Task.isCancelled, revision == libraryRevision, hasSignedInAccount else { return }
-                applyLibrary(response, includeRecent: recentAtStart == recentRevision)
-                if (response.hydratedCount ?? 0) > 0 { collectionsChangeToken += 1 }
+                if (response.hydratedCount ?? 0) > 0 {
+                    applyLibrary(response, includeRecent: recentAtStart == recentRevision)
+                    collectionsChangeToken += 1
+                }
             } catch {
                 guard !Task.isCancelled, revision == libraryRevision, hasSignedInAccount else { return }
                 libraryError = error.localizedDescription
             }
+        }
+    }
+
+    private func finishLibraryOperation() {
+        isLibraryBusy = false
+        if pendingLibraryHydration && libraryHydrationTask == nil {
+            pendingLibraryHydration = false
+            hydrateLibrary()
         }
     }
 
@@ -893,7 +914,7 @@ final class MuzzaPlayback: ObservableObject {
         libraryRevision += 1
         let revision = libraryRevision
         let recentAtStart = recentRevision
-        defer { isLibraryBusy = false }
+        defer { finishLibraryOperation() }
         let response = try await MuzzaAPI.add(item, to: playlist, allowDuplicate: allowDuplicate)
         if revision == libraryRevision {
             applyLibrary(response, includeRecent: recentAtStart == recentRevision)
@@ -926,7 +947,7 @@ final class MuzzaPlayback: ObservableObject {
         libraryRevision += 1
         let revision = libraryRevision
         let recentAtStart = recentRevision
-        defer { isLibraryBusy = false }
+        defer { finishLibraryOperation() }
         let updated = try await MuzzaAPI.remove(item, from: playlist)
         let library = try await MuzzaAPI.library()
         if revision == libraryRevision {
@@ -941,7 +962,7 @@ final class MuzzaPlayback: ObservableObject {
         libraryRevision += 1
         let revision = libraryRevision
         let recentAtStart = recentRevision
-        defer { isLibraryBusy = false }
+        defer { finishLibraryOperation() }
         let updated = try await MuzzaAPI.reorderPlaylist(playlist, items: items)
         let library = try await MuzzaAPI.library()
         if revision == libraryRevision {
@@ -959,7 +980,7 @@ final class MuzzaPlayback: ObservableObject {
         libraryRevision += 1
         let revision = libraryRevision
         let recentAtStart = recentRevision
-        defer { isLibraryBusy = false }
+        defer { finishLibraryOperation() }
         do {
             let response = try await action()
             if revision == libraryRevision {
@@ -1761,7 +1782,7 @@ final class MuzzaPlayback: ObservableObject {
                 let response: MuzzaLiveResponse
                 do {
                     isLibraryBusy = true
-                    defer { isLibraryBusy = false }
+                    defer { finishLibraryOperation() }
                     response = try await MuzzaAPI.markDownloaded(item, filename: saved)
                 }
                 if revision == libraryRevision {
@@ -1793,7 +1814,7 @@ final class MuzzaPlayback: ObservableObject {
         libraryRevision += 1
         let revision = libraryRevision
         let recentAtStart = recentRevision
-        defer { isLibraryBusy = false }
+        defer { finishLibraryOperation() }
         do {
             try MuzzaDownloadStore.removeFileIfPresent(filename)
             let response = try await MuzzaAPI.clearDownload(id: item.id)

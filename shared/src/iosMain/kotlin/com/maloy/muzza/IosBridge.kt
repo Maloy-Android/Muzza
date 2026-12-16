@@ -722,7 +722,9 @@ private suspend fun fetchIosLibraryPage(
 
 internal fun BrowseResponse.toIosLibraryPage(continuation: String?, hideExplicit: Boolean): IosBridgeResponse {
     val sectionList = contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()
-        ?.tabRenderer?.content?.sectionListRenderer ?: contents?.sectionListRenderer
+        ?.tabRenderer?.content?.sectionListRenderer
+        ?: contents?.twoColumnBrowseResultsRenderer?.secondaryContents?.sectionListRenderer
+        ?: contents?.sectionListRenderer
     val sectionContents = sectionList?.contents.orEmpty()
     val continuationData = continuationContents
     val gridContinuation = continuationData?.gridContinuation
@@ -750,6 +752,9 @@ internal fun BrowseResponse.toIosLibraryPage(continuation: String?, hideExplicit
                 shelf != null -> shelf.contents.orEmpty()
                     .mapNotNull { it.musicResponsiveListItemRenderer }
                     .toIosLibraryItems(hideExplicit)
+                content.itemSectionRenderer != null -> content.itemSectionRenderer?.contents.orEmpty()
+                    .mapNotNull { it.musicResponsiveListItemRenderer }
+                    .toIosLibraryItems(hideExplicit)
                 else -> emptyList()
             }
         }.distinctBy { "${it.kind}:${it.id}" }
@@ -766,6 +771,9 @@ internal fun BrowseResponse.toIosLibraryPage(continuation: String?, hideExplicit
                 content.musicCardShelfRenderer != null -> content.musicCardShelfRenderer
                     ?.contents.orEmpty()
                     .mapNotNull { it.musicResponsiveListItemRenderer?.toIosMediaItemOrNull() }
+                content.itemSectionRenderer != null -> content.itemSectionRenderer?.contents.orEmpty()
+                    .mapNotNull { it.musicResponsiveListItemRenderer }
+                    .toIosLibraryItems(hideExplicit)
                 else -> emptyList()
             }
         }.distinctBy { "${it.kind}:${it.id}" }

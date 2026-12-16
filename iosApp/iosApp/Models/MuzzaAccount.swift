@@ -100,6 +100,7 @@ final class MuzzaAccount: ObservableObject {
             if let storedProfile = session.profile {
                 profile = storedProfile
             } else {
+                hasRestoredSession = true
                 let account = try await MuzzaAPI.validateAccount(cookie: session.cookie, visitorData: session.visitorData)
                 session.profile = account
                 try MuzzaKeychain.save(session)
@@ -107,6 +108,7 @@ final class MuzzaAccount: ObservableObject {
             }
             revision += 1
         } catch {
+            if cacheScope != nil && profile == nil { revision += 1 }
             self.error = error.localizedDescription
         }
     }

@@ -10,6 +10,7 @@ import com.maloy.muzza.data.db.toDb
 import com.maloy.muzza.db.MuzzaDatabase
 import com.maloy.muzza.domain.model.SongEntity
 import com.maloy.muzza.domain.model.ArtistEntity
+import com.maloy.muzza.domain.model.PlaylistEntity
 import kotlinx.datetime.LocalDateTime
 import platform.Foundation.NSUUID
 import kotlin.test.Test
@@ -39,6 +40,7 @@ class IosCollectionStoreTest {
                     continuation = "next",
                 )
                 db.saveIosCollectionPage(first, store, key, page, continuation = null, fetchedAt = 123)
+                assertTrue(store.contains(key))
                 assertFalse(store.hasCompleteItems(key))
             } finally {
                 first.close()
@@ -192,6 +194,21 @@ class IosCollectionStoreTest {
     }
 
     @Test
+    fun incompleteSyncMetadataDoesNotDisableAnEditablePlaylist() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            db.playlistQueries.upsert(
+                PlaylistEntity(id = "PL123", name = "Playlist", browseId = "PL123", isEditable = true).toDb(),
+            )
+            db.saveIosLibraryCollection(playlist.copy(isEditable = false), "playlists")
+            assertEquals(1L, db.playlistQueries.selectById("PL123").executeAsOne().isEditable)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun libraryReconciliationKeepsLocalAndRemovesOnlyPreviouslySyncedEntries() {
         val result = reconcileIosLibrary(
             existing = setOf("legacy-local", "local-and-remote", "removed-remote", "still-remote"),
@@ -213,6 +230,24 @@ class IosCollectionStoreTest {
     }
 
     @Test
+    fun librarySourcesRemainSeparatedByAccount() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val store = IosCollectionStore(driver)
+            store.setLibrarySource("account-a", "songs", "remote", present = true)
+            store.setLibrarySource(IOS_LOCAL_LIBRARY_SCOPE, "songs", "local", present = true)
+            assertEquals(setOf("remote"), store.libraryIds("account-a", "songs"))
+            assertEquals(setOf("remote"), store.otherAccountLibraryIds("account-b", "songs"))
+            assertEquals(setOf("local"), store.libraryIds(IOS_LOCAL_LIBRARY_SCOPE, "songs"))
+            store.replaceLibrarySource("account-a", "songs", setOf("remote"), setOf("new"))
+            assertEquals(setOf("new"), store.libraryIds("account-a", "songs"))
+            assertEquals(setOf("local"), store.libraryIds(IOS_LOCAL_LIBRARY_SCOPE, "songs"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun addingToCachedPlaylistUpdatesCompletePagesAndExpiresPartialOnes() {
         val driver = inMemoryDriver(MuzzaDatabase.Schema)
         try {
@@ -225,6 +260,7 @@ class IosCollectionStoreTest {
                 store.recordPlaylistAddition("account-a", "PL123", song.copy(id = "song-2"))
             }
             assertEquals(listOf("song-1", "song-2"), store.load(key)?.items?.map { it.id })
+            assertEquals(0L, store.load(key)?.cachedAt)
             assertEquals(0L, store.load(partialKey)?.cachedAt)
             assertEquals("next", store.load(partialKey)?.continuation)
         } finally {

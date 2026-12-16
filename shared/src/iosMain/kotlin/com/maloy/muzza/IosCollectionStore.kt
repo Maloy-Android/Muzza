@@ -156,6 +156,8 @@ internal class IosCollectionStore(private val driver: SqlDriver) {
         return saved.response.continuation == null
     }
 
+    fun contains(key: IosCollectionKey): Boolean = header(encodedKey(key)) != null
+
     fun needsCompleteRefresh(key: IosCollectionKey, page: IosBridgeResponse): Boolean {
         val saved = header(encodedKey(key)) ?: return false
         return page.continuation != null && saved.itemCount > 0 &&
@@ -303,7 +305,7 @@ internal class IosCollectionStore(private val driver: SqlDriver) {
                     bindLong(1, saved.itemCount)
                     bindString(2, iosJson.encodeToString(item.copy(playlistId = playlistId)))
                 }.value
-                driver.execute(null, "UPDATE iosCollectionCache SET itemCount = itemCount + 1 WHERE cacheKey = ?", 1) {
+                driver.execute(null, "UPDATE iosCollectionCache SET itemCount = itemCount + 1, cachedAt = 0 WHERE cacheKey = ?", 1) {
                     bindString(0, encoded)
                 }.value
             }

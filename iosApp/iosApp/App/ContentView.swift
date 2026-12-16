@@ -144,7 +144,10 @@ struct ContentView: View {
                 )
                     .opacity(selectedTab == 0 ? 1 : 0)
                     .allowsHitTesting(selectedTab == 0)
-                MuzzaExploreView(playback: playback, account: account, showSearch: $showSearch, showSettings: $showSettings)
+                MuzzaExploreView(
+                    playback: playback, account: account, isActive: selectedTab == 1,
+                    showSearch: $showSearch, showSettings: $showSettings
+                )
                     .opacity(selectedTab == 1 ? 1 : 0)
                     .allowsHitTesting(selectedTab == 1)
                 MuzzaLibraryView(playback: playback, account: account, showSearch: $showSearch, showSettings: $showSettings)
@@ -645,6 +648,7 @@ private struct MuzzaHomeView: View {
 private struct MuzzaExploreView: View {
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
+    let isActive: Bool
     @Binding var showSearch: Bool
     @Binding var showSettings: Bool
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
@@ -656,9 +660,13 @@ private struct MuzzaExploreView: View {
     @State private var loadedAccountScope: String?
     @State private var appearRevision = 0
 
-    init(playback: MuzzaPlayback, account: MuzzaAccount, showSearch: Binding<Bool>, showSettings: Binding<Bool>) {
+    init(
+        playback: MuzzaPlayback, account: MuzzaAccount, isActive: Bool,
+        showSearch: Binding<Bool>, showSettings: Binding<Bool>
+    ) {
         _playback = ObservedObject(wrappedValue: playback)
         _account = ObservedObject(wrappedValue: account)
+        self.isActive = isActive
         _showSearch = showSearch
         _showSettings = showSettings
     }
@@ -693,8 +701,8 @@ private struct MuzzaExploreView: View {
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
-            .task(id: "\(hideExplicit)-\(account.hasRestoredSession)-\(account.cacheScope ?? "")") {
-                guard account.hasRestoredSession else { return }
+            .task(id: "\(hideExplicit)-\(account.hasRestoredSession)-\(account.cacheScope ?? "")-\(isActive)") {
+                guard isActive, account.hasRestoredSession else { return }
                 if loadedAccountScope != account.cacheScope { sections = [] }
                 if sections.isEmpty || loadedExplicit != hideExplicit || loadedAccountScope != account.cacheScope {
                     await reload()

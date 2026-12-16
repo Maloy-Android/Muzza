@@ -209,11 +209,21 @@ fun hydrateIosLibrary(completion: (String) -> Unit) =
         check(iosCollectionScope == scope && iosLibraryWriteVersion == revision) {
             "The library changed while it was being synchronized. Try again."
         }
-        val library = db.libraryResponse()
-        val missingAlbums = library.albums.filter { item ->
+        val missingAlbums = db.albumQueries.selectAll().executeAsList().filter { it.bookmarkedAt != null }.map { album ->
+            IosMediaItem(
+                id = album.id,
+                title = album.title,
+                subtitle = "",
+                thumbnail = album.thumbnailUrl.orEmpty(),
+                kind = "album",
+                artists = iosCollectionStore.albumArtists(album.id).orEmpty(),
+            )
+        }.filter { item ->
             val key = iosCollectionKey("album", item.id, null)
             if (iosCollectionStore.hasCompleteItems(key)) {
                 false
+            } else if (iosCollectionStore.contains(key)) {
+                true
             } else {
                 val saved = db.cachedIosAlbumResponse(item.id)
                 if (saved != null) {
@@ -227,15 +237,22 @@ fun hydrateIosLibrary(completion: (String) -> Unit) =
                 saved == null
             }
         }
-        val missingPlaylists = library.playlists.filter { item ->
-            item.kind == "playlist" && !iosCollectionStore.hasCompleteItems(
-                iosCollectionKey("playlist", item.id, null),
-            )
-        }
+        val missingPlaylists = db.playlistQueries.selectAll().executeAsList()
+            .filter { it.isLocal == 0L && it.bookmarkedAt != null && !it.browseId.isNullOrBlank() }
+            .map { playlist ->
+                IosMediaItem(
+                    id = requireNotNull(playlist.browseId),
+                    title = playlist.name,
+                    subtitle = playlist.playlistAuthorName.orEmpty(),
+                    thumbnail = playlist.thumbnailUrl.orEmpty(),
+                    kind = "playlist",
+                )
+            }
+            .filter { item -> !iosCollectionStore.hasCompleteItems(iosCollectionKey("playlist", item.id, null)) }
         missingAlbums to missingPlaylists
     }
     if (albums.isEmpty() && playlists.isEmpty()) {
-        return@iosRequest withIosDatabase { it.libraryResponse() }
+        return@iosRequest IosBridgeResponse()
     }
     ensureIosVisitorData()
     val failures = mutableListOf<String>()
@@ -335,7 +352,7 @@ fun hydrateIosLibrary(completion: (String) -> Unit) =
     withIosDatabase { it.libraryResponse().copy(hydratedCount = hydratedCount) }
 }
 
-private fun MuzzaDatabase.saveIosLibraryCollection(item: IosMediaItem, category: String) {
+internal fun MuzzaDatabase.saveIosLibraryCollection(item: IosMediaItem, category: String) {
     val time = now()
     when (category) {
         "albums" -> {
@@ -406,7 +423,7 @@ private fun MuzzaDatabase.saveIosLibraryCollection(item: IosMediaItem, category:
                         radioParams != null && existing.radioEndpointParams != radioParams
                     ) time else existing.lastUpdateTime,
                     bookmarkedAt = existing?.bookmarkedAt ?: time,
-                    isEditable = item.isEditable,
+                    isEditable = item.isEditable || existing?.isEditable == true,
                     playlistAuthorsId = item.artists.firstOrNull()?.id ?: existing?.playlistAuthorsId,
                     playlistAuthorName = item.artists.firstOrNull()?.name ?: existing?.playlistAuthorName,
                     playlistAuthorAvatarUrl = item.artists.firstOrNull()?.thumbnail

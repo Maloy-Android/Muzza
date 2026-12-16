@@ -47,19 +47,6 @@ extension MuzzaLiveItem {
         )
     }
 
-    func withEditable(_ editable: Bool) -> MuzzaLiveItem {
-        MuzzaLiveItem(
-            id: id, title: title, subtitle: subtitle, thumbnail: thumbnail, kind: kind, params: params,
-            explicit: explicit, duration: duration, entryId: entryId, downloadPath: downloadPath,
-            remoteLiked: remoteLiked, artists: artists, album: album, playlistId: playlistId,
-            playlistTitle: playlistTitle, isEditable: editable, isVideoSong: isVideoSong,
-            stripeColor: stripeColor, radioEndpoint: radioEndpoint, year: year, releaseDate: releaseDate,
-            description: description, songCountText: songCountText, authorAvatarUrl: authorAvatarUrl,
-            subscriberCountText: subscriberCountText, monthlyListenerCount: monthlyListenerCount,
-            banner: banner, playedAt: playedAt
-        )
-    }
-
     var hasGenericSubtitle: Bool { ["", "Album", "Playlist", "Single", "EP"].contains(subtitle) }
 }
 
@@ -129,7 +116,7 @@ struct MuzzaHomeChip: Codable, Identifiable {
     var id: String { params }
 }
 
-struct MuzzaAccountProfile: Decodable {
+struct MuzzaAccountProfile: Codable {
     let name: String
     let email: String?
     let channelHandle: String?
@@ -167,6 +154,8 @@ struct MuzzaLiveResponse: Decodable {
     let currentIndex: Int?
     let errorCode: String?
     let error: String?
+    let cachedAt: Int64?
+    let hydratedCount: Int?
 }
 
 enum MuzzaAPIError: LocalizedError {
@@ -244,17 +233,40 @@ enum MuzzaAPI {
         }
     }
 
+    static func cachedCollection(
+        _ route: MuzzaCollectionRoute,
+        hideExplicit: Bool
+    ) async throws -> MuzzaLiveResponse? {
+        guard ["album", "artist", "playlist"].contains(route.kind) else { return nil }
+        let response = try await request {
+            IosBridgeKt.fetchIosCachedCollection(
+                kind: route.kind, id: route.resourceID, params: route.params,
+                hideExplicit: hideExplicit, completion: $0
+            )
+        }
+        return response.cachedAt == nil ? nil : response
+    }
+
     static func collection(
         _ route: MuzzaCollectionRoute,
         hideExplicit: Bool,
         continuation: String? = nil,
-        playlistId: String? = nil
+        playlistId: String? = nil,
+        forceRemote: Bool = false
     ) async throws -> MuzzaLiveResponse {
         if route.kind == "likedPlaylist" {
-            return try await request { IosLibraryKt.fetchIosLikedPlaylist(completion: $0) }
+            return try await request {
+                IosLibraryKt.fetchIosLikedPlaylist(hideExplicit: hideExplicit, completion: $0)
+            }
         }
         if route.kind == "localPlaylist" {
-            return try await request { IosLibraryKt.fetchIosLocalPlaylist(id: route.resourceID, completion: $0) }
+            return try await request {
+                IosLibraryKt.fetchIosLocalPlaylist(id: route.resourceID, hideExplicit: hideExplicit, completion: $0)
+            }
+        }
+        if continuation == nil, !forceRemote,
+           let cached = try await cachedCollection(route, hideExplicit: hideExplicit) {
+            return cached
         }
         return try await request {
             IosBridgeKt.fetchIosCollection(
@@ -285,6 +297,14 @@ enum MuzzaAPI {
                 endpointJson: json, continuation: continuation, hideExplicit: hideExplicit, completion: $0
             )
         }
+    }
+
+    static func likedPlaylistRadioEndpoint() async throws -> MuzzaRadioEndpoint {
+        let response = try await request { IosLibraryKt.fetchIosLikedPlaylistRadio(completion: $0) }
+        guard let endpoint = response.radioEndpoint else {
+            throw MuzzaAPIError.requestFailed("YouTube did not provide a radio endpoint for this playlist.")
+        }
+        return endpoint
     }
 
     static func lyrics(for item: MuzzaLiveItem, duration: Double) async throws -> String {
@@ -355,6 +375,10 @@ enum MuzzaAPI {
         try await request { IosSyncUtilsKt.syncIosCollections(completion: $0) }
     }
 
+    static func hydrateLibrary() async throws -> MuzzaLiveResponse {
+        try await request { IosSyncUtilsKt.hydrateIosLibrary(completion: $0) }
+    }
+
     static func validateAccount(cookie: String, visitorData: String?) async throws -> MuzzaAccountProfile {
         let response = try await request {
             IosAccountKt.validateIosAccount(cookie: cookie, visitorData: visitorData, completion: $0)
@@ -365,9 +389,11 @@ enum MuzzaAPI {
         return account
     }
 
-    static func activateAccount(cookie: String, visitorData: String?) async throws {
+    static func activateAccount(cookie: String, visitorData: String?, cacheScope: String) async throws {
         _ = try await request {
-            IosAccountKt.activateIosAccount(cookie: cookie, visitorData: visitorData, completion: $0)
+            IosAccountKt.activateIosAccount(
+                cookie: cookie, visitorData: visitorData, cacheScope: cacheScope, completion: $0
+            )
         }
     }
 

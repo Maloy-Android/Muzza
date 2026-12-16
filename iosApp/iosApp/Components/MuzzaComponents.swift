@@ -1669,17 +1669,12 @@ struct MuzzaMediaCard: View {
 }
 
 func muzzaCollectionItem(
-    id: String,
-    title: String,
-    subtitle: String,
-    thumbnail: String,
-    kind: String,
-    radioEndpoint: MuzzaRadioEndpoint? = nil
+    id: String, title: String, subtitle: String, thumbnail: String, kind: String
 ) -> MuzzaLiveItem {
     MuzzaLiveItem(
         id: id, title: title, subtitle: subtitle, thumbnail: thumbnail, kind: kind,
         params: nil, explicit: false, duration: nil, entryId: nil, downloadPath: nil,
-        remoteLiked: nil, radioEndpoint: radioEndpoint
+        remoteLiked: nil
     )
 }
 

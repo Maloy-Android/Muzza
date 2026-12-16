@@ -7,14 +7,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.decodeFromString
 import kotlin.math.abs
 
-fun fetchIosLyrics(json: String, durationSeconds: Int, completion: (String) -> Unit) = iosRequest(completion) {
+fun fetchIosLyrics(json: String, durationSeconds: Int, completion: (String) -> Unit) = iosLocalRequest(completion) {
     val item = iosJson.decodeFromString<IosMediaItem>(json)
     require(item.kind == "song" && item.id.isNotBlank()) { "Invalid song data." }
     val cached = withIosDatabase { db ->
         db.lyricsQueries.selectById(item.id).executeAsOneOrNull()?.syncedLyrics
     }
     if (!cached.isNullOrBlank()) {
-        return@iosRequest IosBridgeResponse(lyrics = cached)
+        return@iosLocalRequest IosBridgeResponse(lyrics = cached)
     }
 
     val artist = item.subtitle.takeIf { it.isNotBlank() && it != "Song" }

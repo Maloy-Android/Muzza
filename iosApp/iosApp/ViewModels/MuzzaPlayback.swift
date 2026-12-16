@@ -144,12 +144,14 @@ final class MuzzaPlayback: ObservableObject {
     @Published private(set) var downloading: Set<String> = []
     @Published private var likeOverrides: [String: Bool] = [:]
     @Published private var hasSignedInAccount = false
+    @Published private(set) var accountScope: String?
     @Published private(set) var recent: [MuzzaLiveItem] = []
     @Published private(set) var isLibraryLoading = false
     @Published private(set) var isLibraryBusy = false
     @Published private(set) var isLoadingCollection = false
     @Published private(set) var libraryLoaded = false
     @Published private(set) var libraryChangeToken = 0
+    @Published private(set) var collectionsChangeToken = 0
     @Published var libraryError: String?
     @Published var message: String?
     @Published var playbackError: String?
@@ -158,6 +160,10 @@ final class MuzzaPlayback: ObservableObject {
     @Published private(set) var addToPlaylistItems: [MuzzaLiveItem] = []
     @Published var showAddToPlaylistDialog = false
 
+    private var pendingLibraryRefresh = false
+    private var pendingForcedLibraryRefresh = false
+    private var libraryHydrationTask: Task<Void, Never>?
+    private var pendingLibraryHydration = false
     private let primaryPlayer = AVPlayer()
     private let secondaryPlayer = AVPlayer()
     private var usesSecondaryPlayer = false
@@ -252,6 +258,7 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     deinit {
+        libraryHydrationTask?.cancel()
         playbackTask?.cancel()
         radioTask?.cancel()
         crossfadeTask?.cancel()
@@ -309,13 +316,25 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     func refreshLibrary(forceRemoteSync: Bool = false) async {
-        guard !isLibraryLoading else { return }
+        guard !isLibraryLoading else {
+            pendingLibraryRefresh = true
+            pendingForcedLibraryRefresh = pendingForcedLibraryRefresh || forceRemoteSync
+            return
+        }
         isLibraryLoading = true
         libraryError = nil
         libraryRevision += 1
         let revision = libraryRevision
         let recentAtStart = recentRevision
-        defer { isLibraryLoading = false }
+        defer {
+            isLibraryLoading = false
+            if pendingLibraryRefresh {
+                let force = pendingForcedLibraryRefresh
+                pendingLibraryRefresh = false
+                pendingForcedLibraryRefresh = false
+                Task { await refreshLibrary(forceRemoteSync: force) }
+            }
+        }
         do {
             let response: MuzzaLiveResponse
             if let legacy = UserDefaults.standard.data(forKey: "muzza.liked") {
@@ -332,6 +351,7 @@ final class MuzzaPlayback: ObservableObject {
             }
             libraryLoaded = true
             var syncedResponse: MuzzaLiveResponse?
+            var syncFailure: Error?
             let syncLikes = hasSignedInAccount
                 && (UserDefaults.standard.object(forKey: "muzza.syncLikes") as? Bool ?? true)
                 && shouldSyncRemoteLibrary(key: "muzza.lastRemoteLikesSync", force: forceRemoteSync)
@@ -340,7 +360,7 @@ final class MuzzaPlayback: ObservableObject {
                     syncedResponse = try await MuzzaAPI.syncRemoteLikes()
                     UserDefaults.standard.set(Date(), forKey: "muzza.lastRemoteLikesSync")
                 } catch {
-                    // Keep the locally cached library available if remote likes cannot be reached.
+                    syncFailure = error
                 }
             }
             if hasSignedInAccount {
@@ -349,17 +369,49 @@ final class MuzzaPlayback: ObservableObject {
                         syncedResponse = try await MuzzaAPI.syncRemoteCollections()
                         UserDefaults.standard.set(Date(), forKey: "muzza.lastRemoteCollectionsSync")
                     } catch {
-                        if revision == libraryRevision {
-                            libraryError = error.localizedDescription
-                        }
+                        syncFailure = error
                     }
                 }
             }
             if revision == libraryRevision, let syncedResponse {
                 applyLibrary(syncedResponse, includeRecent: recentAtStart == recentRevision)
             }
+            if revision == libraryRevision, let syncFailure {
+                libraryError = syncFailure.localizedDescription
+            }
+            if hasSignedInAccount, syncFailure == nil {
+                hydrateLibrary()
+            }
         } catch {
             libraryError = error.localizedDescription
+        }
+    }
+
+    private func hydrateLibrary() {
+        guard hasSignedInAccount else { return }
+        guard libraryHydrationTask == nil else {
+            pendingLibraryHydration = true
+            return
+        }
+        let revision = libraryRevision
+        let recentAtStart = recentRevision
+        libraryHydrationTask = Task {
+            defer {
+                libraryHydrationTask = nil
+                if pendingLibraryHydration {
+                    pendingLibraryHydration = false
+                    hydrateLibrary()
+                }
+            }
+            do {
+                let response = try await MuzzaAPI.hydrateLibrary()
+                guard !Task.isCancelled, revision == libraryRevision, hasSignedInAccount else { return }
+                applyLibrary(response, includeRecent: recentAtStart == recentRevision)
+                if (response.hydratedCount ?? 0) > 0 { collectionsChangeToken += 1 }
+            } catch {
+                guard !Task.isCancelled, revision == libraryRevision, hasSignedInAccount else { return }
+                libraryError = error.localizedDescription
+            }
         }
     }
 
@@ -845,6 +897,7 @@ final class MuzzaPlayback: ObservableObject {
         let response = try await MuzzaAPI.add(item, to: playlist, allowDuplicate: allowDuplicate)
         if revision == libraryRevision {
             applyLibrary(response, includeRecent: recentAtStart == recentRevision)
+            collectionsChangeToken += 1
         }
     }
 
@@ -942,7 +995,7 @@ final class MuzzaPlayback: ObservableObject {
 
     private func applyLibrary(_ response: MuzzaLiveResponse, includeRecent: Bool) {
         var changed = false
-        let nextPlaylists = withCreators(response.playlists).map { $0.withEditable(true) }
+        let nextPlaylists = withCreators(response.playlists)
         let nextAlbums = withCreators(response.albums)
         if liked != response.items {
             liked = response.items
@@ -1204,9 +1257,16 @@ final class MuzzaPlayback: ObservableObject {
                     throw MuzzaAPIError.requestFailed("This collection has no playable songs.")
                 }
                 if radio {
-                    guard let endpoint = response.collection?.radioEndpoint ?? item.radioEndpoint else {
+                    let endpoint: MuzzaRadioEndpoint
+                    if item.kind == "likedPlaylist" {
+                        endpoint = try await MuzzaAPI.likedPlaylistRadioEndpoint()
+                    } else if let storedEndpoint = response.collection?.radioEndpoint ?? item.radioEndpoint {
+                        endpoint = storedEndpoint
+                    } else {
                         throw MuzzaAPIError.requestFailed("YouTube did not provide a radio endpoint for this collection.")
                     }
+                    guard queueIdentity == queueIdentityAtRequest,
+                          queueRevision == queueRevisionAtRequest else { return }
                     startCollectionRadio(
                         endpoint: endpoint,
                         excludingTrackID: first.id,
@@ -1760,6 +1820,8 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     func stopForSignOut() {
+        libraryHydrationTask?.cancel()
+        pendingLibraryHydration = false
         for task in downloadTasks.values { task.cancel() }
         cancelRadio()
         stopCurrentItem()
@@ -1795,8 +1857,13 @@ final class MuzzaPlayback: ObservableObject {
         progress.update(position: 0, duration: 0)
     }
 
-    func accountDidChange(isSignedIn: Bool) {
-        if hasSignedInAccount != isSignedIn { resetRemoteSyncTimestamps() }
+    func accountDidChange(isSignedIn: Bool, cacheScope: String?) {
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: "muzza.remoteSyncScope") != cacheScope {
+            resetRemoteSyncTimestamps()
+            defaults.set(cacheScope, forKey: "muzza.remoteSyncScope")
+        }
+        accountScope = cacheScope
         hasSignedInAccount = isSignedIn
         likeOverrides.removeAll()
     }

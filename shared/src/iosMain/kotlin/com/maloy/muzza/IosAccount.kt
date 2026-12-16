@@ -63,22 +63,25 @@ fun validateIosAccount(cookie: String, visitorData: String?, completion: (String
         }
     }
 
-fun activateIosAccount(cookie: String, visitorData: String?, completion: (String) -> Unit) =
-    iosRequest(completion) {
+fun activateIosAccount(cookie: String, visitorData: String?, cacheScope: String, completion: (String) -> Unit) =
+    iosLocalRequest(completion) {
         val normalized = normalizedAccountCookie(cookie)
         val visitor = validatedVisitorData(visitorData)
+        require(cacheScope.isNotBlank() && cacheScope.length <= 64) { "Invalid account storage scope." }
         val transport = YouTube.extractionTransport().innerTube
         val previous = transport.sessionSnapshot()
         val previousCookie = YouTube.cookie
         val previousVisitor = YouTube.visitorData
         val previousDataSyncId = YouTube.dataSyncId
         val previousBrowse = YouTube.useLoginForBrowse
+        val previousScope = iosCollectionScope
         try {
             transport.replaceSession(normalized, visitor, null, "0", true)
             YouTube.cookie = normalized
             YouTube.visitorData = visitor
             YouTube.dataSyncId = null
             YouTube.useLoginForBrowse = true
+            iosCollectionScope = cacheScope
         } catch (error: Exception) {
             transport.replaceSession(
                 previous.cookie, previous.visitorData, previous.dataSyncId, previous.authUser, previous.useLoginForBrowse,
@@ -87,16 +90,18 @@ fun activateIosAccount(cookie: String, visitorData: String?, completion: (String
             YouTube.visitorData = previousVisitor
             YouTube.dataSyncId = previousDataSyncId
             YouTube.useLoginForBrowse = previousBrowse
+            iosCollectionScope = previousScope
             throw IllegalStateException("Could not activate the YouTube account.", error)
         }
         IosBridgeResponse()
     }
 
-fun clearIosAccount(completion: (String) -> Unit) = iosRequest(completion) {
+fun clearIosAccount(completion: (String) -> Unit) = iosLocalRequest(completion) {
     YouTube.extractionTransport().innerTube.replaceSession(null, null, null, "0", false)
     YouTube.cookie = null
     YouTube.visitorData = null
     YouTube.dataSyncId = null
     YouTube.useLoginForBrowse = false
+    iosCollectionScope = "anonymous"
     IosBridgeResponse()
 }

@@ -5,6 +5,8 @@ import SwiftUI
 private struct MuzzaAccountSession: Codable {
     let cookie: String
     let visitorData: String?
+    var cacheScope: String?
+    var profile: MuzzaAccountProfile?
 }
 
 private enum MuzzaKeychainError: LocalizedError {
@@ -68,6 +70,8 @@ final class MuzzaAccount: ObservableObject {
     @Published private(set) var profile: MuzzaAccountProfile?
     @Published private(set) var isBusy = false
     @Published private(set) var hasStoredSession = false
+    @Published private(set) var cacheScope: String?
+    @Published private(set) var hasRestoredSession = false
     @Published private(set) var revision = 0
     @Published var error: String?
 
@@ -79,16 +83,28 @@ final class MuzzaAccount: ObservableObject {
         guard !isBusy else { return }
         isBusy = true
         error = nil
-        defer { isBusy = false }
+        defer { isBusy = false; hasRestoredSession = true }
         do {
-            guard let session = try MuzzaKeychain.load() else {
+            guard var session = try MuzzaKeychain.load() else {
                 hasStoredSession = false
                 return
             }
             hasStoredSession = true
-            let account = try await MuzzaAPI.validateAccount(cookie: session.cookie, visitorData: session.visitorData)
-            try await MuzzaAPI.activateAccount(cookie: session.cookie, visitorData: session.visitorData)
-            profile = account
+            if session.cacheScope == nil {
+                session.cacheScope = UUID().uuidString
+                try MuzzaKeychain.save(session)
+            }
+            guard let scope = session.cacheScope else { throw MuzzaKeychainError.invalidData }
+            try await MuzzaAPI.activateAccount(cookie: session.cookie, visitorData: session.visitorData, cacheScope: scope)
+            cacheScope = scope
+            if let storedProfile = session.profile {
+                profile = storedProfile
+            } else {
+                let account = try await MuzzaAPI.validateAccount(cookie: session.cookie, visitorData: session.visitorData)
+                session.profile = account
+                try MuzzaKeychain.save(session)
+                profile = account
+            }
             revision += 1
         } catch {
             self.error = error.localizedDescription
@@ -105,15 +121,17 @@ final class MuzzaAccount: ObservableObject {
         defer { isBusy = false }
         do {
             let previous = try MuzzaKeychain.load()
-            let session = MuzzaAccountSession(cookie: cookie, visitorData: visitorData)
             let account = try await MuzzaAPI.validateAccount(cookie: cookie, visitorData: visitorData)
+            let scope = UUID().uuidString
+            let session = MuzzaAccountSession(cookie: cookie, visitorData: visitorData, cacheScope: scope, profile: account)
             try MuzzaKeychain.save(session)
             do {
-                try await MuzzaAPI.activateAccount(cookie: cookie, visitorData: visitorData)
+                try await MuzzaAPI.activateAccount(cookie: cookie, visitorData: visitorData, cacheScope: scope)
             } catch {
                 if let previous { try MuzzaKeychain.save(previous) } else { try MuzzaKeychain.delete() }
                 throw error
             }
+            cacheScope = scope
             profile = account
             hasStoredSession = true
             revision += 1
@@ -135,6 +153,7 @@ final class MuzzaAccount: ObservableObject {
         do {
             try await MuzzaAPI.clearAccount()
             profile = nil
+            cacheScope = nil
             revision += 1
             try MuzzaKeychain.delete()
             hasStoredSession = false

@@ -34,10 +34,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlin.time.Clock
 
 @Serializable
 data class IosArtistMetadata(
@@ -144,9 +147,12 @@ data class IosBridgeResponse(
     val currentIndex: Int? = null,
     val errorCode: String? = null,
     val error: String? = null,
+    val cachedAt: Long? = null,
+    val hydratedCount: Int = 0,
 )
 
 private val iosBridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+private val iosVisitorMutex = Mutex()
 internal val iosJson = Json {
     encodeDefaults = true
     ignoreUnknownKeys = true
@@ -154,6 +160,16 @@ internal val iosJson = Json {
 
 private var iosGl = "US"
 private var iosHl = "en"
+internal var iosCollectionScope = "anonymous"
+
+internal fun iosCollectionKey(kind: String, id: String, params: String?): IosCollectionKey =
+    IosCollectionKey(
+        iosCollectionScope,
+        "$iosGl:$iosHl",
+        kind,
+        if (kind == "playlist") id.removePrefix("VL") else id,
+        params.orEmpty(),
+    )
 
 fun configureIosLocale(gl: String, hl: String) {
     iosGl = gl.takeIf(String::isNotBlank) ?: "US"
@@ -161,28 +177,45 @@ fun configureIosLocale(gl: String, hl: String) {
     YouTube.locale = YouTubeLocale(gl = iosGl, hl = iosHl)
 }
 
-internal fun iosRequest(completion: (String) -> Unit, block: suspend () -> IosBridgeResponse) {
+internal fun iosRequest(
+    completion: (String) -> Unit,
+    initializeVisitor: Boolean = true,
+    retryWithVisitor: Boolean = initializeVisitor,
+    block: suspend () -> IosBridgeResponse,
+) {
     iosBridgeScope.launch {
         YouTube.locale = YouTubeLocale(gl = iosGl, hl = iosHl)
-        if (YouTube.visitorData.isNullOrBlank()) {
-            YouTube.visitorData = YouTube.visitorData().getOrNull()
-                ?: YouTube.DEFAULT_VISITOR_DATA
-        }
-        completion(iosJson.encodeToString(iosRequestResponse(block)))
+        if (initializeVisitor) ensureIosVisitorData()
+        completion(iosJson.encodeToString(iosRequestResponse(block, retryWithVisitor)))
     }
 }
 
-internal suspend fun iosResponse(block: suspend () -> IosBridgeResponse): IosBridgeResponse =
-    iosRequestResponse(block)
+internal suspend fun ensureIosVisitorData() {
+    if (!YouTube.visitorData.isNullOrBlank()) return
+    iosVisitorMutex.withLock {
+        if (YouTube.visitorData.isNullOrBlank()) {
+            YouTube.visitorData = YouTube.visitorData().getOrNull() ?: YouTube.DEFAULT_VISITOR_DATA
+        }
+    }
+}
 
-private suspend fun iosRequestResponse(block: suspend () -> IosBridgeResponse): IosBridgeResponse =
+internal fun iosLocalRequest(completion: (String) -> Unit, block: suspend () -> IosBridgeResponse) =
+    iosRequest(completion, initializeVisitor = false, block = block)
+
+internal suspend fun iosResponse(block: suspend () -> IosBridgeResponse): IosBridgeResponse =
+    iosRequestResponse(block, retryWithVisitor = true)
+
+private suspend fun iosRequestResponse(
+    block: suspend () -> IosBridgeResponse,
+    retryWithVisitor: Boolean,
+): IosBridgeResponse =
     try {
         block()
     } catch (error: CancellationException) {
         IosBridgeResponse(error = "The request was cancelled.")
     } catch (error: Exception) {
         val message = error.message.orEmpty()
-        if ("400" in message || "INVALID_ARGUMENT" in message || "badRequest" in message) {
+        if (retryWithVisitor && ("400" in message || "INVALID_ARGUMENT" in message || "badRequest" in message)) {
             YouTube.visitorData = YouTube.visitorData().getOrNull()
                 ?.takeIf(String::isNotBlank)
                 ?: YouTube.DEFAULT_VISITOR_DATA
@@ -1012,6 +1045,35 @@ private suspend fun fetchIosGenrePage(
     return IosBridgeResponse(sections = sections, continuation = nextContinuation)
 }
 
+fun fetchIosCachedCollection(
+    kind: String,
+    id: String,
+    params: String?,
+    hideExplicit: Boolean,
+    completion: (String) -> Unit,
+) = iosLocalRequest(completion) {
+    require(kind in setOf("album", "artist", "playlist") && id.isNotBlank()) {
+        "Invalid collection identifier."
+    }
+    val key = iosCollectionKey(kind, id, params)
+    withIosDatabase { db ->
+        var cached = iosCollectionStore.load(key)
+        if (cached == null && kind == "album") {
+            val saved = db.cachedIosAlbumResponse(id)
+            if (saved != null) {
+                db.transaction {
+                    iosCollectionStore.writePage(
+                        key, saved, continuation = null,
+                        fetchedAt = Clock.System.now().epochSeconds - 8 * 24 * 60 * 60,
+                    )
+                }
+                cached = iosCollectionStore.load(key)
+            }
+        }
+        (cached ?: IosBridgeResponse()).filterIosExplicit(hideExplicit)
+    }
+}
+
 fun fetchIosCollection(
     kind: String,
     id: String,
@@ -1023,11 +1085,19 @@ fun fetchIosCollection(
 ) = iosRequest(completion) {
     require(id.isNotBlank()) { "Missing collection identifier." }
     val useLogin = !YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse
-    when {
+    val cacheKey = if (kind in setOf("album", "artist", "playlist")) {
+        iosCollectionKey(kind, id, params)
+    } else if (kind == "playlistRelated" && continuation != null) {
+        iosCollectionKey("playlist", id, null)
+    } else {
+        null
+    }
+    val fetchHideExplicit = if (cacheKey != null) false else hideExplicit
+    val result = when {
         kind == "playlistRelated" && continuation != null -> {
             val page = YouTube.playlistContinuation(continuation, setLogin = useLogin).getOrThrow()
             IosBridgeResponse(
-                sections = page.similarPlaylists.iosItems(hideExplicit).takeIf { it.isNotEmpty() }?.let {
+                sections = page.similarPlaylists.iosItems(fetchHideExplicit).takeIf { it.isNotEmpty() }?.let {
                     listOf(IosMediaSection("Similar playlists", it))
                 }.orEmpty(),
                 relatedContinuation = page.continuation,
@@ -1038,7 +1108,7 @@ fun fetchIosCollection(
             if (continuation == null) {
                 val page = YouTube.playlist(normalizedPlaylistId, setLogin = useLogin).getOrThrow()
                 IosBridgeResponse(
-                    items = page.songs.iosItems(hideExplicit).map { it.copy(playlistId = normalizedPlaylistId) },
+                    items = page.songs.iosItems(fetchHideExplicit).map { it.copy(playlistId = normalizedPlaylistId) },
                     collection = page.playlist.toIosMediaItem(),
                     continuation = page.songsContinuation,
                     relatedContinuation = page.continuation,
@@ -1046,8 +1116,8 @@ fun fetchIosCollection(
             } else {
                 val page = YouTube.playlistContinuation(continuation, setLogin = useLogin).getOrThrow()
                 IosBridgeResponse(
-                    items = page.songs.iosItems(hideExplicit).map { it.copy(playlistId = normalizedPlaylistId) },
-                    sections = page.similarPlaylists.iosItems(hideExplicit).takeIf { it.isNotEmpty() }?.let {
+                    items = page.songs.iosItems(fetchHideExplicit).map { it.copy(playlistId = normalizedPlaylistId) },
+                    sections = page.similarPlaylists.iosItems(fetchHideExplicit).takeIf { it.isNotEmpty() }?.let {
                         listOf(IosMediaSection("Similar playlists", it))
                     }.orEmpty(),
                     continuation = page.continuation,
@@ -1067,7 +1137,7 @@ fun fetchIosCollection(
                 resolvedPlaylistId,
                 continuation,
                 setLogin = false,
-                hideExplicit = hideExplicit,
+                hideExplicit = fetchHideExplicit,
             ).let { result ->
                 result.copy(
                     items = result.items.map { song ->
@@ -1079,7 +1149,7 @@ fun fetchIosCollection(
                         )
                     },
                     collection = page?.album?.toIosMediaItem(),
-                    sections = page?.otherVersions?.iosItems(hideExplicit)?.takeIf { it.isNotEmpty() }?.let {
+                    sections = page?.otherVersions?.iosItems(fetchHideExplicit)?.takeIf { it.isNotEmpty() }?.let {
                         listOf(IosMediaSection("Other versions", it))
                     }.orEmpty(),
                 )
@@ -1104,13 +1174,13 @@ fun fetchIosCollection(
                         val expanded = if (endpoint != null && section.items.firstOrNull() is SongItem) {
                             YouTube.artistItems(BrowseEndpoint(endpoint.browseId, endpoint.params)).getOrNull()
                                 ?.items?.filterIsInstance<SongItem>()
-                                ?.iosItems(hideExplicit)
+                                ?.iosItems(fetchHideExplicit)
                                 ?.takeIf { it.isNotEmpty() }
                         } else null
                         val owner = Artist(page.artist.title, page.artist.id)
                         val items = expanded ?: section.items.map {
                             if (it is AlbumItem && it.artists.isNullOrEmpty()) it.copy(artists = listOf(owner)) else it
-                        }.iosItems(hideExplicit)
+                        }.iosItems(fetchHideExplicit)
                         items.takeIf { it.isNotEmpty() }?.let {
                             IosMediaSection(
                                 section.title,
@@ -1160,6 +1230,25 @@ fun fetchIosCollection(
             IosBridgeResponse(sections = fetchIosMoodAndGenresSections())
         }
         else -> throw IllegalArgumentException("Unsupported collection type.")
+    }
+    if (cacheKey != null) {
+        check(iosCollectionKey(cacheKey.kind, id, if (kind == "playlistRelated") null else params) == cacheKey) {
+            "The account or content language changed while loading this collection."
+        }
+        withIosDatabase { db ->
+            if (kind == "playlistRelated") {
+                db.transaction {
+                    iosCollectionStore.writeRelatedPage(cacheKey, result, requireNotNull(continuation))
+                }
+            } else {
+                db.saveIosCollectionPage(
+                    iosDriver, iosCollectionStore, cacheKey, result, continuation, Clock.System.now().epochSeconds,
+                )
+            }
+        }
+        result.filterIosExplicit(hideExplicit)
+    } else {
+        result
     }
 }
 

@@ -911,16 +911,17 @@ struct MuzzaLibraryView: View {
                 ))
             } label: { Label("Play", systemImage: "play.fill") }
             .disabled(liked.isEmpty)
-            if let endpoint = likedInfo?.radioEndpoint {
+            if playback.canSyncPlaylists {
                 Button {
                     playback.playCollection(
                         muzzaCollectionItem(
                             id: "liked-songs", title: likedTitle, subtitle: "", thumbnail: "",
-                            kind: "likedPlaylist", radioEndpoint: endpoint
+                            kind: "likedPlaylist"
                         ),
                         radio: true
                     )
                 } label: { Label("Start radio", systemImage: "dot.radiowaves.left.and.right") }
+                .disabled(liked.isEmpty || playback.isLoadingCollection || playback.isLoadingRadio)
             }
             Button {
                 playback.playShuffled(liked, queueTitle: likedTitle)
@@ -1379,6 +1380,7 @@ struct MuzzaCollectionView: View {
     @State private var headerTitleVisible = true
     @State private var continuation: String?
     @State private var isLoading = true
+    @State private var isRefreshingCollection = false
     @State private var loadError: String?
     @State private var pageError: String?
     @State private var requestID = UUID()
@@ -1540,13 +1542,13 @@ struct MuzzaCollectionView: View {
                             Button("Retry") { Task { await loadRelated() } }
                         }
                     }
-                } else if !isSearchingPlaylist, relatedContinuation != nil && !isLoadingRelated {
+                } else if !isSearchingPlaylist, relatedContinuation != nil && !isLoadingRelated && !isRefreshingCollection {
                     MuzzaSongRowsSkeleton(count: 2)
                         .onAppear { Task { await loadRelated() } }
                 }
                 if !isSearchingPlaylist, let pageError {
                     MuzzaErrorView(message: pageError) { Task { await loadMore() } }
-                } else if !isSearchingPlaylist, continuation != nil && !isLoading {
+                } else if !isSearchingPlaylist, continuation != nil && !isLoading && !isRefreshingCollection {
                     MuzzaSongRowsSkeleton(count: 2)
                         .onAppear { Task { await loadMore() } }
                 }
@@ -1575,16 +1577,21 @@ struct MuzzaCollectionView: View {
         .navigationTitle(isBrowsePage ? collectionTitle : (!headerTitleVisible ? collectionTitle : ""))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .task(id: "\(route.kind)-\(route.id)-\(route.params ?? "")-\(hideExplicit)") {
+        .task(id: "\(route.kind)-\(route.id)-\(route.params ?? "")-\(hideExplicit)-\(playback.accountScope ?? "")") {
             headerTitleVisible = true
             await reload()
         }
-        .refreshable { await reload() }
+        .refreshable { await reload(forceRemote: true) }
         .onAppear {
             if route.kind == "moodAndGenres" { appearRevision += 1 }
         }
         .onChange(of: playback.libraryChangeToken) { _ in
-            if route.kind == "autoPlaylist" { Task { await reload() } }
+            if ["autoPlaylist", "likedPlaylist", "localPlaylist"].contains(route.kind) {
+                Task { await reload() }
+            }
+        }
+        .onChange(of: playback.collectionsChangeToken) { _ in
+            if ["album", "artist", "playlist"].contains(route.kind) { Task { await reload() } }
         }
         .onChange(of: playback.cachedSongs.count) { _ in
             if route.kind == "autoPlaylist" && route.resourceID == "cached" { Task { await loadAutoPlaylist() } }
@@ -1620,8 +1627,8 @@ struct MuzzaCollectionView: View {
             .buttonStyle(.bordered)
         }
         if let collection,
-           collection.radioEndpoint != nil
-            || (route.kind != "likedPlaylist" && collection.playlistId != nil) {
+           (route.kind == "likedPlaylist" && playback.canSyncPlaylists)
+            || (route.kind != "likedPlaylist" && (collection.radioEndpoint != nil || collection.playlistId != nil)) {
             Button {
                 playback.playCollection(collection, radio: true)
             } label: {
@@ -1975,17 +1982,20 @@ struct MuzzaCollectionView: View {
         isLoading = false
     }
 
-    private func reload() async {
+    private func reload(forceRemote: Bool = false) async {
+        if forceRemote && playback.canSyncPlaylists &&
+            (route.kind == "likedPlaylist" || (route.kind == "autoPlaylist" && route.resourceID == "library")) {
+            await playback.refreshLibrary(forceRemoteSync: true)
+        }
         if route.kind == "autoPlaylist" {
             await loadAutoPlaylist()
             return
         }
         let id = UUID()
         requestID = id
-        let key = "\(route.kind)-\(route.id)-\(route.params ?? "")-\(hideExplicit)"
+        let key = "\(route.kind)-\(route.id)-\(route.params ?? "")-\(hideExplicit)-\(playback.accountScope ?? "")"
         let canPreserveItems = loadedKey == key
-        let preservedContinuation = canPreserveItems ? continuation : nil
-        let preservedRelatedContinuation = canPreserveItems ? relatedContinuation : nil
+        isRefreshingCollection = true
         isLoading = true
         loadError = nil
         pageError = nil
@@ -1998,32 +2008,53 @@ struct MuzzaCollectionView: View {
             relatedContinuation = nil
             loadedContinuations.removeAll()
         }
-        defer { if requestID == id { isLoading = false } }
+        defer {
+            if requestID == id {
+                isLoading = false
+                isRefreshingCollection = false
+            }
+        }
         do {
-            let response = try await MuzzaAPI.collection(route, hideExplicit: hideExplicit)
-            guard !Task.isCancelled, requestID == id else { return }
-            songs = uniqueItems(canPreserveItems ? visible(response.items) + songs : visible(response.items))
-            sections = mergedSections(response.sections, preserving: canPreserveItems ? sections : [])
-            if let collection = response.collection {
-                resolvedCollection = collection
-                if route.kind == "artist" {
-                    let liked = playback.liked.filter { !hideExplicit || !($0.explicit ?? false) }
-                    artistLikedCount = liked.filter { song in
-                        song.artists?.contains { $0.id == collection.id } == true
-                    }.count
+            if let cached = try await MuzzaAPI.cachedCollection(route, hideExplicit: hideExplicit) {
+                guard !Task.isCancelled, requestID == id else { return }
+                applyCollection(cached, key: key)
+                isLoading = false
+                if !forceRemote, let cachedAt = cached.cachedAt {
+                    let age = Date().timeIntervalSince1970 - Double(cachedAt)
+                    let maxAge: TimeInterval = route.kind == "album" ? 7 * 24 * 60 * 60 : 24 * 60 * 60
+                    if age >= 0 && age < maxAge { return }
                 }
             }
-            continuation = canPreserveItems ? preservedContinuation : response.continuation
-            relatedContinuation = canPreserveItems ? preservedRelatedContinuation : response.relatedContinuation
-            loadedKey = key
+            let response = try await MuzzaAPI.collection(route, hideExplicit: hideExplicit, forceRemote: true)
+            guard !Task.isCancelled, requestID == id else { return }
+            applyCollection(response, key: key)
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             loadError = error.localizedDescription
         }
     }
 
+    private func applyCollection(_ response: MuzzaLiveResponse, key: String) {
+        songs = uniqueItems(visible(response.items))
+        sections = response.sections
+        if let collection = response.collection {
+            resolvedCollection = collection
+            if route.kind == "artist" {
+                let liked = playback.liked.filter { !hideExplicit || !($0.explicit ?? false) }
+                artistLikedCount = liked.filter { song in
+                    song.artists?.contains { $0.id == collection.id } == true
+                }.count
+            }
+        }
+        continuation = response.continuation
+        relatedContinuation = response.relatedContinuation
+        loadedContinuations.removeAll()
+        loadedKey = key
+    }
+
     private func loadMore() async {
-        guard !isLoading, let token = continuation, !loadedContinuations.contains(token) else { return }
+        guard !isLoading, !isRefreshingCollection,
+              let token = continuation, !loadedContinuations.contains(token) else { return }
         let id = requestID
         isLoading = true
         pageError = nil
@@ -2053,7 +2084,7 @@ struct MuzzaCollectionView: View {
     }
 
     private func loadRelated() async {
-        guard !isLoadingRelated,
+        guard !isLoadingRelated, !isRefreshingCollection,
               let token = relatedContinuation,
               !loadedContinuations.contains(token) else { return }
         let id = requestID

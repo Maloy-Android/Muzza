@@ -191,7 +191,7 @@ struct ContentView: View {
             MuzzaAddToPlaylistDialog(playback: playback).muzzaTint()
         }
         .onChange(of: account.revision) { _ in
-            playback.accountDidChange(isSignedIn: account.profile != nil)
+            playback.accountDidChange(isSignedIn: account.profile != nil, cacheScope: account.cacheScope)
             Task { await playback.refreshLibrary() }
         }
         .alert("Muzza", isPresented: Binding(
@@ -297,6 +297,7 @@ private struct MuzzaHomeView: View {
     @State private var requestID = UUID()
     @State private var loadedParams: String?
     @State private var loadedExplicit: Bool?
+    @State private var loadedAccountScope: String?
 
     init(
         playback: MuzzaPlayback,
@@ -464,8 +465,24 @@ private struct MuzzaHomeView: View {
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
-            .task(id: "\(hideExplicit)-\(selectedParams ?? "")") {
-                if sections.isEmpty || loadedParams != selectedParams || loadedExplicit != hideExplicit { await reload() }
+            .task(id: "\(hideExplicit)-\(selectedParams ?? "")-\(account.hasRestoredSession)-\(account.cacheScope ?? "")") {
+                guard account.hasRestoredSession else { return }
+                if loadedAccountScope != account.cacheScope {
+                    sections = []
+                    chips = []
+                    similar = []
+                    recentActivity = []
+                    quickPicksItems = []
+                    forgottenFavoritesItems = []
+                    dailyDiscoverItems = []
+                    communityPlaylistItems = []
+                    continuation = nil
+                    loadedContinuations.removeAll()
+                }
+                if sections.isEmpty || loadedParams != selectedParams || loadedExplicit != hideExplicit
+                    || loadedAccountScope != account.cacheScope {
+                    await reload()
+                }
             }
             .onChange(of: selectedParams) { _ in
                 requestID = UUID()
@@ -484,7 +501,6 @@ private struct MuzzaHomeView: View {
                 communityPlaylistItems = []
                 refreshSpeedDialItems()
             }
-            .onChange(of: account.profile?.name) { _ in Task { await reload() } }
             .onChange(of: playback.recent) { _ in refreshSpeedDialItems() }
             .onChange(of: playback.albums) { _ in refreshSpeedDialItems() }
             .onChange(of: playback.playlists) { _ in refreshSpeedDialItems() }
@@ -510,6 +526,7 @@ private struct MuzzaHomeView: View {
             loadedContinuations.removeAll()
             loadedParams = params
             loadedExplicit = explicit
+            loadedAccountScope = account.cacheScope
             refreshSpeedDialItems()
             if params == nil {
                 Task { await loadSimilar(request: id) }
@@ -636,6 +653,7 @@ private struct MuzzaExploreView: View {
     @State private var loadError: String?
     @State private var requestID = UUID()
     @State private var loadedExplicit: Bool?
+    @State private var loadedAccountScope: String?
     @State private var appearRevision = 0
 
     init(playback: MuzzaPlayback, account: MuzzaAccount, showSearch: Binding<Bool>, showSettings: Binding<Bool>) {
@@ -675,7 +693,13 @@ private struct MuzzaExploreView: View {
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
-            .task(id: "\(hideExplicit)") { if sections.isEmpty || loadedExplicit != hideExplicit { await reload() } }
+            .task(id: "\(hideExplicit)-\(account.hasRestoredSession)-\(account.cacheScope ?? "")") {
+                guard account.hasRestoredSession else { return }
+                if loadedAccountScope != account.cacheScope { sections = [] }
+                if sections.isEmpty || loadedExplicit != hideExplicit || loadedAccountScope != account.cacheScope {
+                    await reload()
+                }
+            }
             .onAppear { appearRevision += 1 }
         }
     }
@@ -691,6 +715,7 @@ private struct MuzzaExploreView: View {
             guard !Task.isCancelled, requestID == id else { return }
             sections = response.sections
             loadedExplicit = hideExplicit
+            loadedAccountScope = account.cacheScope
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             loadError = error.localizedDescription

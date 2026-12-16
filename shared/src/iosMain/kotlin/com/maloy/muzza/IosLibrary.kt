@@ -10,6 +10,7 @@ import com.maloy.muzza.domain.model.AlbumEntity
 import com.maloy.muzza.domain.model.ArtistEntity
 import com.maloy.muzza.domain.model.PlaylistEntity
 import com.maloy.muzza.domain.model.SongEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,30 +25,35 @@ import platform.Foundation.NSUUID
 import platform.Foundation.NSUserDefaults
 import kotlin.time.Clock
 
-private val iosDriver by lazy { DatabaseDriverFactory().createDriver() }
-private val iosDatabase by lazy { MuzzaDatabase(iosDriver) }
+internal val iosDriver by lazy { DatabaseDriverFactory().createDriver() }
+internal val iosCollectionStore by lazy { IosCollectionStore(iosDriver) }
+private val iosDatabase by lazy { MuzzaDatabase(iosDriver).also { iosCollectionStore } }
 private val iosDatabaseMutex = Mutex()
+internal var iosLibraryWriteVersion = 0L
 private const val IOS_ALBUM_ARTISTS_KEY_PREFIX = "muzza.ios.albumArtists."
 private const val IOS_ALBUM_DETAILS_KEY_PREFIX = "muzza.ios.albumDetailsSynced."
 
 internal fun saveIosAlbumArtists(albumID: String, artists: List<IosArtistMetadata>) {
-    if (artists.isEmpty()) return
-    NSUserDefaults.standardUserDefaults.setObject(
-        iosJson.encodeToString(artists),
-        forKey = IOS_ALBUM_ARTISTS_KEY_PREFIX + albumID,
-    )
+    iosCollectionStore.saveAlbumArtists(albumID, artists)
 }
 
-private fun savedIosAlbumArtists(albumID: String): List<IosArtistMetadata>? =
-    NSUserDefaults.standardUserDefaults
-        .stringForKey(IOS_ALBUM_ARTISTS_KEY_PREFIX + albumID)
-        ?.let { encoded -> runCatching { iosJson.decodeFromString<List<IosArtistMetadata>>(encoded) }.getOrNull() }
+private fun savedIosAlbumArtists(albumID: String): List<IosArtistMetadata>? {
+    iosCollectionStore.albumArtists(albumID)?.let { return it }
+    val key = IOS_ALBUM_ARTISTS_KEY_PREFIX + albumID
+    val encoded = NSUserDefaults.standardUserDefaults.stringForKey(key) ?: return null
+    val artists = iosJson.decodeFromString<List<IosArtistMetadata>>(encoded)
+    if (artists.isNotEmpty()) {
+        iosCollectionStore.saveAlbumArtists(albumID, artists)
+    }
+    return artists
+}
 
-internal fun hasSavedIosAlbumDetails(albumID: String): Boolean =
-    NSUserDefaults.standardUserDefaults.stringForKey(IOS_ALBUM_DETAILS_KEY_PREFIX + albumID) == "1"
-
-internal fun markIosAlbumDetailsSaved(albumID: String) {
-    NSUserDefaults.standardUserDefaults.setObject("1", forKey = IOS_ALBUM_DETAILS_KEY_PREFIX + albumID)
+internal fun hasSavedIosAlbumDetails(albumID: String): Boolean {
+    if (iosCollectionStore.hasAlbumDetails(albumID)) return true
+    val key = IOS_ALBUM_DETAILS_KEY_PREFIX + albumID
+    if (NSUserDefaults.standardUserDefaults.stringForKey(key) != "1") return false
+    iosCollectionStore.markAlbumDetailsSaved(albumID)
+    return true
 }
 
 internal class IosDuplicateSongException : IllegalStateException("This song is already in the playlist.")
@@ -95,34 +101,39 @@ internal fun MuzzaDatabase.saveSong(item: IosMediaItem, liked: Boolean? = null) 
         "Invalid song data."
     }
     val existing = songQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
+    val artistNames = item.artists.map { it.name.trim() }.filter(String::isNotEmpty).distinct()
     val song = (existing ?: SongEntity(id = item.id, title = item.title)).copy(
         title = item.title,
         duration = item.duration ?: existing?.duration ?: -1,
         thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl,
-        artistName = item.subtitle.takeIf { it.isNotBlank() && it != "Song" } ?: existing?.artistName,
+        artistName = artistNames.joinToString().takeIf(String::isNotBlank)
+            ?: item.subtitle.takeIf { it.isNotBlank() && it != "Song" } ?: existing?.artistName,
         albumId = item.album?.id ?: existing?.albumId,
         albumName = item.album?.title ?: existing?.albumName,
         liked = liked ?: existing?.liked ?: false,
-        inLibrary = if (liked == true) now() else existing?.inLibrary,
+        inLibrary = if (liked == true && existing?.liked != true) now() else existing?.inLibrary,
+        isVideoSong = item.isVideoSong || existing?.isVideoSong == true,
         explicit = item.explicit || existing?.explicit == true,
     )
     songQueries.upsert(song.toDb())
     item.album?.let { albumMetadata ->
         val album = albumQueries.selectById(albumMetadata.id).executeAsOneOrNull()?.toModel()
+        val albumTitle = albumMetadata.title.takeUnless(::isGenericIosAlbumTitle)
+            ?: album?.title ?: albumMetadata.title
         albumQueries.upsert(
             (album ?: AlbumEntity(
                 id = albumMetadata.id,
-                title = albumMetadata.title,
+                title = albumTitle,
                 songCount = 0,
                 duration = 0,
                 lastUpdateTime = now(),
             )).copy(
-                title = albumMetadata.title,
-                thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: album?.thumbnailUrl,
+                title = albumTitle,
+                thumbnailUrl = album?.thumbnailUrl?.takeIf(String::isNotBlank)
+                    ?: item.thumbnail.takeIf(String::isNotBlank),
                 lastUpdateTime = now(),
             ).toDb(),
         )
-        songAlbumMapQueries.deleteForSong(item.id)
         songAlbumMapQueries.insert(item.id, albumMetadata.id, 0)
     }
     val artists = item.artists.filter { !it.id.isNullOrBlank() }
@@ -199,7 +210,14 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
         )
     }
     val artists = artistQueries.selectAll().executeAsList().filter { it.bookmarkedAt != null }.map { artist ->
-        IosMediaItem(artist.id, artist.name, "Artist", artist.thumbnailUrl.orEmpty(), "artist")
+        IosMediaItem(
+            id = artist.id,
+            title = artist.name,
+            subtitle = "Artist",
+            thumbnail = artist.thumbnailUrl.orEmpty(),
+            kind = "artist",
+            artists = listOf(IosArtistMetadata(artist.id, artist.name, artist.thumbnailUrl, artist.isProfile != 0L)),
+        )
     }
     val downloads = songQueries.selectAll().executeAsList()
         .filter { it.dateDownload != null }
@@ -245,93 +263,156 @@ internal fun MuzzaDatabase.localPlaylistResponse(id: String): IosBridgeResponse 
     )
 }
 
-fun fetchIosLibrary(completion: (String) -> Unit) = iosRequest(completion) {
+internal fun MuzzaDatabase.cachedIosAlbumResponse(id: String): IosBridgeResponse? {
+    if (!hasSavedIosAlbumDetails(id)) return null
+    val album = albumQueries.selectById(id).executeAsOneOrNull() ?: return null
+    val songs = songAlbumMapQueries.selectByAlbum(id).executeAsList().mapNotNull { entry ->
+        songQueries.selectById(entry.songId).executeAsOneOrNull()?.toModel()?.let {
+            songToIosMediaItem(it).copy(album = IosAlbumMetadata(id, album.title))
+        }
+    }
+    if (songs.isEmpty()) return null
+    val artists = savedIosAlbumArtists(id).orEmpty()
+    return IosBridgeResponse(
+        items = songs,
+        collection = IosMediaItem(
+            id = id,
+            title = album.title,
+            subtitle = artists.joinToString { it.name }.ifBlank { "Album" },
+            thumbnail = album.thumbnailUrl.orEmpty(),
+            kind = "album",
+            artists = artists,
+            playlistId = album.playlistId,
+            year = album.year?.toInt(),
+        ),
+    )
+}
+
+fun fetchIosLibrary(completion: (String) -> Unit) = iosLocalRequest(completion) {
     withIosDatabase { it.libraryResponse() }
 }
 
-fun fetchIosHistory(completion: (String) -> Unit) = iosRequest(completion) {
+fun fetchIosHistory(completion: (String) -> Unit) = iosLocalRequest(completion) {
     withIosDatabase { db ->
         IosBridgeResponse(recent = db.recentHistory(Int.MAX_VALUE.toLong()))
     }
 }
 
-fun importIosLikes(json: String, completion: (String) -> Unit) = iosRequest(completion) {
+fun importIosLikes(json: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
     val items = iosJson.decodeFromString<List<IosMediaItem>>(json).distinctBy { it.id }
     withIosDatabase { db ->
         db.transaction {
-            items.forEach { db.saveSong(it, liked = true) }
+            items.forEach {
+                db.saveSong(it, liked = true)
+                iosCollectionStore.setLibrarySource(IOS_LOCAL_LIBRARY_SCOPE, "songs", it.id, present = true)
+            }
         }
+        iosLibraryWriteVersion++
         db.libraryResponse()
     }
 }
 
-fun setIosSongLiked(json: String, liked: Boolean, syncRemote: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+fun setIosSongLiked(json: String, liked: Boolean, syncRemote: Boolean, completion: (String) -> Unit) =
+    iosRequest(
+        completion,
+        initializeVisitor = syncRemote && !YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse,
+    ) {
     val item = iosJson.decodeFromString<IosMediaItem>(json)
     require(item.kind == "song" && item.id.isNotBlank() && item.title.isNotBlank()) { "Invalid song data." }
-    if (syncRemote && !YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse) {
+    val scope = iosCollectionScope
+    val syncToAccount = syncRemote && !YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse
+    if (syncToAccount) {
         YouTube.likeVideo(item.id, liked).getOrThrow()
     }
     withIosDatabase { db ->
-        db.transaction { db.saveSong(item, liked) }
+        check(iosCollectionScope == scope) { "The account changed while updating the library." }
+        db.transaction {
+            db.saveSong(item, liked)
+            if (!liked || !syncToAccount) {
+                iosCollectionStore.setLibrarySource(IOS_LOCAL_LIBRARY_SCOPE, "songs", item.id, liked)
+            }
+            if (syncToAccount) {
+                iosCollectionStore.setLibrarySource(scope, "songs", item.id, liked)
+            }
+        }
+        iosLibraryWriteVersion++
         db.libraryResponse()
     }
 }
 
-fun setIosCollectionSaved(json: String, saved: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+fun setIosCollectionSaved(json: String, saved: Boolean, completion: (String) -> Unit) = iosLocalRequest(completion) {
     val item = iosJson.decodeFromString<IosMediaItem>(json)
     require(item.id.isNotBlank() && item.title.isNotBlank()) { "Invalid collection data." }
     withIosDatabase { db ->
-        val time = now()
-        when (item.kind) {
-            "album" -> {
-                val existing = db.albumQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
-                require(saved || existing != null) { "Album not found in the library." }
-                saveIosAlbumArtists(item.id, item.artists)
-                val album = (existing ?: AlbumEntity(
-                    id = item.id, title = item.title, songCount = 0, duration = 0, lastUpdateTime = time,
-                )).copy(
-                    title = item.title,
-                    thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl,
-                    lastUpdateTime = time,
-                    bookmarkedAt = if (saved) time else null,
-                )
-                db.albumQueries.upsert(album.toDb())
+        db.transaction {
+            val time = now()
+            when (item.kind) {
+                "album" -> {
+                    val existing = db.albumQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
+                    require(saved || existing != null) { "Album not found in the library." }
+                    saveIosAlbumArtists(item.id, item.artists)
+                    val title = item.title.takeUnless(::isGenericIosAlbumTitle) ?: existing?.title ?: item.title
+                    val album = (existing ?: AlbumEntity(
+                        id = item.id, title = title, songCount = 0, duration = 0, lastUpdateTime = time,
+                    )).copy(
+                        title = title,
+                        playlistId = item.playlistId ?: existing?.playlistId,
+                        year = item.year ?: existing?.year,
+                        thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl,
+                        lastUpdateTime = time,
+                        bookmarkedAt = if (saved) time else null,
+                    )
+                    db.albumQueries.upsert(album.toDb())
+                }
+                "artist" -> {
+                    val existing = db.artistQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
+                    require(saved || existing != null) { "Artist not found in the library." }
+                    val artist = (existing ?: ArtistEntity(
+                        id = item.id, name = item.title, lastUpdateTime = time,
+                    )).copy(
+                        name = item.title,
+                        thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl,
+                        isProfile = item.artists.firstOrNull()?.isProfile ?: existing?.isProfile ?: false,
+                        lastUpdateTime = time,
+                        bookmarkedAt = if (saved) time else null,
+                    )
+                    db.artistQueries.upsert(artist.toDb())
+                }
+                "playlist" -> {
+                    val existing = db.playlistQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
+                    require(saved || existing != null) { "Playlist not found in the library." }
+                    val playlist = (existing ?: PlaylistEntity(
+                        id = item.id, name = item.title, browseId = item.id,
+                        isEditable = item.isEditable, isLocal = false,
+                    )).copy(
+                        name = item.title,
+                        thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl,
+                        playlistAuthorsId = item.artists.firstOrNull()?.id ?: existing?.playlistAuthorsId,
+                        playlistAuthorName = item.artists.firstOrNull()?.name ?: existing?.playlistAuthorName,
+                        playlistAuthorAvatarUrl = item.authorAvatarUrl ?: existing?.playlistAuthorAvatarUrl,
+                        description = item.description ?: existing?.description,
+                        radioEndpointParams = item.radioEndpoint?.params ?: existing?.radioEndpointParams,
+                        lastUpdateTime = time,
+                        bookmarkedAt = if (saved) time else null,
+                        isEditable = item.isEditable,
+                    )
+                    db.playlistQueries.upsert(playlist.toDb())
+                }
+                else -> throw IllegalArgumentException("This collection cannot be saved.")
             }
-            "artist" -> {
-                val existing = db.artistQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
-                require(saved || existing != null) { "Artist not found in the library." }
-                val artist = (existing ?: ArtistEntity(
-                    id = item.id, name = item.title, lastUpdateTime = time,
-                )).copy(
-                    name = item.title,
-                    thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl,
-                    lastUpdateTime = time,
-                    bookmarkedAt = if (saved) time else null,
-                )
-                db.artistQueries.upsert(artist.toDb())
+            val category = when (item.kind) {
+                "album" -> "albums"
+                "artist" -> "artists"
+                else -> "playlists"
             }
-            "playlist" -> {
-                val existing = db.playlistQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
-                require(saved || existing != null) { "Playlist not found in the library." }
-                val playlist = (existing ?: PlaylistEntity(
-                    id = item.id, name = item.title, browseId = item.id,
-                    isEditable = item.isEditable, isLocal = false,
-                )).copy(
-                    name = item.title,
-                    thumbnailUrl = item.thumbnail.takeIf(String::isNotBlank) ?: existing?.thumbnailUrl,
-                    lastUpdateTime = time,
-                    bookmarkedAt = if (saved) time else null,
-                    isEditable = item.isEditable,
-                )
-                db.playlistQueries.upsert(playlist.toDb())
-            }
-            else -> throw IllegalArgumentException("This collection cannot be saved.")
+            iosCollectionStore.setLibrarySource(IOS_LOCAL_LIBRARY_SCOPE, category, item.id, saved)
         }
+        iosLibraryWriteVersion++
         db.libraryResponse()
     }
 }
 
-fun recordIosPlay(json: String, completion: (String) -> Unit) = iosRequest(completion) {
+fun recordIosPlay(json: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
     val item = iosJson.decodeFromString<IosMediaItem>(json)
     withIosDatabase { db ->
         val playedAt = now().toString()
@@ -347,7 +428,7 @@ fun recordIosPlay(json: String, completion: (String) -> Unit) = iosRequest(compl
     }
 }
 
-fun clearIosHistory(completion: (String) -> Unit) = iosRequest(completion) {
+fun clearIosHistory(completion: (String) -> Unit) = iosLocalRequest(completion) {
     withIosDatabase { db ->
         db.transaction { db.eventQueries.clearAll() }
         db.libraryResponse()
@@ -376,7 +457,7 @@ internal fun MuzzaDatabase.clearDownload(id: String) {
     }
 }
 
-fun fetchIosDownload(id: String, completion: (String) -> Unit) = iosRequest(completion) {
+fun fetchIosDownload(id: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
     require(id.isNotBlank()) { "Missing song identifier." }
     withIosDatabase { db ->
         val song = db.songQueries.selectById(id).executeAsOneOrNull()?.toModel()
@@ -389,7 +470,7 @@ fun fetchIosDownload(id: String, completion: (String) -> Unit) = iosRequest(comp
     }
 }
 
-fun markIosDownload(json: String, filename: String, completion: (String) -> Unit) = iosRequest(completion) {
+fun markIosDownload(json: String, filename: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
     val item = iosJson.decodeFromString<IosMediaItem>(json)
     withIosDatabase { db ->
         db.markDownload(item, filename)
@@ -397,20 +478,18 @@ fun markIosDownload(json: String, filename: String, completion: (String) -> Unit
     }
 }
 
-fun clearIosDownload(id: String, completion: (String) -> Unit) = iosRequest(completion) {
+fun clearIosDownload(id: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
     withIosDatabase { db ->
         db.clearDownload(id)
         db.libraryResponse()
     }
 }
 
-fun fetchIosLocalPlaylist(id: String, completion: (String) -> Unit) = iosRequest(completion) {
-    withIosDatabase { it.localPlaylistResponse(id) }
+fun fetchIosLocalPlaylist(id: String, hideExplicit: Boolean, completion: (String) -> Unit) = iosLocalRequest(completion) {
+    withIosDatabase { it.localPlaylistResponse(id).filterIosExplicit(hideExplicit) }
 }
 
-fun fetchIosLikedPlaylist(completion: (String) -> Unit) = iosRequest(completion) {
-    val remoteRadioEndpoint = YouTube.playlist("LM").getOrNull()
-        ?.playlist?.radioEndpoint?.toIosPlayableEndpoint()
+fun fetchIosLikedPlaylist(hideExplicit: Boolean, completion: (String) -> Unit) = iosLocalRequest(completion) {
     withIosDatabase { db ->
         val songs = db.songQueries.selectLiked().executeAsList()
             .map { db.songToIosMediaItem(it.toModel()) }
@@ -419,7 +498,7 @@ fun fetchIosLikedPlaylist(completion: (String) -> Unit) = iosRequest(completion)
             IosArtistMetadata(stored.playlistAuthorsId, it)
         }
         IosBridgeResponse(
-            items = songs,
+            items = songs.filter { !hideExplicit || !it.explicit },
             collection = IosMediaItem(
                 id = "liked-songs",
                 title = stored?.name?.takeIf(String::isNotBlank) ?: "Liked Songs",
@@ -428,7 +507,6 @@ fun fetchIosLikedPlaylist(completion: (String) -> Unit) = iosRequest(completion)
                 kind = "likedPlaylist",
                 artists = listOfNotNull(author),
                 playlistId = "LM",
-                radioEndpoint = remoteRadioEndpoint,
                 description = stored?.description,
                 songCountText = "${songs.size} ${if (songs.size == 1) "song" else "songs"}",
                 authorAvatarUrl = stored?.playlistAuthorAvatarUrl,
@@ -437,7 +515,16 @@ fun fetchIosLikedPlaylist(completion: (String) -> Unit) = iosRequest(completion)
     }
 }
 
-fun fetchIosTopPlaylist(completion: (String) -> Unit) = iosRequest(completion) {
+fun fetchIosLikedPlaylistRadio(completion: (String) -> Unit) = iosRequest(completion) {
+    check(!YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse) {
+        "Sign in to YouTube Music first."
+    }
+    val endpoint = YouTube.playlist("LM").getOrThrow().playlist.radioEndpoint
+        ?: throw IllegalStateException("YouTube did not provide a radio endpoint for this playlist.")
+    IosBridgeResponse(radioEndpoint = endpoint)
+}
+
+fun fetchIosTopPlaylist(completion: (String) -> Unit) = iosLocalRequest(completion) {
     withIosDatabase { db ->
         IosBridgeResponse(
             items = db.eventQueries.selectTopSongIds(50).executeAsList().mapNotNull { id ->
@@ -447,16 +534,27 @@ fun fetchIosTopPlaylist(completion: (String) -> Unit) = iosRequest(completion) {
     }
 }
 
-fun createIosPlaylist(name: String, syncToYouTube: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+fun createIosPlaylist(name: String, syncToYouTube: Boolean, completion: (String) -> Unit) = iosRequest(
+    completion,
+    initializeVisitor = syncToYouTube && !YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse,
+    retryWithVisitor = false,
+) {
     val title = name.trim()
     require(title.isNotEmpty() && title.length <= 120) { "Enter a playlist name of up to 120 characters." }
-    val browseId = if (syncToYouTube && !YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse) {
+    val scope = iosCollectionScope
+    val browseId = if (syncToYouTube) {
+        check(!YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse) {
+            "Sign in to YouTube Music to create a synchronized playlist."
+        }
         withContext(Dispatchers.Default) { YouTube.createPlaylist(title) }.takeIf(String::isNotBlank)
             ?: throw IllegalStateException("YouTube did not return a playlist identifier.")
     } else {
         null
     }
     withIosDatabase { db ->
+        check(!syncToYouTube || iosCollectionScope == scope) {
+            "The account changed while creating the playlist."
+        }
         val time = now()
         val playlist = PlaylistEntity(
             id = browseId ?: "LP_${NSUUID().UUIDString}",
@@ -469,6 +567,7 @@ fun createIosPlaylist(name: String, syncToYouTube: Boolean, completion: (String)
             isLocal = browseId == null,
         )
         db.playlistQueries.upsert(playlist.toDb())
+        iosLibraryWriteVersion++
         db.libraryResponse()
     }
 }
@@ -482,9 +581,10 @@ internal fun MuzzaDatabase.renameLocalPlaylist(id: String, name: String) {
     playlistQueries.upsert(playlist.copy(name = title, lastUpdateTime = now()).toDb())
 }
 
-fun renameIosPlaylist(id: String, name: String, completion: (String) -> Unit) = iosRequest(completion) {
+fun renameIosPlaylist(id: String, name: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
     withIosDatabase { db ->
         db.renameLocalPlaylist(id, name)
+        iosLibraryWriteVersion++
         db.libraryResponse()
     }
 }
@@ -511,10 +611,11 @@ internal fun MuzzaDatabase.reorderLocalPlaylist(driver: SqlDriver, id: String, e
     driver.notifyListeners("playlistSongMap")
 }
 
-fun reorderIosPlaylist(id: String, entriesJson: String, completion: (String) -> Unit) = iosRequest(completion) {
+fun reorderIosPlaylist(id: String, entriesJson: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
     val entries = iosJson.decodeFromString<List<Long>>(entriesJson)
     withIosDatabase { db ->
         db.reorderLocalPlaylist(iosDriver, id, entries)
+        iosLibraryWriteVersion++
         db.localPlaylistResponse(id)
     }
 }
@@ -524,7 +625,7 @@ fun addIosSongToPlaylist(
     json: String,
     allowDuplicate: Boolean,
     completion: (String) -> Unit,
-) = iosRequest(completion) {
+) = iosRequest(completion, initializeVisitor = false, retryWithVisitor = false) {
     val item = iosJson.decodeFromString<IosMediaItem>(json)
     val playlist = withIosDatabase { db ->
         val playlist = db.playlistQueries.selectById(id).executeAsOneOrNull()?.toModel()
@@ -537,8 +638,31 @@ fun addIosSongToPlaylist(
         check(!YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse) {
             "Sign in to YouTube Music to add songs to this playlist."
         }
+        ensureIosVisitorData()
+        val scope = iosCollectionScope
         YouTube.addToPlaylist(playlist.browseId ?: playlist.id, item.id).getOrThrow()
-        withIosDatabase { it.libraryResponse() }
+        try {
+            withIosDatabase { db ->
+                check(iosCollectionScope == scope) { "The account changed while updating the playlist." }
+                db.transaction {
+                    if (item.kind == "song") {
+                        db.saveSong(item)
+                        val position = db.playlistSongMapQueries.countByPlaylist(playlist.id).executeAsOne()
+                        db.playlistSongMapQueries.insert(playlist.id, item.id, position)
+                    }
+                    iosCollectionStore.recordPlaylistAddition(scope, playlist.browseId ?: playlist.id, item)
+                }
+                iosLibraryWriteVersion++
+                db.libraryResponse()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                "The item was added to YouTube, but the local playlist could not be updated. Refresh the playlist.",
+                error,
+            )
+        }
     } else {
         withIosDatabase { db ->
             db.transaction {
@@ -549,6 +673,7 @@ fun addIosSongToPlaylist(
                 val position = (songs.maxOfOrNull { it.position } ?: -1L) + 1
                 db.playlistSongMapQueries.insert(id, item.id, position)
             }
+            iosLibraryWriteVersion++
             db.libraryResponse()
         }
     }
@@ -570,14 +695,15 @@ internal fun MuzzaDatabase.removeLocalPlaylistEntry(driver: SqlDriver, id: Strin
     driver.notifyListeners("playlistSongMap")
 }
 
-fun removeIosSongFromPlaylist(id: String, entryId: Long, completion: (String) -> Unit) = iosRequest(completion) {
+fun removeIosSongFromPlaylist(id: String, entryId: Long, completion: (String) -> Unit) = iosLocalRequest(completion) {
     withIosDatabase { db ->
         db.removeLocalPlaylistEntry(iosDriver, id, entryId)
+        iosLibraryWriteVersion++
         db.localPlaylistResponse(id)
     }
 }
 
-fun deleteIosPlaylist(id: String, completion: (String) -> Unit) = iosRequest(completion) {
+fun deleteIosPlaylist(id: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
     withIosDatabase { db ->
         db.transaction {
             val playlist = db.playlistQueries.selectById(id).executeAsOneOrNull()
@@ -586,6 +712,7 @@ fun deleteIosPlaylist(id: String, completion: (String) -> Unit) = iosRequest(com
             db.playlistSongMapQueries.deleteByPlaylist(id)
             db.playlistQueries.delete(id)
         }
+        iosLibraryWriteVersion++
         db.libraryResponse()
     }
 }
@@ -657,7 +784,7 @@ fun fetchIosSimilar(hideExplicit: Boolean, completion: (String) -> Unit) = iosRe
 }
 
 // Android HomeViewModel.loadLocalData: recent non-liked songs used as Speed dial filler.
-fun fetchIosQuickPicks(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+fun fetchIosQuickPicks(hideExplicit: Boolean, completion: (String) -> Unit) = iosLocalRequest(completion) {
     val items = withIosDatabase { db ->
         db.songQueries.selectQuickPicks().executeAsList()
             .mapNotNull { db.songToIosMediaItem(it.toModel()) }
@@ -666,7 +793,7 @@ fun fetchIosQuickPicks(hideExplicit: Boolean, completion: (String) -> Unit) = io
 }
 
 // Android HomeViewModel.loadLocalData: liked songs sorted by least total play time.
-fun fetchIosForgottenFavorites(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+fun fetchIosForgottenFavorites(hideExplicit: Boolean, completion: (String) -> Unit) = iosLocalRequest(completion) {
     val items = withIosDatabase { db ->
         db.songQueries.selectForgottenFavorites().executeAsList()
             .mapNotNull { db.songToIosMediaItem(it.toModel()) }
@@ -758,7 +885,8 @@ private fun com.maloy.muzza.db.SearchHistory.toIosHistoryItem() = IosMediaItem(
 
 // Mirrors Android's search suggestions: history (all when empty, top 3 matching otherwise),
 // online query suggestions and recommended items.
-fun fetchIosSearchSuggestions(query: String, hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
+fun fetchIosSearchSuggestions(query: String, hideExplicit: Boolean, completion: (String) -> Unit) =
+    iosRequest(completion, initializeVisitor = false, retryWithVisitor = true) {
     val text = query.trim()
     val history = withIosDatabase { db ->
         db.searchHistoryQueries.selectAll().executeAsList()
@@ -767,6 +895,7 @@ fun fetchIosSearchSuggestions(query: String, hideExplicit: Boolean, completion: 
             .map { it.toIosHistoryItem() }
     }
     if (text.isEmpty()) return@iosRequest IosBridgeResponse(items = history)
+    ensureIosVisitorData()
     val result = YouTube.searchSuggestions(text).getOrNull()
     val suggestions = result?.queries.orEmpty()
         .filter { q -> history.none { it.title == q } }
@@ -777,13 +906,13 @@ fun fetchIosSearchSuggestions(query: String, hideExplicit: Boolean, completion: 
     )
 }
 
-fun addIosSearchHistory(query: String, completion: (String) -> Unit) = iosRequest(completion) {
+fun addIosSearchHistory(query: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
     val text = query.trim()
     if (text.isNotEmpty()) withIosDatabase { it.searchHistoryQueries.insert(text) }
     IosBridgeResponse()
 }
 
-fun deleteIosSearchHistory(id: String, completion: (String) -> Unit) = iosRequest(completion) {
+fun deleteIosSearchHistory(id: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
     withIosDatabase { db ->
         if (id.isEmpty()) db.searchHistoryQueries.deleteAll()
         else db.searchHistoryQueries.delete(id.toLong())

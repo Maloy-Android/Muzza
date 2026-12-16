@@ -35,6 +35,9 @@ jobs:
           xcrun swiftc -swift-version 5 iosApp/iosApp/Utils/MuzzaResourceLoader.swift iosApp/iosApp/Utils/MuzzaLyricsParser.swift iosApp/iosApp/Utils/MuzzaCookieFilter.swift iosApp/iosApp/Storage/MuzzaDownloadStore.swift iosApp/iosApp/Utils/MuzzaQueueRules.swift iosApp/iosApp/Utils/MuzzaMediaRules.swift iosApp/Tests/main.swift -o "$RUNNER_TEMP/ios-media-tests"
           "$RUNNER_TEMP/ios-media-tests"
 
+      - name: Test iOS database
+        run: ./gradlew :shared:iosSimulatorArm64Test --no-daemon
+
       - name: Skip unsigned signing setup
         id: signing
         run: |

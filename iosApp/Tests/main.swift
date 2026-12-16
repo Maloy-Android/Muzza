@@ -120,6 +120,35 @@ func testMediaRules() {
     )
     expect(ranking.map(\.item) == ["a", "b", "c"], "top item ranking counts plays and sorts ties")
     expect(ranking.map(\.count) == [2, 1, 1], "top item ranking exposes play counts")
+    let aggregated: [(id: String, count: Int)] = [
+        ("z", 1), ("B", 2), ("a", 2), ("d", 1), ("c", 1), ("e", 1), ("f", 1)
+    ]
+    let ranked = MuzzaMediaRules.topRanked(
+        aggregated, count: { $0.count }, title: { $0.id }, id: { $0.id }
+    )
+    let expanded = aggregated.flatMap { entry in Array(repeating: entry.id, count: entry.count) }
+    let previousRanking = MuzzaMediaRules.topItems(from: expanded, id: { $0 }, title: { $0 })
+    expect(ranked.map(\.id) == previousRanking.map(\.item), "aggregated ranking retains localized tie order")
+    expect(
+        MuzzaMediaRules.topRanked(aggregated, count: { $0.count }, title: { $0.id }, id: { $0.id }, limit: 0).isEmpty,
+        "aggregated ranking honors an empty limit"
+    )
+    let playlists: [(id: String, kind: String, playlistID: String?)] = [
+        (id: "PL-one", kind: "playlist", playlistID: "PL-one"),
+        (id: "local-one", kind: "localPlaylist", playlistID: nil)
+    ]
+    expect(
+        MuzzaMediaRules.listeningPlaylistID(id: "VLPL-one", kind: "playlist", playlists: playlists) == "PL-one",
+        "listening uses the exact saved playlist despite its browse prefix"
+    )
+    expect(
+        MuzzaMediaRules.listeningPlaylistID(id: "local-one", kind: "localPlaylist", playlists: playlists) == "local-one",
+        "local playlist listening keeps its identifier"
+    )
+    expect(
+        MuzzaMediaRules.listeningPlaylistID(id: "album", kind: "album", playlists: playlists) == nil,
+        "albums are not treated as playlists"
+    )
     let start = MuzzaMediaRules.crossfadeGains(progress: 0)
     let middle = MuzzaMediaRules.crossfadeGains(progress: 0.5)
     let end = MuzzaMediaRules.crossfadeGains(progress: 1)

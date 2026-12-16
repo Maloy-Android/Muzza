@@ -1685,6 +1685,7 @@ struct MuzzaSongRow: View {
     var queueIndex: Int? = nil
     var usesCurrentQueue = false
     var queueTitle: String?
+    var playbackPlaylistID: String? = nil
     var playlist: MuzzaLiveItem? = nil
     var onPlaylistChange: (([MuzzaLiveItem]) -> Void)? = nil
     var compact = false
@@ -1704,6 +1705,7 @@ struct MuzzaSongRow: View {
         queueIndex: Int? = nil,
         usesCurrentQueue: Bool = false,
         queueTitle: String? = nil,
+        playbackPlaylistID: String? = nil,
         playlist: MuzzaLiveItem? = nil,
         onPlaylistChange: (([MuzzaLiveItem]) -> Void)? = nil,
         compact: Bool = false,
@@ -1717,6 +1719,7 @@ struct MuzzaSongRow: View {
         self.queueIndex = queueIndex
         self.usesCurrentQueue = usesCurrentQueue
         self.queueTitle = queueTitle
+        self.playbackPlaylistID = playbackPlaylistID
         self.playlist = playlist
         self.onPlaylistChange = onPlaylistChange
     }
@@ -1727,7 +1730,10 @@ struct MuzzaSongRow: View {
                 if usesCurrentQueue, let queueIndex {
                     playback.playQueued(at: queueIndex)
                 } else {
-                    playback.play(item, in: queue, startingAt: queueIndex, queueTitle: queueTitle)
+                    playback.play(
+                        item, in: queue, startingAt: queueIndex,
+                        queueTitle: queueTitle, playlistID: playbackPlaylistID
+                    )
                 }
             } label: {
                 HStack(spacing: 12) {

@@ -97,6 +97,7 @@ private struct MuzzaLibraryCategoryView: View {
     @State private var historyLoaded = false
     @State private var historyError: String?
     @State private var groupedHistory: [MuzzaHistoryGroup] = []
+    @State private var historyRefreshPending = false
 
     private static let historyDateParser: DateFormatter = {
         let formatter = DateFormatter()
@@ -353,6 +354,9 @@ private struct MuzzaLibraryCategoryView: View {
             .onChange(of: historySearchText) { _ in refreshHistoryGroups() }
             .onChange(of: hideExplicit) { _ in refreshHistoryGroups() }
             .onChange(of: sortMode) { _ in refreshHistoryGroups() }
+            .onChange(of: playback.listeningHistoryClearVersion) { _ in
+                if category == .history, historyLoaded || isLoadingHistory { Task { await loadHistory() } }
+            }
             .fullScreenCover(item: $navigationDestination) { destination in
                 MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
@@ -451,17 +455,24 @@ private struct MuzzaLibraryCategoryView: View {
     }
 
     private func loadHistory() async {
-        guard !isLoadingHistory else { return }
+        guard !isLoadingHistory else {
+            historyRefreshPending = true
+            return
+        }
         isLoadingHistory = true
         defer { isLoadingHistory = false }
-        do {
-            completeHistory = try await MuzzaAPI.history()
-            historyLoaded = true
-            historyError = nil
-            refreshHistoryGroups()
-        } catch {
-            historyError = error.localizedDescription
-        }
+        repeat {
+            historyRefreshPending = false
+            do {
+                completeHistory = try await MuzzaAPI.history()
+                historyLoaded = true
+                historyError = nil
+                refreshHistoryGroups()
+            } catch {
+                guard !Task.isCancelled else { return }
+                historyError = error.localizedDescription
+            }
+        } while historyRefreshPending && !Task.isCancelled
     }
 
     @ViewBuilder
@@ -1111,9 +1122,12 @@ struct MuzzaLibraryDetailSheet: View {
 }
 
 private struct MuzzaListeningStatsView: View {
-    let playback: MuzzaPlayback
+    @ObservedObject var playback: MuzzaPlayback
     @State private var period: MuzzaStatsPeriod = .month
     @State private var navigationDestination: MuzzaCollectionRoute?
+    @State private var statistics: MuzzaListeningStatistics?
+    @State private var statisticsError: String?
+    @State private var isLoading = false
 
     private enum MuzzaStatsPeriod: String, CaseIterable {
         case week = "7 days"
@@ -1131,21 +1145,28 @@ private struct MuzzaListeningStatsView: View {
         }
     }
 
-    private var periodItems: [MuzzaLiveItem] {
-        playback.statisticsItems(withinDays: period.days)
+    private func ranked<Item>(
+        _ items: [Item],
+        count: KeyPath<Item, Int>,
+        title: (Item) -> String,
+        id: (Item) -> String
+    ) -> [Item] {
+        MuzzaMediaRules.topRanked(items, count: { $0[keyPath: count] }, title: title, id: id)
     }
 
     private var topTracks: [(item: MuzzaLiveItem, count: Int)] {
-        MuzzaMediaRules.topItems(from: periodItems, id: \.id, title: \.title)
+        ranked(statistics?.tracks ?? [], count: \.count, title: { $0.item.title }, id: { $0.item.id })
+            .map { (item: $0.item, count: $0.count) }
     }
 
     private var topAlbums: [(item: MuzzaLiveItem, count: Int)] {
-        MuzzaMediaRules.topItems(
-            from: periodItems.filter { $0.album != nil },
-            id: { $0.album?.id },
-            title: { $0.album?.title ?? "" }
-        ).map { entry in
-            let album = entry.item.album!
+        ranked(
+            statistics?.albums ?? [],
+            count: \.count,
+            title: { $0.item.album?.title ?? "" },
+            id: { $0.item.album?.id ?? "" }
+        ).compactMap { entry in
+            guard let album = entry.item.album else { return nil }
             return (
                 item: muzzaCollectionItem(
                     id: album.id,
@@ -1160,23 +1181,21 @@ private struct MuzzaListeningStatsView: View {
     }
 
     private var topArtists: [(item: MuzzaLiveItem, count: Int)] {
-        let artists = periodItems.flatMap { $0.artists ?? [] }
-        return MuzzaMediaRules.topItems(
-            from: artists,
-            id: { $0.id ?? $0.name },
-            title: \.name
+        ranked(
+            statistics?.artists ?? [],
+            count: \.count,
+            title: { $0.artist.name },
+            id: { $0.artist.id ?? $0.artist.name }
         ).map { entry in
-            let artistID = entry.item.id ?? entry.item.name
-            // Artist refs on played songs often carry no thumbnail; fall back to the
-            // library artist entry and to any other ref for the same artist.
+            let artistID = entry.artist.id ?? entry.artist.name
             let thumbnail = (
-                [entry.item.thumbnail, playback.artists.first(where: { $0.id == artistID })?.thumbnail]
-                    + artists.compactMap { ($0.id ?? $0.name) == artistID ? $0.thumbnail : nil }
+                [entry.artist.thumbnail, playback.artists.first(where: { $0.id == artistID })?.thumbnail,
+                 entry.fallbackThumbnail]
             ).compactMap { $0 }.first(where: { !$0.isEmpty }) ?? ""
             return (
                 item: muzzaCollectionItem(
-                    id: entry.item.id ?? entry.item.name,
-                    title: entry.item.name,
+                    id: artistID,
+                    title: entry.artist.name,
                     subtitle: playCountText(entry.count),
                     thumbnail: thumbnail,
                     kind: "artist"
@@ -1187,7 +1206,7 @@ private struct MuzzaListeningStatsView: View {
     }
 
     private var topPlaylists: [(item: MuzzaLiveItem, count: Int)] {
-        let counts = playback.statisticsPlaylistCounts(withinDays: period.days)
+        let counts = statistics?.playlists ?? [:]
         return playback.playlists.compactMap { playlist in
             let count = counts[playlist.id, default: 0]
             return count > 0 ? (item: playlist, count: count) : nil
@@ -1213,13 +1232,53 @@ private struct MuzzaListeningStatsView: View {
             }
             .pickerStyle(.segmented)
 
-            rankedTrackSection
-            rankedCardSection("Top artists", items: topArtists, allowsPlayback: false)
-            rankedCardSection("Top albums", items: topAlbums, allowsPlayback: true)
-            rankedCardSection("Top playlists", items: topPlaylists, allowsPlayback: true)
+            if let statisticsError {
+                MuzzaErrorView(message: statisticsError) { Task { await loadStatistics() } }
+            } else if isLoading && statistics == nil {
+                MuzzaSongRowsSkeleton(count: 4)
+            } else {
+                rankedTrackSection
+                rankedCardSection("Top artists", items: topArtists, allowsPlayback: false)
+                rankedCardSection("Top albums", items: topAlbums, allowsPlayback: true)
+                rankedCardSection("Top playlists", items: topPlaylists, allowsPlayback: true)
+            }
+        }
+        .task(id: "\(period.rawValue):\(playback.listeningHistoryVersion)") {
+            await loadStatistics()
         }
         .fullScreenCover(item: $navigationDestination) { route in
             MuzzaCollectionScreenCover(route: route, playback: playback)
+        }
+    }
+
+    private func loadStatistics() async {
+        let requestedPeriod = period
+        let requestedVersion = playback.listeningHistoryVersion
+        isLoading = true
+        statistics = nil
+        statisticsError = nil
+        do {
+            let result = try await playback.listeningStatistics(withinDays: requestedPeriod.days)
+            guard !Task.isCancelled, requestedPeriod == period,
+                  requestedVersion == playback.listeningHistoryVersion else { return }
+            statistics = MuzzaListeningStatistics(
+                tracks: ranked(result.tracks, count: \.count, title: { $0.item.title }, id: { $0.item.id }),
+                albums: ranked(
+                    result.albums, count: \.count,
+                    title: { $0.item.album?.title ?? "" }, id: { $0.item.album?.id ?? "" }
+                ),
+                artists: ranked(
+                    result.artists, count: \.count,
+                    title: { $0.artist.name }, id: { $0.artist.id ?? $0.artist.name }
+                ),
+                playlists: result.playlists
+            )
+            isLoading = false
+        } catch {
+            guard !Task.isCancelled, requestedPeriod == period,
+                  requestedVersion == playback.listeningHistoryVersion else { return }
+            statisticsError = error.localizedDescription
+            isLoading = false
         }
     }
 
@@ -1445,6 +1504,14 @@ struct MuzzaCollectionView: View {
         route.title ?? resolvedCollection?.title ?? sections.first?.title ?? ""
     }
 
+    private var listeningPlaylistID: String? {
+        let playlistID = resolvedCollection?.playlistId
+        return playback.listeningPlaylistID(
+            id: (playlistID?.isEmpty == false ? playlistID : nil) ?? resolvedCollection?.id ?? route.resourceID,
+            kind: route.kind
+        )
+    }
+
     private var isSearchingPlaylist: Bool {
         supportsPlaylistSearch && !playlistSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -1487,11 +1554,13 @@ struct MuzzaCollectionView: View {
                     .background(Color(.secondarySystemFill))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
+                let sourcePlaylistID = listeningPlaylistID
                 ForEach(visibleSongIndices, id: \.self) { index in
                     let song = songs[index]
                     MuzzaSongRow(
                         item: song, playback: playback, queue: songs, queueIndex: index,
                         queueTitle: collectionTitle,
+                        playbackPlaylistID: sourcePlaylistID,
                         playlist: route.kind == "localPlaylist" ? resolvedCollection : nil,
                         onPlaylistChange: { songs = visible($0) }
                     )
@@ -1613,14 +1682,17 @@ struct MuzzaCollectionView: View {
         let tracks = route.kind == "artist" ? artistTracks : songs
         if let first = tracks.first {
             Button {
-                playback.play(first, in: tracks, startingAt: 0, queueTitle: collectionTitle)
+                playback.play(
+                    first, in: tracks, startingAt: 0,
+                    queueTitle: collectionTitle, playlistID: listeningPlaylistID
+                )
             } label: {
                 Label("Play", systemImage: "play.fill")
                     .foregroundStyle(MuzzaAccent.stored.contrastColor)
             }
             .buttonStyle(.borderedProminent)
             Button {
-                playback.playShuffled(tracks, queueTitle: collectionTitle)
+                playback.playShuffled(tracks, queueTitle: collectionTitle, playlistID: listeningPlaylistID)
             } label: {
                 Label("Shuffle", systemImage: "shuffle")
             }

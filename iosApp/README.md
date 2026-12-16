@@ -2,6 +2,10 @@
 
 The iOS app uses the shared InnerTube client and an iOS SQLDelight database. Library songs, albums, artists, playlists, listening history, and lyrics are stored locally. Opened album, artist, and playlist pages and their loaded tracks are also stored in SQLite; synchronized album and playlist contents are filled in the background. These pages load stored data first and can be refreshed from YouTube.
 
+Listening statistics, including local tracks and playlist associations, are stored in SQLite and aggregated for the selected period. On upgrade, the previous statistics and recent-play timestamps are imported transactionally; the old preferences are removed only after the import succeeds. Existing SQLite history is retained separately: older database events cannot be matched reliably to the previous statistics, so they are not added a second time to those counts. The previous statistics contained at most 2,000 plays; older database-only history remains visible in History but cannot be reconstructed in past statistics without guessing. New plays are recorded in both history and statistics together. Playlist IDs are retained with new playlist queues; when a queue has no source ID, including an older restored queue, the previous title-based association remains.
+
+If saving a play fails, Muzza reports the error and retries while it remains open; a play is not durable until the database write succeeds.
+
 ## Build and verification
 
 Use macOS on Apple silicon with Xcode, an iOS simulator, and JDK 21. Open `iosApp.xcodeproj` and build the `iosApp` scheme; its build phase compiles the shared Kotlin framework. The iOS GitHub Actions workflow runs the shared iOS simulator tests and Swift media checks, then builds a signed IPA when signing credentials are configured.

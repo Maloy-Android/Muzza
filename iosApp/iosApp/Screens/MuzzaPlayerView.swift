@@ -1025,11 +1025,13 @@ struct MuzzaSettingsView: View {
                     Form {
                     Section("Backup & Import") {
                         Button("Export library backup") {
-                            do {
-                                backupData = try playback.exportBackup()
-                                showBackupExporter = true
-                            } catch {
-                                backupError = error.localizedDescription
+                            Task {
+                                do {
+                                    backupData = try await playback.exportBackup()
+                                    showBackupExporter = true
+                                } catch {
+                                    backupError = error.localizedDescription
+                                }
                             }
                         }
                         Button("Import backup, M3U or Spotify export") {

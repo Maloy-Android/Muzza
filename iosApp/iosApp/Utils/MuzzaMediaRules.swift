@@ -62,6 +62,47 @@ enum MuzzaMediaRules {
         .map { $0 }
     }
 
+    static func topRanked<Item>(
+        _ items: [Item],
+        count: (Item) -> Int,
+        title: (Item) -> String,
+        id: (Item) -> String,
+        limit: Int = 5
+    ) -> [Item] {
+        let maximum = max(0, limit)
+        var best: [Item] = []
+        for item in items {
+            let index = best.firstIndex { current in
+                if count(item) != count(current) { return count(item) > count(current) }
+                let order = title(item).localizedCaseInsensitiveCompare(title(current))
+                if order != .orderedSame { return order == .orderedAscending }
+                return id(item) < id(current)
+            } ?? best.count
+            if index < maximum {
+                best.insert(item, at: index)
+                if best.count > maximum { best.removeLast() }
+            }
+        }
+        return best
+    }
+
+    static func listeningPlaylistID(
+        id: String,
+        kind: String,
+        playlists: [(id: String, kind: String, playlistID: String?)]
+    ) -> String? {
+        guard ["playlist", "localPlaylist"].contains(kind), !id.isEmpty else { return nil }
+        func normalized(_ value: String) -> String {
+            kind == "playlist" && value.hasPrefix("VL") ? String(value.dropFirst(2)) : value
+        }
+        let target = normalized(id)
+        guard !target.isEmpty else { return nil }
+        return playlists.first {
+            $0.kind == kind &&
+                (normalized($0.id) == target || ($0.playlistID.map(normalized) ?? "") == target)
+        }?.id ?? target
+    }
+
     static func crossfadeGains(progress: Double) -> (outgoing: Double, incoming: Double) {
         let bounded = min(max(progress.isFinite ? progress : 0, 0), 1)
         if bounded == 0 { return (1, 0) }

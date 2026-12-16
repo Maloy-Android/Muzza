@@ -27,7 +27,8 @@ import kotlin.time.Clock
 
 internal val iosDriver by lazy { DatabaseDriverFactory().createDriver() }
 internal val iosCollectionStore by lazy { IosCollectionStore(iosDriver) }
-private val iosDatabase by lazy { MuzzaDatabase(iosDriver).also { iosCollectionStore } }
+internal val iosListeningStore by lazy { IosListeningStore(iosDriver) }
+private val iosDatabase by lazy { MuzzaDatabase(iosDriver).also { iosCollectionStore; iosListeningStore } }
 private val iosDatabaseMutex = Mutex()
 internal var iosLibraryWriteVersion = 0L
 private const val IOS_ALBUM_ARTISTS_KEY_PREFIX = "muzza.ios.albumArtists."
@@ -112,6 +113,7 @@ internal fun MuzzaDatabase.saveSong(item: IosMediaItem, liked: Boolean? = null) 
         albumName = item.album?.title ?: existing?.albumName,
         liked = liked ?: existing?.liked ?: false,
         inLibrary = if (liked == true && existing?.liked != true) now() else existing?.inLibrary,
+        isLocal = item.id.startsWith("local:") || existing?.isLocal == true,
         isVideoSong = item.isVideoSong || existing?.isVideoSong == true,
         explicit = item.explicit || existing?.explicit == true,
     )
@@ -412,15 +414,39 @@ fun setIosCollectionSaved(json: String, saved: Boolean, completion: (String) -> 
     }
 }
 
-fun recordIosPlay(json: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
-    val item = iosJson.decodeFromString<IosMediaItem>(json)
-    withIosDatabase { db ->
-        val playedAt = now().toString()
-        db.transaction {
-            db.saveSong(item)
-            db.eventQueries.insert(item.id, playedAt, 0)
+fun migrateIosListeningHistory(eventsJson: String, recentJson: String, completion: (String) -> Unit) =
+    iosLocalRequest(completion) {
+        withIosDatabase { db ->
+            db.migrateIosListeningHistory(iosListeningStore, eventsJson, recentJson)
+            IosBridgeResponse()
         }
-        val recentlyPlayed = db.songQueries.selectById(item.id).executeAsOneOrNull()
+    }
+
+fun fetchIosListeningStatistics(cutoff: Double, allTime: Boolean, completion: (String) -> Unit) =
+    iosLocalRequest(completion) {
+        withIosDatabase {
+            IosBridgeResponse(listeningStatistics = iosListeningStore.statistics(if (allTime) null else cutoff))
+        }
+    }
+
+fun fetchIosRecentPlayedAt(completion: (String) -> Unit) = iosLocalRequest(completion) {
+    withIosDatabase { IosBridgeResponse(recentPlayedAt = iosListeningStore.recentPlayedAt()) }
+}
+
+fun restoreIosRecentPlayedAt(json: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
+    val timestamps = iosJson.decodeFromString<Map<String, Double>>(json)
+    withIosDatabase { db ->
+        db.transaction { iosListeningStore.replaceRecentPlayedAt(timestamps) }
+        IosBridgeResponse()
+    }
+}
+
+fun recordIosPlay(json: String, completion: (String) -> Unit) = iosLocalRequest(completion) {
+    val play = iosJson.decodeFromString<IosListeningPlay>(json)
+    withIosDatabase { db ->
+        db.recordIosListeningPlay(iosListeningStore, play)
+        val playedAt = iosListeningTimestamp(play.playedAt)
+        val recentlyPlayed = db.songQueries.selectById(play.item.id).executeAsOneOrNull()
             ?.toModel()
             ?.let { db.songToIosMediaItem(it).copy(playedAt = playedAt) }
             ?: throw IllegalStateException("The played song was not saved to the library.")
@@ -430,8 +456,8 @@ fun recordIosPlay(json: String, completion: (String) -> Unit) = iosLocalRequest(
 
 fun clearIosHistory(completion: (String) -> Unit) = iosLocalRequest(completion) {
     withIosDatabase { db ->
-        db.transaction { db.eventQueries.clearAll() }
-        db.libraryResponse()
+        db.clearIosListeningHistory(iosListeningStore)
+        IosBridgeResponse()
     }
 }
 
@@ -727,7 +753,7 @@ fun fetchIosRecentActivity(hideExplicit: Boolean, completion: (String) -> Unit) 
 // Android's "Similar to" rows: related content for a few of the most played artists and songs.
 fun fetchIosSimilar(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
     val top = withIosDatabase { db ->
-        db.eventQueries.selectTopSongIds(10).executeAsList().mapNotNull { id ->
+        iosListeningStore.topRemoteSongIds(10).mapNotNull { id ->
             db.songQueries.selectById(id).executeAsOneOrNull()?.toModel()?.let { db.songToIosMediaItem(it) }
         }
     }
@@ -830,7 +856,7 @@ fun fetchIosDailyDiscover(hideExplicit: Boolean, completion: (String) -> Unit) =
 // Android HomeViewModel.getCommunityPlaylists: non-YouTube playlists from top artists/songs.
 fun fetchIosCommunityPlaylists(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
     val top = withIosDatabase { db ->
-        db.eventQueries.selectTopSongIds(15).executeAsList().mapNotNull { id ->
+        iosListeningStore.topRemoteSongIds(15).mapNotNull { id ->
             db.songQueries.selectById(id).executeAsOneOrNull()?.toModel()?.let { db.songToIosMediaItem(it) }
         }
     }

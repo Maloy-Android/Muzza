@@ -58,6 +58,7 @@ private func muzzaComputeSilenceRanges(url: URL) -> [MuzzaSilenceRange] {
 struct MuzzaSavedQueue: Codable {
     let items: [MuzzaLiveItem]
     let title: String?
+    let playlistID: String?
     let index: Int
     let tokens: [UUID]?
     let originalItems: [MuzzaLiveItem]?
@@ -80,10 +81,9 @@ private struct MuzzaBackupSnapshot: Codable {
     let recentPlayedAt: [String: Double]
 }
 
-private struct MuzzaPlayEvent: Codable {
-    let item: MuzzaLiveItem
-    let playlistID: String?
-    let playedAt: Date
+private struct MuzzaPendingListeningPlay {
+    let sequence: Int
+    let play: MuzzaListeningPlay
 }
 
 struct MuzzaQueueEntry: Identifiable {
@@ -127,6 +127,7 @@ final class MuzzaPlayback: ObservableObject {
     @Published private(set) var playbackRate = 1.0
     @Published private(set) var queue: [MuzzaLiveItem] = []
     @Published private(set) var queueTitle: String?
+    private var queuePlaylistID: String?
     @Published private(set) var queueIndex = 0
     @Published private(set) var isShuffling = false
     @Published private(set) var repeatMode: MuzzaRepeatMode = .off
@@ -152,6 +153,8 @@ final class MuzzaPlayback: ObservableObject {
     @Published private(set) var libraryLoaded = false
     @Published private(set) var libraryChangeToken = 0
     @Published private(set) var collectionsChangeToken = 0
+    @Published private(set) var listeningHistoryVersion = 0
+    @Published private(set) var listeningHistoryClearVersion = 0
     @Published var libraryError: String?
     @Published var message: String?
     @Published var playbackError: String?
@@ -203,8 +206,15 @@ final class MuzzaPlayback: ObservableObject {
         }
     }
     private var recentRevision = 0
-    private var recentPlayedAt: [String: Date] = [:]
-    @Published private var playEvents: [MuzzaPlayEvent] = []
+    private var listeningMigrationTask: (id: UUID, task: Task<Void, Error>)?
+    private var listeningWriteTask: Task<Void, Never>?
+    private var listeningClearTask: Task<Bool, Never>?
+    private var listeningRetryTask: Task<Void, Never>?
+    private var pendingListeningPlays: [MuzzaPendingListeningPlay] = []
+    private var listeningSequence = 0
+    private var listeningRetryDelay: UInt64 = 2
+    private var listeningWriteError: String?
+    private var isClearingListeningHistory = false
     private var resourceLoader: MuzzaResourceLoader?
     private var itemObservation: NSKeyValueObservation?
     private var playerObservation: NSKeyValueObservation?
@@ -216,6 +226,7 @@ final class MuzzaPlayback: ObservableObject {
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private static let nowPlayingArtworkCache = NSCache<NSString, UIImage>()
     private static let playEventsKey = "muzza.playEvents"
+    private static let recentPlayedAtKey = "muzza.recentPlayedAt"
     private var nowPlayingArtworkTask: Task<Void, Never>?
     private var nowPlayingArtworkKey: String?
     private var loadedNowPlayingArtworkKey: String?
@@ -226,10 +237,6 @@ final class MuzzaPlayback: ObservableObject {
     private var isCrossfading = false
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: Self.playEventsKey),
-           let events = try? JSONDecoder().decode([MuzzaPlayEvent].self, from: data) {
-            playEvents = events
-        }
         NotificationCenter.default.addObserver(forName: MuzzaLocalLibrary.didChange, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.localSongs = MuzzaLocalLibrary.items }
         }
@@ -249,15 +256,16 @@ final class MuzzaPlayback: ObservableObject {
             }
         }
         restoreQueue()
-        if let data = UserDefaults.standard.data(forKey: "muzza.recentPlayedAt"),
-           let stored = try? JSONDecoder().decode([String: Double].self, from: data) {
-            recentPlayedAt = stored.reduce(into: [:]) { result, entry in
-                result[entry.key] = Date(timeIntervalSince1970: entry.value)
-            }
-        }
         observePlayer()
         configureAudioRouteObserver()
         configureRemoteCommands()
+        Task {
+            do {
+                try await ensureListeningMigration()
+            } catch {
+                message = "Could not migrate listening history: \(error.localizedDescription)"
+            }
+        }
         Task { await refreshLibrary() }
     }
 
@@ -267,6 +275,7 @@ final class MuzzaPlayback: ObservableObject {
         radioTask?.cancel()
         crossfadeTask?.cancel()
         prefetchTask?.cancel()
+        listeningRetryTask?.cancel()
         for task in downloadTasks.values { task.cancel() }
         if let timeObserver, let timeObserverPlayer { timeObserverPlayer.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
@@ -303,6 +312,14 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     var canSyncPlaylists: Bool { hasSignedInAccount }
+
+    func listeningPlaylistID(id: String, kind: String) -> String? {
+        MuzzaMediaRules.listeningPlaylistID(
+            id: id,
+            kind: kind,
+            playlists: playlists.map { (id: $0.id, kind: $0.kind, playlistID: $0.playlistId) }
+        )
+    }
 
     var isAutoplayEnabled: Bool { radioEndpoint != nil || hasRadioContinuation || isLoadingRadio }
 
@@ -467,46 +484,158 @@ final class MuzzaPlayback: ObservableObject {
         }
     }
 
-    func clearHistory() async -> Bool {
-        let cleared = await changeLibrary { try await MuzzaAPI.clearHistory() }
-        if cleared {
-            recentPlayedAt.removeAll()
-            playEvents.removeAll()
-            UserDefaults.standard.removeObject(forKey: "muzza.recentPlayedAt")
-            UserDefaults.standard.removeObject(forKey: Self.playEventsKey)
+    private func ensureListeningMigration() async throws {
+        if let migration = listeningMigrationTask {
+            try await migration.task.value
+            return
         }
-        return cleared
-    }
-
-    func statisticsItems(withinDays days: Int?) -> [MuzzaLiveItem] {
-        let cutoff = days.map { Date().addingTimeInterval(-Double($0 * 24 * 60 * 60)) }
-        return playEvents
-            .filter { event in
-                if let cutoff = cutoff, event.playedAt < cutoff { return false }
-                return true
+        let id = UUID()
+        let task = Task<Void, Error> { @MainActor in
+            let defaults = UserDefaults.standard
+            func legacyJSON(_ key: String, empty: String) throws -> String {
+                guard let value = defaults.object(forKey: key) else { return empty }
+                guard let data = value as? Data, let json = String(data: data, encoding: .utf8) else {
+                    throw MuzzaAPIError.requestFailed("Could not read the previous listening history.")
+                }
+                return json
             }
-            .map(\.item)
-    }
-
-    func statisticsPlaylistCounts(withinDays days: Int?) -> [String: Int] {
-        let cutoff = days.map { Date().addingTimeInterval(-Double($0 * 24 * 60 * 60)) }
-        return playEvents.reduce(into: [:]) { counts, event in
-            if let cutoff = cutoff, event.playedAt < cutoff { return }
-            guard let playlistID = event.playlistID else { return }
-            counts[playlistID, default: 0] += 1
+            let events = try legacyJSON(Self.playEventsKey, empty: "[]")
+            let recent = try legacyJSON(Self.recentPlayedAtKey, empty: "{}")
+            try await MuzzaAPI.migrateListeningHistory(events: events, recent: recent)
+            defaults.removeObject(forKey: Self.playEventsKey)
+            defaults.removeObject(forKey: Self.recentPlayedAtKey)
+        }
+        listeningMigrationTask = (id, task)
+        do {
+            try await task.value
+            listeningHistoryVersion += 1
+        } catch {
+            if listeningMigrationTask?.id == id { listeningMigrationTask = nil }
+            throw error
         }
     }
 
-    func recentItems(withinDays days: Int?) -> [MuzzaLiveItem] {
-        guard let days else { return recent }
-        let cutoff = Date().addingTimeInterval(-Double(days * 24 * 60 * 60))
-        return recent.filter { item in
-            guard let playedAt = recentPlayedAt[item.id] else { return false }
-            return playedAt >= cutoff
+    private func startListeningWrites() {
+        guard !isClearingListeningHistory, listeningWriteTask == nil, !pendingListeningPlays.isEmpty else { return }
+        listeningRetryTask?.cancel()
+        listeningRetryTask = nil
+        listeningWriteTask = Task { @MainActor in
+            defer { listeningWriteTask = nil }
+            while !isClearingListeningHistory, let pending = pendingListeningPlays.first {
+                do {
+                    try await ensureListeningMigration()
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    message = "Could not migrate listening history: \(error.localizedDescription)"
+                }
+                do {
+                    let response = try await MuzzaAPI.recordPlay(pending.play)
+                    guard !Task.isCancelled else { return }
+                    pendingListeningPlays.removeFirst()
+                    clearListeningWriteError()
+                    listeningRetryDelay = 2
+                    mergeRecent(response.recent)
+                    listeningHistoryVersion += 1
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    let description = error.localizedDescription
+                    if listeningWriteError != description {
+                        message = "Could not save listening history: \(description)"
+                    }
+                    listeningWriteError = description
+                    libraryError = description
+                    scheduleListeningRetry()
+                    return
+                }
+            }
         }
     }
 
-    func exportBackup() throws -> Data {
+    private func scheduleListeningRetry() {
+        guard listeningRetryTask == nil, !isClearingListeningHistory else { return }
+        let delay = listeningRetryDelay
+        listeningRetryDelay = min(delay * 2, 60)
+        listeningRetryTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            } catch {
+                return
+            }
+            self?.listeningRetryTask = nil
+            self?.startListeningWrites()
+        }
+    }
+
+    private func clearListeningWriteError() {
+        if let error = listeningWriteError, libraryError == error { libraryError = nil }
+        listeningWriteError = nil
+    }
+
+    private func waitForListeningWrites() async throws {
+        if let clearing = listeningClearTask { _ = await clearing.value }
+        startListeningWrites()
+        if let writing = listeningWriteTask { await writing.value }
+        try Task.checkCancellation()
+        if !pendingListeningPlays.isEmpty {
+            throw MuzzaAPIError.requestFailed(listeningWriteError ?? "Could not save listening history.")
+        }
+    }
+
+    func clearHistory() async -> Bool {
+        if let clearing = listeningClearTask { return await clearing.value }
+        isClearingListeningHistory = true
+        listeningRetryTask?.cancel()
+        listeningRetryTask = nil
+        let sequence = listeningSequence
+        let task = Task { @MainActor in
+            if let writing = listeningWriteTask { await writing.value }
+            let cleared: Bool
+            if !libraryLoaded || isLibraryBusy {
+                message = "The library is not ready."
+                cleared = false
+            } else {
+                isLibraryBusy = true
+                libraryRevision += 1
+                do {
+                    _ = try await MuzzaAPI.clearHistory()
+                    pendingListeningPlays.removeAll { $0.sequence <= sequence }
+                    clearListeningWriteError()
+                    listeningRetryDelay = 2
+                    recentRevision += 1
+                    if !recent.isEmpty {
+                        recent = []
+                        libraryChangeToken += 1
+                    }
+                    UserDefaults.standard.removeObject(forKey: Self.playEventsKey)
+                    UserDefaults.standard.removeObject(forKey: Self.recentPlayedAtKey)
+                    listeningHistoryVersion += 1
+                    listeningHistoryClearVersion += 1
+                    cleared = true
+                } catch {
+                    message = error.localizedDescription
+                    cleared = false
+                }
+                finishLibraryOperation()
+            }
+            isClearingListeningHistory = false
+            listeningClearTask = nil
+            startListeningWrites()
+            return cleared
+        }
+        listeningClearTask = task
+        return await task.value
+    }
+
+    func listeningStatistics(withinDays days: Int?) async throws -> MuzzaListeningStatistics {
+        try await ensureListeningMigration()
+        try await waitForListeningWrites()
+        return try await MuzzaAPI.listeningStatistics(withinDays: days)
+    }
+
+    func exportBackup() async throws -> Data {
+        try await ensureListeningMigration()
+        try await waitForListeningWrites()
+        let recentPlayedAt = try await MuzzaAPI.recentPlayedAt()
         let defaults = UserDefaults.standard
         let preferenceKeys = [
             "muzza.themeMode", "muzza.accentColor", "muzza.pureBlack", "muzza.hideExplicit",
@@ -526,6 +655,7 @@ final class MuzzaPlayback: ObservableObject {
         let savedQueue = queue.isEmpty ? nil : MuzzaSavedQueue(
             items: queue,
             title: queueTitle,
+            playlistID: queuePlaylistID,
             index: queueIndex,
             tokens: queueTokens,
             originalItems: originalQueue,
@@ -544,9 +674,7 @@ final class MuzzaPlayback: ObservableObject {
             artists: artists,
             downloads: downloads,
             recent: recent,
-            recentPlayedAt: recentPlayedAt.reduce(into: [:]) { result, entry in
-                result[entry.key] = entry.value.timeIntervalSince1970
-            }
+            recentPlayedAt: recentPlayedAt
         )
         return try JSONEncoder().encode(snapshot)
     }
@@ -557,6 +685,9 @@ final class MuzzaPlayback: ObservableObject {
             guard snapshot.formatVersion == 1 else {
                 throw MuzzaAPIError.requestFailed("This Muzza backup format is not supported.")
             }
+            try await ensureListeningMigration()
+            try await waitForListeningWrites()
+            try await MuzzaAPI.restoreRecentPlayedAt(snapshot.recentPlayedAt)
             let defaults = UserDefaults.standard
             for (key, stringValue) in snapshot.preferences {
                 if key.hasSuffix("Mode") || key.hasSuffix("Color") || key.hasSuffix("Language")
@@ -597,12 +728,6 @@ final class MuzzaPlayback: ObservableObject {
             artists = snapshot.artists
             downloads = snapshot.downloads
             recent = snapshot.recent
-            recentPlayedAt = snapshot.recentPlayedAt.reduce(into: [:]) { result, entry in
-                result[entry.key] = Date(timeIntervalSince1970: entry.value)
-            }
-            if let data = try? JSONEncoder().encode(snapshot.recentPlayedAt) {
-                defaults.set(data, forKey: "muzza.recentPlayedAt")
-            }
             libraryLoaded = true
             libraryChangeToken += 1
             restoreQueue()
@@ -1070,7 +1195,8 @@ final class MuzzaPlayback: ObservableObject {
         _ item: MuzzaLiveItem,
         in items: [MuzzaLiveItem]? = nil,
         startingAt requestedIndex: Int? = nil,
-        queueTitle: String? = nil
+        queueTitle: String? = nil,
+        playlistID: String? = nil
     ) {
         guard item.kind == "song" else {
             message = "This item is not a playable song."
@@ -1091,6 +1217,7 @@ final class MuzzaPlayback: ObservableObject {
             queueIndex = 0
         }
         self.queueTitle = queueTitle ?? item.title
+        queuePlaylistID = playlistID
         queueTokens = queue.map { _ in UUID() }
         originalQueue = queue
         originalTokens = queueTokens
@@ -1102,7 +1229,7 @@ final class MuzzaPlayback: ObservableObject {
         start(item)
     }
 
-    func playShuffled(_ items: [MuzzaLiveItem], queueTitle: String? = nil) {
+    func playShuffled(_ items: [MuzzaLiveItem], queueTitle: String? = nil, playlistID: String? = nil) {
         let songs = items.filter { $0.kind == "song" }
         guard let first = songs.shuffled().first else {
             message = "This item is not a playable song."
@@ -1124,6 +1251,7 @@ final class MuzzaPlayback: ObservableObject {
 
         queue = shuffled
         self.queueTitle = queueTitle ?? first.title
+        queuePlaylistID = playlistID
         queueTokens = shuffledTokens
         queueIndex = max(0, shuffled.firstIndex(where: { $0.id == first.id }) ?? 0)
         originalQueue = songs
@@ -1171,7 +1299,11 @@ final class MuzzaPlayback: ObservableObject {
         } else {
             play(item, queueTitle: queueTitle)
         }
-        if let queueTitle { self.queueTitle = queueTitle }
+        if let queueTitle {
+            if self.queueTitle != queueTitle { queuePlaylistID = nil }
+            self.queueTitle = queueTitle
+            persistQueue()
+        }
 
         guard let selected = current, queueTokens.indices.contains(queueIndex) else { return }
         let currentToken = queueTokens[queueIndex]
@@ -1277,6 +1409,10 @@ final class MuzzaPlayback: ObservableObject {
                 guard let first = songs.first else {
                     throw MuzzaAPIError.requestFailed("This collection has no playable songs.")
                 }
+                let playlistID = listeningPlaylistID(
+                    id: item.playlistId.flatMap { $0.isEmpty ? nil : $0 } ?? item.id,
+                    kind: item.kind
+                )
                 if radio {
                     let endpoint: MuzzaRadioEndpoint
                     if item.kind == "likedPlaylist" {
@@ -1291,12 +1427,13 @@ final class MuzzaPlayback: ObservableObject {
                     startCollectionRadio(
                         endpoint: endpoint,
                         excludingTrackID: first.id,
-                        queueTitle: item.title
+                        queueTitle: item.title,
+                        playlistID: playlistID
                     )
                 } else if shuffled {
-                    playShuffled(songs, queueTitle: item.title)
+                    playShuffled(songs, queueTitle: item.title, playlistID: playlistID)
                 } else {
-                    play(first, in: songs, startingAt: 0, queueTitle: item.title)
+                    play(first, in: songs, startingAt: 0, queueTitle: item.title, playlistID: playlistID)
                 }
             } catch {
                 guard queueIdentity == queueIdentityAtRequest,
@@ -1309,7 +1446,8 @@ final class MuzzaPlayback: ObservableObject {
     private func startCollectionRadio(
         endpoint: MuzzaRadioEndpoint,
         excludingTrackID: String,
-        queueTitle: String?
+        queueTitle: String?,
+        playlistID: String?
     ) {
         cancelRadio()
         queueIdentity = UUID()
@@ -1364,6 +1502,7 @@ final class MuzzaPlayback: ObservableObject {
                 radioContinuation = response.continuation
                 hasRadioContinuation = response.continuation != nil
                 if let queueTitle { self.queueTitle = queueTitle }
+                queuePlaylistID = playlistID
                 queueRevision += 1
                 persistQueue()
                 start(selected)
@@ -1464,6 +1603,8 @@ final class MuzzaPlayback: ObservableObject {
         let token = UUID()
         if queue.isEmpty {
             queue = [item]
+            queueTitle = item.title
+            queuePlaylistID = nil
             queueTokens = [token]
             originalQueue = queue
             originalTokens = queueTokens
@@ -1519,6 +1660,7 @@ final class MuzzaPlayback: ObservableObject {
         originalTokens = queueTokens
         queueIndex = 0
         queueTitle = title
+        queuePlaylistID = nil
         current = nil
         updateNowPlaying()
         persistQueue()
@@ -1591,6 +1733,8 @@ final class MuzzaPlayback: ObservableObject {
             queueIdentity = UUID()
             stopCurrentItem()
             queueIndex = 0
+            queueTitle = nil
+            queuePlaylistID = nil
             current = nil
             updateNowPlaying()
         }
@@ -1617,6 +1761,8 @@ final class MuzzaPlayback: ObservableObject {
         originalQueue = []
         originalTokens = []
         queueIndex = 0
+        queueTitle = nil
+        queuePlaylistID = nil
         stopCurrentItem()
         current = nil
         updateNowPlaying()
@@ -2292,32 +2438,19 @@ final class MuzzaPlayback: ObservableObject {
     private func record(_ item: MuzzaLiveItem) {
         guard !UserDefaults.standard.bool(forKey: "muzza.pauseListenHistory") else { return }
         let playedAt = Date()
-        let playlistID = playlists.first(where: { $0.title == queueTitle })?.id
-        playEvents.append(MuzzaPlayEvent(item: item, playlistID: playlistID, playedAt: playedAt))
-        if playEvents.count > 2_000 {
-            playEvents.removeFirst(playEvents.count - 2_000)
-        }
-        if let data = try? JSONEncoder().encode(playEvents) {
-            UserDefaults.standard.set(data, forKey: Self.playEventsKey)
-        }
-        recentPlayedAt[item.id] = playedAt
-        let timestampSnapshot = recentPlayedAt.reduce(into: [String: Double]()) { result, entry in
-            result[entry.key] = entry.value.timeIntervalSince1970
-        }
-        if let data = try? JSONEncoder().encode(timestampSnapshot) {
-            UserDefaults.standard.set(data, forKey: "muzza.recentPlayedAt")
-        }
-        if MuzzaLocalLibrary.isLocal(item) { return }
+        let playlistID = queuePlaylistID ?? playlists.first(where: { $0.title == queueTitle })?.id
+        listeningSequence += 1
+        pendingListeningPlays.append(MuzzaPendingListeningPlay(
+            sequence: listeningSequence,
+            play: MuzzaListeningPlay(
+                eventID: playbackID.uuidString,
+                item: item,
+                playlistID: playlistID,
+                playedAt: playedAt.timeIntervalSinceReferenceDate
+            )
+        ))
         recentRevision += 1
-        Task {
-            do {
-                let response = try await MuzzaAPI.recordPlay(item)
-                mergeRecent(response.recent)
-            } catch {
-                libraryError = error.localizedDescription
-                message = "Could not save listening history: \(error.localizedDescription)"
-            }
-        }
+        startListeningWrites()
     }
 
     private func configureAudioRouteObserver() {
@@ -2466,6 +2599,7 @@ final class MuzzaPlayback: ObservableObject {
             let data = try JSONEncoder().encode(MuzzaSavedQueue(
                 items: queue,
                 title: queueTitle,
+                playlistID: queuePlaylistID,
                 index: queueIndex,
                 tokens: queueTokens,
                 originalItems: originalQueue,
@@ -2489,6 +2623,7 @@ final class MuzzaPlayback: ObservableObject {
             }
             queue = saved.items
             queueTitle = saved.title
+            queuePlaylistID = saved.playlistID
             queueIndex = saved.index
             if let tokens = saved.tokens, let originals = saved.originalItems,
                let originalIDs = saved.originalTokens, let shuffled = saved.shuffled {
@@ -2527,6 +2662,8 @@ final class MuzzaPlayback: ObservableObject {
         } catch {
             queue = []
             queueIndex = 0
+            queueTitle = nil
+            queuePlaylistID = nil
             queueTokens = []
             originalQueue = []
             originalTokens = []

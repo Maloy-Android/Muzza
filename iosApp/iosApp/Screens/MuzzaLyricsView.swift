@@ -12,6 +12,9 @@ struct MuzzaLyricsView: View {
     @State private var requestID = UUID()
     @State private var showLyricsEditor = false
     @State private var editedLyrics = ""
+    @State private var editingSongID: String?
+    @State private var isSavingLyrics = false
+    @State private var lyricsSaveError: String?
 
     init(playback: MuzzaPlayback) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -59,6 +62,8 @@ struct MuzzaLyricsView: View {
                     if playback.current != nil {
                         Button {
                             editedLyrics = rawLyrics
+                            editingSongID = playback.current?.id
+                            lyricsSaveError = nil
                             showLyricsEditor = true
                         } label: {
                             Image(systemName: "pencil")
@@ -77,21 +82,27 @@ struct MuzzaLyricsView: View {
             .task(id: playback.current?.id) { await load() }
             .sheet(isPresented: $showLyricsEditor) {
                 NavigationStack {
-                    TextEditor(text: $editedLyrics)
+                    VStack {
+                        TextEditor(text: $editedLyrics)
+                        if let lyricsSaveError {
+                            Text(lyricsSaveError)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+                    }
                         .padding()
                         .navigationTitle("Edit Lyrics")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button("Cancel") { showLyricsEditor = false }
+                                Button("Cancel") { showLyricsEditor = false }.disabled(isSavingLyrics)
                             }
                             ToolbarItem(placement: .confirmationAction) {
-                                Button("Save") {
-                                    saveManualLyrics()
-                                    showLyricsEditor = false
-                                }
+                                Button("Save") { Task { await saveManualLyrics() } }
+                                    .disabled(isSavingLyrics)
                             }
                         }
+                        .interactiveDismissDisabled(isSavingLyrics)
                 }
             }
         }
@@ -111,16 +122,16 @@ struct MuzzaLyricsView: View {
             return
         }
         let cacheKey = "muzza.lyrics.\(item.id)"
-        if let cached = UserDefaults.standard.string(forKey: cacheKey) {
-            let parsed = try? MuzzaLyricsParser.parse(cached)
-            rawLyrics = cached
-            lines = parsed ?? []
-            if !cached.isEmpty {
-                defer { if requestID == id { isLoading = false } }
-                return
-            }
-        }
         do {
+            if let legacy = UserDefaults.standard.string(forKey: cacheKey) {
+                if !legacy.isEmpty {
+                    try await MuzzaAPI.setManualLyrics(id: item.id, text: legacy, replaceExisting: false)
+                }
+                if UserDefaults.standard.string(forKey: cacheKey) == legacy {
+                    UserDefaults.standard.removeObject(forKey: cacheKey)
+                }
+            }
+            guard !Task.isCancelled, requestID == id, playback.current?.id == item.id else { return }
             let text = try await MuzzaAPI.lyrics(for: item, duration: timeline.duration)
             let parsed = try MuzzaLyricsParser.parse(text)
             guard !Task.isCancelled, requestID == id, playback.current?.id == item.id else { return }
@@ -143,18 +154,34 @@ struct MuzzaLyricsView: View {
         }
     }
 
-    private func saveManualLyrics() {
-        guard let item = playback.current else { return }
+    private func saveManualLyrics() async {
+        guard let id = editingSongID, !isSavingLyrics else { return }
         let text = editedLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cacheKey = "muzza.lyrics.\(item.id)"
-        if text.isEmpty {
-            UserDefaults.standard.removeObject(forKey: cacheKey)
-            rawLyrics = ""
-            lines = []
-        } else {
-            UserDefaults.standard.set(text, forKey: cacheKey)
-            rawLyrics = text
-            lines = (try? MuzzaLyricsParser.parse(text)) ?? []
+        let operationID = UUID()
+        requestID = operationID
+        isSavingLyrics = true
+        lyricsSaveError = nil
+        defer {
+            isSavingLyrics = false
+            if requestID == operationID { isLoading = false }
+        }
+        do {
+            let parsed: [MuzzaLyricLine]
+            if text.isEmpty {
+                parsed = []
+            } else {
+                parsed = try MuzzaLyricsParser.parse(text)
+            }
+            try await MuzzaAPI.setManualLyrics(id: id, text: text, replaceExisting: true)
+            UserDefaults.standard.removeObject(forKey: "muzza.lyrics.\(id)")
+            if playback.current?.id == id {
+                rawLyrics = text
+                lines = parsed
+                loadError = nil
+            }
+            showLyricsEditor = false
+        } catch {
+            lyricsSaveError = error.localizedDescription
         }
     }
 }

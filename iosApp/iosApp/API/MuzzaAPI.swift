@@ -131,6 +131,31 @@ struct MuzzaRadioEndpoint: Codable, Hashable {
     let index: Int?
 }
 
+struct MuzzaListeningPlay: Encodable {
+    let eventID: String
+    let item: MuzzaLiveItem
+    let playlistID: String?
+    let playedAt: Double
+}
+
+struct MuzzaRankedListeningItem: Decodable {
+    let item: MuzzaLiveItem
+    let count: Int
+}
+
+struct MuzzaRankedListeningArtist: Decodable {
+    let artist: MuzzaArtistMetadata
+    let count: Int
+    let fallbackThumbnail: String?
+}
+
+struct MuzzaListeningStatistics: Decodable {
+    let tracks: [MuzzaRankedListeningItem]
+    let albums: [MuzzaRankedListeningItem]
+    let artists: [MuzzaRankedListeningArtist]
+    let playlists: [String: Int]
+}
+
 struct MuzzaLiveResponse: Decodable {
     let sections: [MuzzaLiveSection]
     let items: [MuzzaLiveItem]
@@ -156,6 +181,8 @@ struct MuzzaLiveResponse: Decodable {
     let error: String?
     let cachedAt: Int64?
     let hydratedCount: Int?
+    let listeningStatistics: MuzzaListeningStatistics?
+    let recentPlayedAt: [String: Double]?
 }
 
 enum MuzzaAPIError: LocalizedError {
@@ -202,8 +229,8 @@ enum MuzzaAPI {
         return response
     }
 
-    private static func encode(_ item: MuzzaLiveItem) throws -> String {
-        let data = try JSONEncoder().encode(item)
+    private static func encode<Value: Encodable>(_ value: Value) throws -> String {
+        let data = try JSONEncoder().encode(value)
         guard let json = String(data: data, encoding: .utf8) else {
             throw MuzzaAPIError.requestFailed("Could not encode the song.")
         }
@@ -319,6 +346,12 @@ enum MuzzaAPI {
         return lyrics
     }
 
+    static func setManualLyrics(id: String, text: String, replaceExisting: Bool) async throws {
+        _ = try await request {
+            IosLyricsKt.setIosManualLyrics(id: id, text: text, replaceExisting: replaceExisting, completion: $0)
+        }
+    }
+
     static func library() async throws -> MuzzaLiveResponse {
         try await request { IosLibraryKt.fetchIosLibrary(completion: $0) }
     }
@@ -418,8 +451,38 @@ enum MuzzaAPI {
         return try await request { IosLibraryKt.setIosCollectionSaved(json: json, saved: saved, completion: $0) }
     }
 
-    static func recordPlay(_ item: MuzzaLiveItem) async throws -> MuzzaLiveResponse {
-        let json = try encode(item)
+    static func migrateListeningHistory(events: String, recent: String) async throws {
+        _ = try await request {
+            IosLibraryKt.migrateIosListeningHistory(eventsJson: events, recentJson: recent, completion: $0)
+        }
+    }
+
+    static func listeningStatistics(withinDays days: Int?) async throws -> MuzzaListeningStatistics {
+        let cutoff = days.map { Date().addingTimeInterval(-Double($0) * 86_400).timeIntervalSinceReferenceDate }
+        let response = try await request {
+            IosLibraryKt.fetchIosListeningStatistics(cutoff: cutoff ?? 0, allTime: cutoff == nil, completion: $0)
+        }
+        guard let statistics = response.listeningStatistics else {
+            throw MuzzaAPIError.requestFailed("Could not read listening statistics.")
+        }
+        return statistics
+    }
+
+    static func recentPlayedAt() async throws -> [String: Double] {
+        let response = try await request { IosLibraryKt.fetchIosRecentPlayedAt(completion: $0) }
+        guard let timestamps = response.recentPlayedAt else {
+            throw MuzzaAPIError.requestFailed("Could not read recent listening timestamps.")
+        }
+        return timestamps
+    }
+
+    static func restoreRecentPlayedAt(_ timestamps: [String: Double]) async throws {
+        let json = try encode(timestamps)
+        _ = try await request { IosLibraryKt.restoreIosRecentPlayedAt(json: json, completion: $0) }
+    }
+
+    static func recordPlay(_ play: MuzzaListeningPlay) async throws -> MuzzaLiveResponse {
+        let json = try encode(play)
         return try await request { IosLibraryKt.recordIosPlay(json: json, completion: $0) }
     }
 

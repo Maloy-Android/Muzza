@@ -44,7 +44,7 @@ import kotlin.time.Clock
 
 @Serializable
 data class IosArtistMetadata(
-    val id: String?,
+    val id: String? = null,
     val name: String,
     val thumbnail: String? = null,
     val isProfile: Boolean = false,
@@ -149,6 +149,8 @@ data class IosBridgeResponse(
     val error: String? = null,
     val cachedAt: Long? = null,
     val hydratedCount: Int = 0,
+    val listeningStatistics: IosListeningStatistics? = null,
+    val recentPlayedAt: Map<String, Double>? = null,
 )
 
 private val iosBridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)

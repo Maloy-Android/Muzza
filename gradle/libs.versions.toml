@@ -76,6 +76,9 @@ ktor-client-cio = { group = "io.ktor", name = "ktor-client-cio", version.ref = "
 
 json = { module = "org.json:json", version.ref = "json" }
 
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version = "4.12.0" }
+coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version = "1.10.2" }
+
 brotli = { group = "org.brotli", name = "dec", version = "0.1.2" }
 
 opencc4j = { group = "com.github.houbb", name = "opencc4j", version = "1.13.1" }

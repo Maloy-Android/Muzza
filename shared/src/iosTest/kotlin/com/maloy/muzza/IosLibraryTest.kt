@@ -123,6 +123,63 @@ class IosLibraryTest {
     }
 
     @Test
+    fun libraryArtistFilterIncludesUnlikedLibrarySongs() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            val artist = IosArtistMetadata("UC_library", "Library artist")
+            val unliked = item.copy(id = "unliked", artists = listOf(artist))
+            db.saveSong(unliked, liked = true)
+            db.saveSong(unliked, liked = false)
+            db.saveSong(item.copy(id = "explicit", explicit = true, artists = listOf(artist)), liked = true)
+            db.saveSong(
+                item.copy(id = "outside", artists = listOf(IosArtistMetadata("UC_outside", "Outside"))),
+            )
+            db.saveSong(
+                item.copy(
+                    id = "profile",
+                    artists = listOf(IosArtistMetadata("UC_profile", "Profile", isProfile = true)),
+                ),
+                liked = true,
+            )
+            db.saveSong(item.copy(id = "profile-other", artists = listOf(IosArtistMetadata("UC_profile", "Profile"))))
+
+            fun artists(hideExplicit: Boolean) = db.libraryFilterResponse(driver, hideExplicit)
+                .sections.single { it.sourceKey == "library-artists" }.items
+
+            val allArtists = artists(false).associateBy { it.id }
+            assertEquals(setOf("UC_library", "UC_profile"), allArtists.keys)
+            assertEquals("2", allArtists.getValue("UC_library").songCountText)
+            assertEquals(true, allArtists.getValue("UC_profile").artists.single().isProfile)
+            assertEquals("1", artists(true).single { it.id == "UC_library" }.songCountText)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun playlistFiltersSeparateBookmarksFromLocalPlaylists() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            listOf(
+                PlaylistEntity(id = "local-bookmarked", name = "Bookmarked local", isLocal = true, bookmarkedAt = now()),
+                PlaylistEntity(id = "local-only", name = "Local", isLocal = true),
+                PlaylistEntity(id = "remote-bookmarked", name = "Remote", browseId = "PL_remote", bookmarkedAt = now()),
+                PlaylistEntity(id = "remote-unsaved", name = "Unsaved", browseId = "PL_unsaved"),
+                PlaylistEntity(id = "local-synced", name = "Synced", isLocal = true, browseId = "PL_synced"),
+            ).forEach { db.playlistQueries.upsert(it.toDb()) }
+
+            val sections = db.libraryFilterResponse(driver, hideExplicit = false).sections
+            fun ids(key: String) = sections.single { it.sourceKey == key }.items.map { it.id }.toSet()
+            assertEquals(setOf("local-bookmarked", "PL_remote"), ids("liked-playlists"))
+            assertEquals(setOf("local-bookmarked", "local-only"), ids("local-playlists"))
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun downloadMetadataPreservesLikesAndRejectsUnsafePaths() {
         val driver = inMemoryDriver(MuzzaDatabase.Schema)
         try {

@@ -1,7 +1,9 @@
 package com.maloy.muzza
 
+import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import com.maloy.innertube.YouTube
+import com.maloy.innertube.models.SearchSuggestions
 import com.maloy.muzza.data.db.DatabaseDriverFactory
 import com.maloy.muzza.data.db.toDb
 import com.maloy.muzza.data.db.toModel
@@ -153,7 +155,7 @@ internal fun MuzzaDatabase.saveSong(item: IosMediaItem, liked: Boolean? = null) 
                     name = artistMetadata.name,
                     thumbnailUrl = artistMetadata.thumbnail?.takeIf(String::isNotBlank) ?: artist?.thumbnailUrl,
                     lastUpdateTime = now(),
-                    isProfile = artistMetadata.isProfile,
+                    isProfile = artistMetadata.isProfile || artist?.isProfile == true,
                 ).toDb(),
             )
             songArtistMapQueries.insert(item.id, id)
@@ -288,6 +290,74 @@ internal fun MuzzaDatabase.cachedIosAlbumResponse(id: String): IosBridgeResponse
             year = album.year?.toInt(),
         ),
     )
+}
+
+internal fun MuzzaDatabase.libraryFilterResponse(driver: SqlDriver, hideExplicit: Boolean): IosBridgeResponse {
+    val libraryArtists = driver.executeQuery(
+        null,
+        """
+        SELECT artist.id, artist.name, artist.thumbnailUrl, artist.isProfile,
+               SUM(CASE WHEN ? = 1 AND song.explicit != 0 THEN 0 ELSE 1 END)
+        FROM artist
+        JOIN songArtistMap ON songArtistMap.artistId = artist.id
+        JOIN song ON song.id = songArtistMap.songId
+        WHERE song.inLibrary IS NOT NULL AND artist.id GLOB 'UC*'
+        GROUP BY artist.id
+        ORDER BY artist.rowid DESC
+        """.trimIndent(),
+        { cursor ->
+            val artists = mutableListOf<IosMediaItem>()
+            while (cursor.next().value) {
+                val id = requireNotNull(cursor.getString(0))
+                val name = requireNotNull(cursor.getString(1))
+                val thumbnail = cursor.getString(2)
+                artists += IosMediaItem(
+                    id = id,
+                    title = name,
+                    subtitle = "Artist",
+                    thumbnail = thumbnail.orEmpty(),
+                    kind = "artist",
+                    artists = listOf(
+                        IosArtistMetadata(id, name, thumbnail, isProfile = requireNotNull(cursor.getLong(3)) != 0L),
+                    ),
+                    songCountText = requireNotNull(cursor.getLong(4)).toString(),
+                )
+            }
+            QueryResult.Value(artists)
+        },
+        1,
+    ) { bindLong(0, if (hideExplicit) 1L else 0L) }.value
+
+    val playlists = playlistQueries.selectAll().executeAsList().map { playlist ->
+        val isLocal = playlist.isLocal != 0L
+        val item = IosMediaItem(
+            id = if (isLocal) playlist.id else playlist.browseId ?: playlist.id,
+            title = playlist.name,
+            subtitle = "",
+            thumbnail = "",
+            kind = if (isLocal) "localPlaylist" else "playlist",
+        )
+        Triple(item, playlist.bookmarkedAt != null, isLocal && playlist.browseId == null)
+    }
+    return IosBridgeResponse(
+        sections = listOf(
+            IosMediaSection(title = "", items = libraryArtists, sourceKey = "library-artists"),
+            IosMediaSection(
+                title = "",
+                items = playlists.filter { it.second }.map { it.first },
+                sourceKey = "liked-playlists",
+            ),
+            IosMediaSection(
+                title = "",
+                items = playlists.filter { it.third }.map { it.first },
+                sourceKey = "local-playlists",
+            ),
+        ),
+    )
+}
+
+fun fetchIosLibraryFilters(hideExplicit: Boolean, completion: (String) -> Unit) = iosLocalRequest(completion) {
+    withIosDatabase { db -> db.libraryFilterResponse(iosDriver, hideExplicit) }
 }
 
 fun fetchIosLibrary(completion: (String) -> Unit) = iosLocalRequest(completion) {
@@ -915,23 +985,40 @@ private fun com.maloy.muzza.db.SearchHistory.toIosHistoryItem() = IosMediaItem(
 // online query suggestions and recommended items.
 fun fetchIosSearchSuggestions(query: String, hideExplicit: Boolean, completion: (String) -> Unit) =
     iosRequest(completion, initializeVisitor = false, retryWithVisitor = true) {
-    val text = query.trim()
-    val history = withIosDatabase { db ->
-        db.searchHistoryQueries.selectAll().executeAsList()
-            .filter { text.isEmpty() || it.query.contains(text, ignoreCase = true) }
-            .let { if (text.isEmpty()) it else it.take(3) }
-            .map { it.toIosHistoryItem() }
-    }
-    if (text.isEmpty()) return@iosRequest IosBridgeResponse(items = history)
-    ensureIosVisitorData()
-    val result = YouTube.searchSuggestions(text).getOrNull()
-    val suggestions = result?.queries.orEmpty()
-        .filter { q -> history.none { it.title == q } }
-        .map { IosMediaItem(id = it, title = it, subtitle = "", thumbnail = "", kind = "query") }
-    IosBridgeResponse(
-        items = history + suggestions,
-        sections = listOf(IosMediaSection("", result?.recommendedItems.orEmpty().iosItems(hideExplicit))),
-    )
+        try {
+            val text = query.trim()
+            val history = withIosDatabase { db ->
+                db.searchHistoryQueries.selectAll().executeAsList()
+                    .filter { text.isEmpty() || it.query.contains(text, ignoreCase = true) }
+                    .let { if (text.isEmpty()) it else it.take(3) }
+                    .map { it.toIosHistoryItem() }
+            }
+            if (text.isEmpty()) return@iosRequest IosBridgeResponse(items = history)
+            val result: Result<SearchSuggestions> = try {
+                ensureIosVisitorData()
+                YouTube.searchSuggestions(text)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+            val failure = result.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            if (failure != null && failure !is Exception) throw failure
+            val page = if (failure == null) result.getOrThrow() else null
+            val suggestions = page?.queries.orEmpty()
+                .filter { q -> history.none { it.title == q } }
+                .map { IosMediaItem(id = it, title = it, subtitle = "", thumbnail = "", kind = "query") }
+            IosBridgeResponse(
+                items = history + suggestions,
+                sections = listOf(IosMediaSection("", page?.recommendedItems.orEmpty().iosItems(hideExplicit))),
+                suggestionsError = failure?.let {
+                    it.message?.takeIf(String::isNotBlank) ?: it::class.simpleName ?: "Unknown error"
+                },
+            )
+        } catch (error: CancellationException) {
+            IosBridgeResponse(errorCode = "search_suggestions_cancelled")
+        }
 }
 
 fun addIosSearchHistory(query: String, completion: (String) -> Unit) = iosLocalRequest(completion) {

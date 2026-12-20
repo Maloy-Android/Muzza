@@ -48,6 +48,10 @@ extension MuzzaLiveItem {
     }
 
     var hasGenericSubtitle: Bool { ["", "Album", "Playlist", "Single", "EP"].contains(subtitle) }
+
+    var libraryPlaylistIdentity: MuzzaLibraryPlaylistIdentity {
+        MuzzaLibraryPlaylistIdentity(id: id, kind: kind)
+    }
 }
 
 struct MuzzaCollectionRoute: Identifiable, Hashable {
@@ -80,6 +84,22 @@ struct MuzzaArtistMetadata: Codable, Hashable {
     let name: String
     let thumbnail: String?
     let isProfile: Bool?
+}
+
+struct MuzzaLibraryArtist {
+    let item: MuzzaLiveItem
+    let songCount: Int
+}
+
+struct MuzzaLibraryPlaylistIdentity: Hashable {
+    let id: String
+    let kind: String
+}
+
+struct MuzzaLibraryFilterSnapshot {
+    let artists: [MuzzaLibraryArtist]
+    let likedPlaylists: Set<MuzzaLibraryPlaylistIdentity>
+    let localPlaylists: Set<MuzzaLibraryPlaylistIdentity>
 }
 
 struct MuzzaAlbumMetadata: Codable, Hashable {
@@ -183,6 +203,7 @@ struct MuzzaLiveResponse: Decodable {
     let hydratedCount: Int?
     let listeningStatistics: MuzzaListeningStatistics?
     let recentPlayedAt: [String: Double]?
+    let suggestionsError: String?
 }
 
 enum MuzzaAPIError: LocalizedError {
@@ -356,6 +377,27 @@ enum MuzzaAPI {
         try await request { IosLibraryKt.fetchIosLibrary(completion: $0) }
     }
 
+    static func libraryFilterSnapshot(hideExplicit: Bool) async throws -> MuzzaLibraryFilterSnapshot {
+        let response = try await request {
+            IosLibraryKt.fetchIosLibraryFilters(hideExplicit: hideExplicit, completion: $0)
+        }
+        let error = MuzzaAPIError.requestFailed(NSLocalizedString("Could not read the library filters.", comment: ""))
+        guard let artistsSection = response.sections.first(where: { $0.sourceKey == "library-artists" }),
+              let likedSection = response.sections.first(where: { $0.sourceKey == "liked-playlists" }),
+              let localSection = response.sections.first(where: { $0.sourceKey == "local-playlists" }) else {
+            throw error
+        }
+        let artists = try artistsSection.items.map { item -> MuzzaLibraryArtist in
+            guard let count = item.songCountText.flatMap({ Int($0) }), count >= 0 else { throw error }
+            return MuzzaLibraryArtist(item: item, songCount: count)
+        }
+        return MuzzaLibraryFilterSnapshot(
+            artists: artists,
+            likedPlaylists: Set(likedSection.items.map(\.libraryPlaylistIdentity)),
+            localPlaylists: Set(localSection.items.map(\.libraryPlaylistIdentity))
+        )
+    }
+
     static func history() async throws -> [MuzzaLiveItem] {
         try await request { IosLibraryKt.fetchIosHistory(completion: $0) }.recent
     }
@@ -385,15 +427,27 @@ enum MuzzaAPI {
     }
 
     static func searchSuggestions(query: String, hideExplicit: Bool) async throws -> MuzzaLiveResponse {
-        try await request { IosLibraryKt.fetchIosSearchSuggestions(query: query, hideExplicit: hideExplicit, completion: $0) }
+        let response = try await request {
+            IosLibraryKt.fetchIosSearchSuggestions(query: query, hideExplicit: hideExplicit, completion: $0)
+        }
+        if response.errorCode == "search_suggestions_cancelled" { throw CancellationError() }
+        return response
     }
 
     static func addSearchHistory(_ query: String) async {
         _ = try? await request { IosLibraryKt.addIosSearchHistory(query: query, completion: $0) }
     }
 
+    static func addSearchHistoryChecked(_ query: String) async throws {
+        _ = try await request { IosLibraryKt.addIosSearchHistory(query: query, completion: $0) }
+    }
+
     static func deleteSearchHistory(id: String) async {
         _ = try? await request { IosLibraryKt.deleteIosSearchHistory(id: id, completion: $0) }
+    }
+
+    static func deleteSearchHistoryChecked(id: String) async throws {
+        _ = try await request { IosLibraryKt.deleteIosSearchHistory(id: id, completion: $0) }
     }
 
     static func topSongs() async throws -> MuzzaLiveResponse {

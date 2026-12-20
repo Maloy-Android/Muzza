@@ -68,6 +68,17 @@ private enum MuzzaLibrarySort: String, CaseIterable {
     case reverseTitle = "Title (Z-A)"
 }
 
+private enum MuzzaArtistFilter: String, CaseIterable {
+    case liked = "Liked"
+    case profiles = "Profiles"
+    case library = "Library"
+}
+
+private enum MuzzaPlaylistFilter: String, CaseIterable {
+    case liked = "Liked"
+    case local = "Local"
+}
+
 private struct MuzzaLibraryCategoryView: View {
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
@@ -85,6 +96,8 @@ private struct MuzzaLibraryCategoryView: View {
     @State private var showClearHistory = false
     @State private var showClearDownloads = false
     @AppStorage("muzza.librarySort") private var sortMode: MuzzaLibrarySort = .recent
+    @AppStorage("muzza.libraryArtistFilter") private var artistFilter: MuzzaArtistFilter = .liked
+    @AppStorage("muzza.libraryPlaylistFilter") private var playlistFilter: MuzzaPlaylistFilter = .liked
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
     @State private var navigationDestination: MuzzaCollectionRoute?
@@ -98,6 +111,10 @@ private struct MuzzaLibraryCategoryView: View {
     @State private var historyError: String?
     @State private var groupedHistory: [MuzzaHistoryGroup] = []
     @State private var historyRefreshPending = false
+    @State private var filterSnapshot: MuzzaLibraryFilterSnapshot?
+    @State private var filterSnapshotScope = ""
+    @State private var filterSnapshotError: String?
+    @State private var filterSnapshotRequestID = UUID()
 
     private static let historyDateParser: DateFormatter = {
         let formatter = DateFormatter()
@@ -138,8 +155,25 @@ private struct MuzzaLibraryCategoryView: View {
         sortMode == .recent ? playback.albums : sortByTitle(playback.albums)
     }
 
+    private var activeFilterSnapshot: MuzzaLibraryFilterSnapshot? {
+        filterSnapshotScope == (playback.accountScope ?? "") ? filterSnapshot : nil
+    }
+
     private var sortedArtists: [MuzzaLiveItem] {
-        sortMode == .recent ? playback.artists : sortByTitle(playback.artists)
+        let items: [MuzzaLiveItem]
+        switch artistFilter {
+        case .liked:
+            items = playback.artists.filter {
+                $0.id.hasPrefix("UC") && $0.artists?.first?.isProfile != true
+            }
+        case .profiles:
+            items = playback.artists.filter {
+                $0.id.hasPrefix("UC") && $0.artists?.first?.isProfile == true
+            }
+        case .library:
+            items = activeFilterSnapshot?.artists.map(\.item) ?? []
+        }
+        return sortMode == .recent ? items : sortByTitle(items)
     }
 
     private var filteredAlbums: [MuzzaLiveItem] {
@@ -149,10 +183,13 @@ private struct MuzzaLibraryCategoryView: View {
     }
 
     private var filteredArtists: [MuzzaLiveItem] {
-        sortedArtists.filter {
+        let counts = Dictionary(uniqueKeysWithValues: (activeFilterSnapshot?.artists ?? []).map {
+            ($0.item.id, $0.songCount)
+        })
+        return sortedArtists.filter {
             MuzzaMediaRules.searchMatches(query: librarySearchText, title: $0.title, subtitle: $0.subtitle)
         }.map { artist in
-            let count = liked.filter { song in
+            let count = counts[artist.id] ?? liked.filter { song in
                 song.artists?.contains { $0.id == artist.id } == true
             }.count
             return artist.withSubtitle(
@@ -173,7 +210,11 @@ private struct MuzzaLibraryCategoryView: View {
     }
 
     private var sortedPlaylists: [MuzzaLiveItem] {
-        let items = sortMode == .recent ? playback.playlists : sortByTitle(playback.playlists)
+        let identities = playlistFilter == .liked
+            ? activeFilterSnapshot?.likedPlaylists ?? []
+            : activeFilterSnapshot?.localPlaylists ?? []
+        let filtered = playback.playlists.filter { identities.contains($0.libraryPlaylistIdentity) }
+        let items = sortMode == .recent ? filtered : sortByTitle(filtered)
         return items.filter {
             MuzzaMediaRules.searchMatches(
                 query: playlistSearchText,
@@ -188,6 +229,12 @@ private struct MuzzaLibraryCategoryView: View {
             let result = $0.title.localizedCaseInsensitiveCompare($1.title)
             return sortMode == .title ? result == .orderedAscending : result == .orderedDescending
         }
+    }
+
+    private var filterSnapshotKey: String {
+        "\(category.rawValue)|\(playback.libraryLoaded)|\(playback.libraryChangeToken)|" +
+            "\(playback.isLibraryLoading)|\(playback.isLibraryBusy)|" +
+            "\(playback.accountScope ?? "")|\(hideExplicit)"
     }
 
     var body: some View {
@@ -346,6 +393,9 @@ private struct MuzzaLibraryCategoryView: View {
                 guard category == .history, !historyLoaded else { return }
                 await loadHistory()
             }
+            .task(id: filterSnapshotKey) {
+                await loadFilterSnapshot()
+            }
             .onAppear {
                 if category == .history, historyLoaded {
                     groupedHistory = historyGroups(filteredRecent)
@@ -357,7 +407,7 @@ private struct MuzzaLibraryCategoryView: View {
             .onChange(of: playback.listeningHistoryClearVersion) { _ in
                 if category == .history, historyLoaded || isLoadingHistory { Task { await loadHistory() } }
             }
-            .fullScreenCover(item: $navigationDestination) { destination in
+            .muzzaScreen(item: $navigationDestination) { destination in
                 MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
             .alert(
@@ -371,57 +421,18 @@ private struct MuzzaLibraryCategoryView: View {
             } message: {
                 Text(playlistCreatorError ?? "Playlist creator information is unavailable.")
             }
-        .fullScreenCover(isPresented: $showPlaylistDialog) {
-            NavigationStack {
-                Form {
-                    TextField("Playlist name", text: $playlistName)
-                        .textInputAutocapitalization(.words)
-                    if playlistToRename == nil {
-                        if account.profile != nil {
-                            Toggle("Sync with YouTube Music", isOn: $syncPlaylist)
-                        }
-                        Text(syncPlaylist && account.profile != nil
-                             ? "This playlist will be created in your YouTube Music account."
-                             : "The playlist is stored on this device.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .navigationTitle(playlistToRename == nil ? "New playlist" : "Rename playlist")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
-                            showPlaylistDialog = false
-                            playlistName = ""
-                            playlistToRename = nil
-                            syncPlaylist = false
-                        }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(playlistToRename == nil ? "Create" : "Save") {
-                            let name = playlistName
-                            let playlist = playlistToRename
-                            let shouldSync = syncPlaylist && account.profile != nil && playlist == nil
-                            Task {
-                                let succeeded: Bool
-                                if let playlist {
-                                    succeeded = await playback.renamePlaylist(playlist, name: name)
-                                } else {
-                                    succeeded = await playback.createPlaylist(name, syncToYouTube: shouldSync)
-                                }
-                                if succeeded {
-                                    showPlaylistDialog = false
-                                    playlistName = ""
-                                    playlistToRename = nil
-                                    syncPlaylist = false
-                                }
-                            }
-                        }
-                        .disabled(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
-            }
+        .muzzaScreen(isPresented: $showPlaylistDialog, onDismiss: {
+            playlistName = ""
+            playlistToRename = nil
+            syncPlaylist = false
+        }) {
+            MuzzaPlaylistFormView(
+                playlist: playlistToRename,
+                playback: playback,
+                account: account,
+                playlistName: $playlistName,
+                syncPlaylist: $syncPlaylist
+            )
         }
         .confirmationDialog("Delete playlist?", isPresented: $showDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
@@ -475,10 +486,70 @@ private struct MuzzaLibraryCategoryView: View {
         } while historyRefreshPending && !Task.isCancelled
     }
 
+    private func loadFilterSnapshot() async {
+        guard [.artists, .playlists].contains(category) else { return }
+        let scope = playback.accountScope ?? ""
+        if filterSnapshotScope != scope {
+            filterSnapshot = nil
+            filterSnapshotScope = scope
+            filterSnapshotError = nil
+        }
+        guard playback.libraryLoaded, !playback.isLibraryLoading, !playback.isLibraryBusy else { return }
+        let requestID = UUID()
+        filterSnapshotRequestID = requestID
+        filterSnapshotError = nil
+        do {
+            let snapshot = try await MuzzaAPI.libraryFilterSnapshot(hideExplicit: hideExplicit)
+            guard !Task.isCancelled, filterSnapshotRequestID == requestID,
+                  (playback.accountScope ?? "") == scope,
+                  !playback.isLibraryLoading, !playback.isLibraryBusy else { return }
+            filterSnapshot = snapshot
+        } catch {
+            guard !Task.isCancelled, filterSnapshotRequestID == requestID else { return }
+            filterSnapshotError = error.localizedDescription
+        }
+    }
+
+    @ViewBuilder
+    private var filterSnapshotStatus: some View {
+        if filterSnapshotScope == (playback.accountScope ?? ""), let filterSnapshotError {
+            MuzzaErrorView(message: filterSnapshotError) {
+                Task { await loadFilterSnapshot() }
+            }
+        } else if activeFilterSnapshot == nil {
+            MuzzaSongRowsSkeleton(count: 4)
+        }
+    }
+
+    private func filterChips<Filter: Hashable & RawRepresentable>(
+        _ filters: [Filter], selection: Binding<Filter>
+    ) -> some View where Filter.RawValue == String {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(filters, id: \.self) { filter in
+                    let isSelected = selection.wrappedValue == filter
+                    Button {
+                        selection.wrappedValue = filter
+                    } label: {
+                        Text(LocalizedStringKey(filter.rawValue))
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .foregroundStyle(isSelected ? MuzzaAccent.stored.contrastColor : Color.primary)
+                            .background(isSelected ? MuzzaAccent.stored.effectiveColor : Color(.secondarySystemFill))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private var categoryContent: some View {
         switch category {
         case .playlists:
+            filterChips(MuzzaPlaylistFilter.allCases, selection: $playlistFilter)
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search playlists", text: $playlistSearchText)
@@ -494,14 +565,17 @@ private struct MuzzaLibraryCategoryView: View {
             .padding(12)
             .background(Color(.secondarySystemFill))
             .clipShape(RoundedRectangle(cornerRadius: 12))
-            if sortedPlaylists.isEmpty {
+            filterSnapshotStatus
+            if activeFilterSnapshot == nil {
+                EmptyView()
+            } else if sortedPlaylists.isEmpty {
                 MuzzaEmptyView(
                     symbol: "music.note.list",
                     message: playlistSearchText.isEmpty ? "No playlists yet." : "No playlists match your search."
                 )
             } else {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 12) {
-                    ForEach(sortedPlaylists) { playlist in
+                    ForEach(sortedPlaylists, id: \.libraryPlaylistIdentity) { playlist in
                         NavigationLink(value: MuzzaCollectionRoute(item: playlist)) {
                             VStack(alignment: .leading, spacing: 8) {
                                 MuzzaMediaCard(
@@ -579,13 +653,17 @@ private struct MuzzaLibraryCategoryView: View {
                 noResultsMessage: "No albums match your search."
             )
         case .artists:
-            searchableSavedItems(
-                filteredArtists,
-                symbol: "person",
-                placeholder: "Search artists",
-                emptyMessage: "No saved artists yet.",
-                noResultsMessage: "No artists match your search."
-            )
+            filterChips(MuzzaArtistFilter.allCases, selection: $artistFilter)
+            filterSnapshotStatus
+            if activeFilterSnapshot != nil {
+                searchableSavedItems(
+                    filteredArtists,
+                    symbol: "person",
+                    placeholder: "Search artists",
+                    emptyMessage: artistFilter == .library ? "No results found." : "No saved artists yet.",
+                    noResultsMessage: "No artists match your search."
+                )
+            }
         case .downloads:
             let items = sortedDownloads
             if items.isEmpty {
@@ -784,6 +862,79 @@ private struct MuzzaLibraryCategoryView: View {
         }
     }
 
+}
+
+private struct MuzzaPlaylistFormView: View {
+    let playlist: MuzzaLiveItem?
+    @ObservedObject var playback: MuzzaPlayback
+    @ObservedObject var account: MuzzaAccount
+    @Binding var playlistName: String
+    @Binding var syncPlaylist: Bool
+    @MuzzaScreenDismiss private var dismiss
+    @State private var isSaving = false
+
+    init(
+        playlist: MuzzaLiveItem?,
+        playback: MuzzaPlayback,
+        account: MuzzaAccount,
+        playlistName: Binding<String>,
+        syncPlaylist: Binding<Bool>
+    ) {
+        self.playlist = playlist
+        _playback = ObservedObject(wrappedValue: playback)
+        _account = ObservedObject(wrappedValue: account)
+        _playlistName = playlistName
+        _syncPlaylist = syncPlaylist
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Playlist name", text: $playlistName)
+                    .textInputAutocapitalization(.words)
+                if playlist == nil {
+                    if account.profile != nil {
+                        Toggle("Sync with YouTube Music", isOn: $syncPlaylist)
+                    }
+                    Text(syncPlaylist && account.profile != nil
+                         ? "This playlist will be created in your YouTube Music account."
+                         : "The playlist is stored on this device.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle(playlist == nil ? "New playlist" : "Rename playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(playlist == nil ? "Create" : "Save") {
+                        let name = playlistName
+                        let shouldSync = syncPlaylist && account.profile != nil && playlist == nil
+                        isSaving = true
+                        Task {
+                            let succeeded: Bool
+                            if let playlist {
+                                succeeded = await playback.renamePlaylist(playlist, name: name)
+                            } else {
+                                succeeded = await playback.createPlaylist(name, syncToYouTube: shouldSync)
+                            }
+                            if succeeded {
+                                dismiss.afterCompleting()
+                            } else {
+                                isSaving = false
+                            }
+                        }
+                    }
+                    .disabled(isSaving || playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .muzzaScreenDismissDisabled(isSaving)
+    }
 }
 
 struct MuzzaLibraryView: View {
@@ -1108,12 +1259,13 @@ struct MuzzaLibraryDetailSheet: View {
     let isStats: Bool
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
-    @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismiss
 
     var body: some View {
         NavigationStack {
             MuzzaLibraryCategoryView(category: isStats ? .stats : .history, playback: playback, account: account)
                 .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
+                .toolbar(.visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
@@ -1246,7 +1398,7 @@ private struct MuzzaListeningStatsView: View {
         .task(id: "\(period.rawValue):\(playback.listeningHistoryVersion)") {
             await loadStatistics()
         }
-        .fullScreenCover(item: $navigationDestination) { route in
+        .muzzaScreen(item: $navigationDestination) { route in
             MuzzaCollectionScreenCover(route: route, playback: playback)
         }
     }
@@ -1421,7 +1573,7 @@ private struct MuzzaSavedGrid: View {
                     }
                 }
             }
-            .fullScreenCover(item: $navigationDestination) { destination in
+            .muzzaScreen(item: $navigationDestination) { destination in
                 MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
         }
@@ -1455,7 +1607,7 @@ struct MuzzaCollectionView: View {
     @State private var artistLikedCount: Int = 0
 
     private var isBrowsePage: Bool {
-        ["browse", "genre", "moodAndGenres", "newReleases", "artistItems"].contains(route.kind)
+        ["browse", "youtubeBrowse", "genre", "moodAndGenres", "newReleases", "artistItems"].contains(route.kind)
     }
 
     private var supportsPlaylistSearch: Bool {
@@ -1486,9 +1638,10 @@ struct MuzzaCollectionView: View {
     private var usesVerticalGrid: Bool {
         isBrowsePage && (
             isNewAlbumsPage
-                || !["genre", "browse"].contains(route.kind)
+                || !["genre", "browse", "youtubeBrowse"].contains(route.kind)
                 || isMixesPage
                 || isListenAgainPage
+                || isChartsPage
         )
     }
 
@@ -1498,6 +1651,10 @@ struct MuzzaCollectionView: View {
 
     private var isListenAgainPage: Bool {
         route.kind == "browse" && route.resourceID.hasPrefix("FEmusic_listen_again")
+    }
+
+    private var isChartsPage: Bool {
+        route.kind == "browse" && route.resourceID.hasPrefix("FEmusic_charts")
     }
 
     private var collectionTitle: String {
@@ -1562,7 +1719,8 @@ struct MuzzaCollectionView: View {
                         queueTitle: collectionTitle,
                         playbackPlaylistID: sourcePlaylistID,
                         playlist: route.kind == "localPlaylist" ? resolvedCollection : nil,
-                        onPlaylistChange: { songs = visible($0) }
+                        onPlaylistChange: { songs = visible($0) },
+                        trackNumber: route.kind == "album" ? index + 1 : nil
                     )
                 }
                 if supportsPlaylistSearch && !songs.isEmpty && visibleSongIndices.isEmpty {
@@ -1575,10 +1733,11 @@ struct MuzzaCollectionView: View {
                             playback: playback,
                             layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
                             mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
-                            showsTitle: !isBrowsePage,
+                            showsTitle: !isBrowsePage || route.kind == "moodAndGenres",
                             showsSeeAll: !isBrowsePage,
                             hidesArtistNavigation: route.kind == "artist",
-                            usesSongGrid: route.kind == "artist" || ["genre", "browse"].contains(route.kind),
+                            usesSongGrid: route.kind == "artist"
+                                || ["genre", "browse", "youtubeBrowse"].contains(route.kind),
                             fallbackArtistName: route.kind == "artist" ? resolvedCollection?.title : nil,
                             showsAlbumReleaseYearForLibrarySection: route.kind == "artist"
                         )
@@ -1668,7 +1827,7 @@ struct MuzzaCollectionView: View {
         .onChange(of: playback.localSongs.count) { _ in
             if route.kind == "autoPlaylist" && route.resourceID == "local" { Task { await loadAutoPlaylist() } }
         }
-        .fullScreenCover(isPresented: $showPlaylistEditor) {
+        .muzzaScreen(isPresented: $showPlaylistEditor) {
             if let playlist = resolvedCollection {
                 MuzzaPlaylistEditorView(playlist: playlist, playback: playback, items: songs) {
                     songs = visible($0)
@@ -1744,18 +1903,6 @@ struct MuzzaCollectionView: View {
                 size: UIScreen.main.bounds.width,
                 aspectRatio: 1.2
             )
-            .overlay {
-                LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(0.55), location: 0),
-                        .init(color: .clear, location: 0.3),
-                        .init(color: .clear, location: 0.6),
-                        .init(color: .black.opacity(0.6), location: 1),
-                    ],
-                    startPoint: .top, endPoint: .bottom
-                )
-                .allowsHitTesting(false)
-            }
             Text(collection.title)
                 .font(.system(size: 32, weight: .bold))
                 .lineLimit(1)
@@ -1783,12 +1930,14 @@ struct MuzzaCollectionView: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.85), radius: 2, y: 1)
                 .background { titleFrameReader }
             if !collection.subtitle.isEmpty {
                 Text(collection.subtitle)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.9))
                     .multilineTextAlignment(.center)
+                    .shadow(color: .black.opacity(0.85), radius: 2, y: 1)
             }
         }
         .padding(.horizontal, 24)
@@ -1805,11 +1954,6 @@ struct MuzzaCollectionView: View {
                 } else {
                     Rectangle().fill(Color(.secondarySystemBackground))
                 }
-                LinearGradient(
-                    colors: [.black.opacity(0.52), .clear, .black.opacity(0.68)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
             }
         }
         .clipped()
@@ -2219,19 +2363,15 @@ struct MuzzaCollectionView: View {
     }
 }
 
-private enum MuzzaLocalPlaylistArtworkStore {
+enum MuzzaLocalPlaylistArtworkStore {
     private static let maximumDimension: CGFloat = 1200
+    static let didChange = Notification.Name("muzza.playlistArtwork.didChange")
 
     private static func fileURL(for playlistID: String) -> URL {
         let directory = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
         )[0].appendingPathComponent("Muzza/PlaylistArtwork", isDirectory: true)
-        try? FileManager.default.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
-        )
         var hash: UInt64 = 14695981039346656037
         for byte in playlistID.utf8 {
             hash = (hash ^ UInt64(byte)) &* 1099511628211
@@ -2256,11 +2396,13 @@ private enum MuzzaLocalPlaylistArtworkStore {
             throw MuzzaAPIError.requestFailed("The selected image could not be saved.")
         }
         let url = fileURL(for: playlistID)
-        try jpeg.write(to: url, options: .atomic)
-        try FileManager.default.setAttributes(
-            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-            ofItemAtPath: url.path
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
         )
+        try jpeg.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        NotificationCenter.default.post(name: didChange, object: playlistID)
         return image
     }
 
@@ -2268,6 +2410,7 @@ private enum MuzzaLocalPlaylistArtworkStore {
         let url = fileURL(for: playlistID)
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
+            NotificationCenter.default.post(name: didChange, object: playlistID)
         }
     }
 }
@@ -2316,6 +2459,13 @@ private struct MuzzaLocalPlaylistArtwork: View {
             Text(artworkError ?? "")
         }
         .task(id: item.id) {
+            customArtwork = MuzzaLocalPlaylistArtworkStore.image(for: item.id)
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: MuzzaLocalPlaylistArtworkStore.didChange)
+                .receive(on: DispatchQueue.main)
+        ) { notification in
+            guard notification.object as? String == item.id else { return }
             customArtwork = MuzzaLocalPlaylistArtworkStore.image(for: item.id)
         }
         .onChange(of: photoSelection) { selection in

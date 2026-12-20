@@ -151,6 +151,7 @@ data class IosBridgeResponse(
     val hydratedCount: Int = 0,
     val listeningStatistics: IosListeningStatistics? = null,
     val recentPlayedAt: Map<String, Double>? = null,
+    val suggestionsError: String? = null,
 )
 
 private val iosBridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -995,6 +996,22 @@ fun searchIosMusic(
     completion: (String) -> Unit,
 ) = iosRequest(completion) {
     require(query.isNotBlank()) { "Enter a search term." }
+    if (category == "all") {
+        require(continuation == null) { "Search summaries do not support pagination." }
+        val summary = YouTube.searchSummary(query.trim()).getOrThrow()
+        return@iosRequest IosBridgeResponse(
+            sections = summary.summaries.mapNotNull { section ->
+                val items = section.items.iosItems(hideExplicit)
+                items.takeIf { it.isNotEmpty() }?.let {
+                    IosMediaSection(
+                        title = section.title,
+                        items = it,
+                        sourceKey = "search:${section.sectionType}",
+                    )
+                }
+            },
+        )
+    }
     val filter = when (category) {
         "songs" -> YouTube.SearchFilter.FILTER_SONG
         "videos" -> YouTube.SearchFilter.FILTER_VIDEO
@@ -1247,13 +1264,7 @@ fun fetchIosCollection(
                 listOf(IosMediaSection("New releases", it))
             }.orEmpty())
         }
-        kind == "browse" && continuation != null -> {
-            fetchIosGenrePage(id, params, continuation, hideExplicit)
-        }
-        kind == "browse" -> {
-            fetchIosGenrePage(id, params, null, hideExplicit)
-        }
-        kind == "genre" -> {
+        kind == "browse" || kind == "youtubeBrowse" || kind == "genre" -> {
             fetchIosGenrePage(id, params, continuation, hideExplicit)
         }
         kind == "moodAndGenres" -> {

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct MuzzaPlaylistEditorView: View {
-    @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismiss
     let playlist: MuzzaLiveItem
     @ObservedObject var playback: MuzzaPlayback
     let onSave: ([MuzzaLiveItem]) -> Void
@@ -38,6 +38,7 @@ struct MuzzaPlaylistEditorView: View {
             .environment(\.editMode, .constant(.active))
             .navigationTitle("Edit playlist")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.disabled(isSaving)
@@ -49,7 +50,7 @@ struct MuzzaPlaylistEditorView: View {
                             do {
                                 let updated = try await playback.reorder(playlist, items: items)
                                 onSave(updated)
-                                dismiss()
+                                dismiss.afterCompleting()
                             } catch {
                                 saveError = error.localizedDescription
                                 isSaving = false
@@ -68,6 +69,6 @@ struct MuzzaPlaylistEditorView: View {
                 Text(saveError ?? "")
             }
         }
-        .interactiveDismissDisabled(isSaving)
+        .muzzaScreenDismissDisabled(isSaving)
     }
 }

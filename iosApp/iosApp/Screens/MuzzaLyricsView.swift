@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct MuzzaLyricsView: View {
-    @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismiss
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject private var timeline: MuzzaPlaybackProgress
     @State private var rawLyrics = ""
@@ -57,6 +57,7 @@ struct MuzzaLyricsView: View {
             .modifier(MuzzaPageBackground())
             .navigationTitle("Lyrics")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     if playback.current != nil {
@@ -80,30 +81,13 @@ struct MuzzaLyricsView: View {
                     .font(.caption).foregroundStyle(.secondary).padding(8)
             }
             .task(id: playback.current?.id) { await load() }
-            .sheet(isPresented: $showLyricsEditor) {
-                NavigationStack {
-                    VStack {
-                        TextEditor(text: $editedLyrics)
-                        if let lyricsSaveError {
-                            Text(lyricsSaveError)
-                                .font(.footnote)
-                                .foregroundStyle(.red)
-                        }
-                    }
-                        .padding()
-                        .navigationTitle("Edit Lyrics")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Cancel") { showLyricsEditor = false }.disabled(isSavingLyrics)
-                            }
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("Save") { Task { await saveManualLyrics() } }
-                                    .disabled(isSavingLyrics)
-                            }
-                        }
-                        .interactiveDismissDisabled(isSavingLyrics)
-                }
+            .muzzaScreen(isPresented: $showLyricsEditor, canDismiss: { !isSavingLyrics }) {
+                MuzzaLyricsEditorView(
+                    editedLyrics: $editedLyrics,
+                    saveError: $lyricsSaveError,
+                    isSaving: $isSavingLyrics,
+                    save: saveManualLyrics
+                )
             }
         }
     }
@@ -154,8 +138,8 @@ struct MuzzaLyricsView: View {
         }
     }
 
-    private func saveManualLyrics() async {
-        guard let id = editingSongID, !isSavingLyrics else { return }
+    private func saveManualLyrics() async -> Bool {
+        guard let id = editingSongID, !isSavingLyrics else { return false }
         let text = editedLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
         let operationID = UUID()
         requestID = operationID
@@ -179,9 +163,61 @@ struct MuzzaLyricsView: View {
                 lines = parsed
                 loadError = nil
             }
-            showLyricsEditor = false
+            return true
         } catch {
             lyricsSaveError = error.localizedDescription
+            return false
         }
+    }
+}
+
+private struct MuzzaLyricsEditorView: View {
+    @MuzzaScreenDismiss private var dismiss
+    @Binding var editedLyrics: String
+    @Binding var saveError: String?
+    @Binding var isSaving: Bool
+    let save: () async -> Bool
+
+    init(
+        editedLyrics: Binding<String>,
+        saveError: Binding<String?>,
+        isSaving: Binding<Bool>,
+        save: @escaping () async -> Bool
+    ) {
+        _editedLyrics = editedLyrics
+        _saveError = saveError
+        _isSaving = isSaving
+        self.save = save
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack {
+                TextEditor(text: $editedLyrics)
+                if let saveError {
+                    Text(saveError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding()
+            .navigationTitle("Edit Lyrics")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        Task {
+                            if await save() { dismiss.afterCompleting() }
+                        }
+                    }
+                    .disabled(isSaving)
+                }
+            }
+        }
+        .muzzaScreenDismissDisabled(isSaving)
     }
 }

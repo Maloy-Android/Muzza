@@ -3,7 +3,6 @@ import Shared
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
-import UserNotifications
 
 private struct MuzzaAlbumArtGradient: View {
     let accent: Color
@@ -145,8 +144,10 @@ struct MuzzaMiniPlayer: View {
 }
 
 struct MuzzaPlayerView: View {
-    @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismissScreen
     @ObservedObject var playback: MuzzaPlayback
+    @Binding private var navigationReset: Int
+    @State private var navigationPath = NavigationPath()
     @State private var showQueue = false
     @State private var showLyrics = false
     @State private var showSleepTimerOptions = false
@@ -162,17 +163,18 @@ struct MuzzaPlayerView: View {
     @GestureState private var artworkDragX: CGFloat = 0
     @State private var artworkSwipeOffset: CGFloat = 0
 
-    init(playback: MuzzaPlayback) {
+    init(playback: MuzzaPlayback, navigationReset: Binding<Int> = .constant(0)) {
         _playback = ObservedObject(wrappedValue: playback)
+        _navigationReset = navigationReset
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             GeometryReader { geometry in
                 ScrollView {
                     VStack(spacing: 28) {
                         HStack {
-                            Button { dismiss() } label: { Image(systemName: "chevron.down").font(.title3.bold()) }
+                            Button { dismissScreen() } label: { Image(systemName: "chevron.down").font(.title3.bold()) }
                                 .accessibilityLabel("Close player")
                             Spacer()
                             Text(LocalizedStringKey(playback.queueTitle ?? "Now playing"))
@@ -419,19 +421,23 @@ struct MuzzaPlayerView: View {
                     }
                 )
             }
-            .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
+            .navigationDestination(for: MuzzaCollectionRoute.self) { route in
+                MuzzaCollectionView(route: route, playback: playback)
+                    .toolbar(.visible, for: .navigationBar)
+            }
             .toolbar(.hidden, for: .navigationBar)
         }
+        .onChange(of: navigationReset) { _ in navigationPath = NavigationPath() }
         .simultaneousGesture(
             DragGesture(minimumDistance: 20)
                 .onEnded { value in
                     guard value.translation.height > 120,
                           value.translation.height > abs(value.translation.width) else { return }
-                    dismiss()
+                    dismissScreen()
                 }
         )
-        .fullScreenCover(isPresented: $showQueue) { MuzzaQueueView(playback: playback).muzzaTint() }
-        .fullScreenCover(isPresented: $showLyrics) { MuzzaLyricsView(playback: playback).muzzaTint() }
+        .muzzaScreen(isPresented: $showQueue) { MuzzaQueueView(playback: playback).muzzaTint() }
+        .muzzaScreen(isPresented: $showLyrics) { MuzzaLyricsView(playback: playback).muzzaTint() }
         .confirmationDialog("Sleep timer", isPresented: $showSleepTimerOptions) {
             Button("15 minutes") { playback.startSleepTimer(minutes: 15) }
             Button("30 minutes") { playback.startSleepTimer(minutes: 30) }
@@ -443,11 +449,8 @@ struct MuzzaPlayerView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .fullScreenCover(isPresented: $showPlayerMenu) {
-            if let item = playback.current {
-                MuzzaPlayerActionsView(item: item, playback: playback)
-                    .muzzaTint()
-            }
+        .muzzaScreen(isPresented: $showPlayerMenu) {
+            MuzzaCurrentPlayerActionsView(playback: playback).muzzaTint()
         }
     }
 
@@ -494,6 +497,21 @@ struct MuzzaPlayerView: View {
     }
 }
 
+private struct MuzzaCurrentPlayerActionsView: View {
+    @MuzzaScreenDismiss private var dismissScreen
+    @ObservedObject var playback: MuzzaPlayback
+
+    var body: some View {
+        Group {
+            if let item = playback.current {
+                MuzzaPlayerActionsView(item: item, playback: playback)
+            } else {
+                Color.clear.onAppear { dismissScreen() }
+            }
+        }
+    }
+}
+
 private struct MuzzaPlayerActionsView: View {
     let item: MuzzaLiveItem
     @ObservedObject var playback: MuzzaPlayback
@@ -508,7 +526,7 @@ private struct MuzzaPlayerActionsView: View {
             List {
                 Section("Queue") {
                     NavigationLink {
-                        MuzzaQueueView(playback: playback)
+                        MuzzaQueueView(playback: playback, isNavigationChild: true)
                     } label: {
                         Label("Queue", systemImage: "list.bullet")
                             .foregroundStyle(accent)
@@ -634,14 +652,15 @@ private struct MuzzaPlayerActionsView: View {
                     }
                 }
             }
-            .fullScreenCover(item: $navigationDestination) { destination in
+            .muzzaScreen(item: $navigationDestination) { destination in
                 MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
             .navigationTitle("Player menu")
+            .toolbar(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { dismissScreen() }
                 }
             }
             .confirmationDialog("Sleep timer", isPresented: $showSleepTimerOptions) {
@@ -658,7 +677,7 @@ private struct MuzzaPlayerActionsView: View {
         }
     }
 
-    @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismissScreen
 
     private func collectionItem(
         id: String, title: String, subtitle: String, thumbnail: String, kind: String
@@ -679,24 +698,30 @@ private struct MuzzaPlayerActionsView: View {
 
 private struct MuzzaQueueView: View {
     @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismissScreen
     @ObservedObject var playback: MuzzaPlayback
+    private let isNavigationChild: Bool
     @State private var showClearConfirmation = false
 
-    init(playback: MuzzaPlayback) {
+    init(playback: MuzzaPlayback, isNavigationChild: Bool = false) {
         _playback = ObservedObject(wrappedValue: playback)
+        self.isNavigationChild = isNavigationChild
     }
 
     var body: some View {
         NavigationStack {
             List {
                 ForEach(playback.queueEntries) { entry in
-                    HStack {
-                        MuzzaSongRow(
-                            item: entry.item, playback: playback, queue: playback.queue,
-                            queueIndex: entry.index, usesCurrentQueue: true
-                        )
+                    MuzzaSongRow(
+                        item: entry.item, playback: playback, queue: playback.queue,
+                        queueIndex: entry.index, usesCurrentQueue: true,
+                        onRemoveFromQueue: { playback.removeFromQueue(id: entry.id) }
+                    )
+                    .padding(.trailing, entry.index == playback.queueIndex ? 24 : 0)
+                    .overlay(alignment: .trailing) {
                         if entry.index == playback.queueIndex {
                             Image(systemName: "speaker.wave.2.fill").foregroundStyle(MuzzaAccent.stored.effectiveColor)
+                                .accessibilityHidden(true)
                         }
                     }
                     .onAppear { playback.loadMoreRadioIfNeeded(appearingAt: entry.index) }
@@ -707,14 +732,15 @@ private struct MuzzaQueueView: View {
                     ProgressView().frame(maxWidth: .infinity)
                 }
             }
-            .navigationTitle("Queue")
+            .navigationTitle(LocalizedStringKey(playback.queueTitle ?? "Queue"))
+            .toolbar(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     EditButton()
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { dismissQueue() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if !playback.queue.isEmpty {
@@ -740,16 +766,24 @@ private struct MuzzaQueueView: View {
             .confirmationDialog("Clear the queue?", isPresented: $showClearConfirmation, titleVisibility: .visible) {
                 Button("Clear Queue", role: .destructive) {
                     playback.clearQueue()
-                    dismiss()
+                    dismissQueue()
                 }
                 Button("Cancel", role: .cancel) {}
             }
         }
     }
+
+    private func dismissQueue() {
+        if isNavigationChild {
+            dismiss()
+        } else {
+            dismissScreen()
+        }
+    }
 }
 
 struct MuzzaSettingsView: View {
-    @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismissScreen
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
     @AppStorage("muzza.themeMode") private var themeMode = MuzzaThemePreference.initialValue
@@ -776,8 +810,7 @@ struct MuzzaSettingsView: View {
     @State private var showBackupImporter = false
     @State private var backupData = Data()
     @State private var backupError: String?
-    @State private var notificationAuthorization = false
-    @AppStorage("muzza.notificationsEnabled") private var notificationsEnabled = false
+    @State private var isBackupBusy = false
     @State private var importPlaylistName = ""
     @State private var importSyncPlaylist = false
 
@@ -847,6 +880,7 @@ struct MuzzaSettingsView: View {
                     }
                     }
                     .navigationTitle("Appearance")
+                    .toolbar(.visible, for: .navigationBar)
                     .navigationBarTitleDisplayMode(.inline)
                 } label: {
                     Label("Appearance", systemImage: "paintbrush")
@@ -868,6 +902,7 @@ struct MuzzaSettingsView: View {
                     .onChange(of: contentCountry) { _ in applyContentLocale() }
                     }
                     .navigationTitle("Content")
+                    .toolbar(.visible, for: .navigationBar)
                     .navigationBarTitleDisplayMode(.inline)
                 } label: {
                     Label("Content", systemImage: "globe")
@@ -923,6 +958,7 @@ struct MuzzaSettingsView: View {
                     }
                     }
                     .navigationTitle("Player and audio")
+                    .toolbar(.visible, for: .navigationBar)
                     .navigationBarTitleDisplayMode(.inline)
                 } label: {
                     Label("Player and audio", systemImage: "play.circle")
@@ -974,6 +1010,7 @@ struct MuzzaSettingsView: View {
                     }
                     }
                     .navigationTitle("Storage")
+                    .toolbar(.visible, for: .navigationBar)
                     .navigationBarTitleDisplayMode(.inline)
                 } label: {
                     Label("Storage", systemImage: "internaldrive")
@@ -992,40 +1029,19 @@ struct MuzzaSettingsView: View {
                     }
                     }
                     .navigationTitle("Privacy")
+                    .toolbar(.visible, for: .navigationBar)
                     .navigationBarTitleDisplayMode(.inline)
                 } label: {
                     Label("Privacy", systemImage: "lock")
                 }
                 NavigationLink {
                     Form {
-                    Section("Notifications") {
-                        Toggle("Playback notifications", isOn: $notificationsEnabled)
-                            .onChange(of: notificationsEnabled) { enabled in
-                                if enabled {
-                                    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-                                        DispatchQueue.main.async {
-                                            notificationAuthorization = granted
-                                            notificationsEnabled = granted
-                                        }
-                                    }
-                                }
-                            }
-                        Text(notificationAuthorization
-                             ? LocalizedStringKey("iOS notifications are authorized.")
-                             : LocalizedStringKey("iOS will ask for permission before notifications are enabled."))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    }
-                    .navigationTitle("Notifications")
-                    .navigationBarTitleDisplayMode(.inline)
-                } label: {
-                    Label("Notifications", systemImage: "bell")
-                }
-                NavigationLink {
-                    Form {
                     Section("Backup & Import") {
                         Button("Export library backup") {
+                            guard !isBackupBusy else { return }
+                            isBackupBusy = true
                             Task {
+                                defer { isBackupBusy = false }
                                 do {
                                     backupData = try await playback.exportBackup()
                                     showBackupExporter = true
@@ -1034,14 +1050,17 @@ struct MuzzaSettingsView: View {
                                 }
                             }
                         }
+                        .disabled(isBackupBusy)
                         Button("Import backup, M3U or Spotify export") {
                             showBackupImporter = true
                         }
+                        .disabled(isBackupBusy)
                         Text("Backup includes queue, preferences and cached library metadata. Spotify imports support exported JSON/CSV track metadata and match tracks through Muzza.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     }
                     .navigationTitle("Backup & Import")
+                    .toolbar(.visible, for: .navigationBar)
                     .navigationBarTitleDisplayMode(.inline)
                 } label: {
                     Label("Backup & Import", systemImage: "arrow.up.arrow.down.circle")
@@ -1059,15 +1078,13 @@ struct MuzzaSettingsView: View {
             .onChange(of: cacheDiskMB) { _ in MuzzaCacheSettings.apply() }
             .onChange(of: crossfadeSeconds) { _ in playback.crossfadeSettingChanged() }
             .onChange(of: normalizeAudio) { _ in playback.normalizationPreferenceChanged() }
-            .sheet(isPresented: $showListenTogether) { MuzzaListenTogetherView(playback: playback, account: account).muzzaTint() }
+            .muzzaScreen(isPresented: $showListenTogether) { MuzzaListenTogetherView(playback: playback, account: account).muzzaTint() }
             .navigationTitle("Settings")
-            .task {
-                let settings = await UNUserNotificationCenter.current().notificationSettings()
-                notificationAuthorization = settings.authorizationStatus == .authorized
-            }
+            .toolbar(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") { dismissScreen() }
+                        .disabled(isBackupBusy)
                 }
             }
             .fileExporter(
@@ -1093,7 +1110,9 @@ struct MuzzaSettingsView: View {
                         backupError = "The selected file could not be read."
                         return
                     }
+                    isBackupBusy = true
                     Task {
+                        defer { isBackupBusy = false }
                         let restored: Bool
                         if url.pathExtension.lowercased() == "m3u"
                             || url.pathExtension.lowercased() == "m3u8" {
@@ -1131,7 +1150,10 @@ struct MuzzaSettingsView: View {
             } message: {
                 Text(backupError ?? "")
             }
-            .fullScreenCover(isPresented: $playback.showImportPlaylistDialog) {
+            .muzzaScreen(isPresented: $playback.showImportPlaylistDialog, onDismiss: {
+                importPlaylistName = ""
+                importSyncPlaylist = false
+            }) {
                 MuzzaImportPlaylistDialog(
                     playback: playback,
                     account: account,
@@ -1146,6 +1168,7 @@ struct MuzzaSettingsView: View {
                 )
             }
         }
+        .muzzaScreenDismissDisabled(isBackupBusy)
     }
 
     private static var dateStamp: String {
@@ -1156,7 +1179,7 @@ struct MuzzaSettingsView: View {
 }
 
 struct MuzzaImportPlaylistDialog: View {
-    @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismissScreen
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
     let songs: [MuzzaLiveItem]
@@ -1164,6 +1187,7 @@ struct MuzzaImportPlaylistDialog: View {
     @Binding var syncPlaylist: Bool
     let onDismiss: () -> Void
     @State private var showCreateDialog = false
+    @State private var isSaving = false
 
     var addablePlaylists: [MuzzaLiveItem] {
         playback.playlists.filter {
@@ -1185,6 +1209,7 @@ struct MuzzaImportPlaylistDialog: View {
                             Text("Create playlist")
                         }
                     }
+                    .disabled(isSaving || playback.isLibraryBusy)
                 }
 
                 Section("Playlists") {
@@ -1195,12 +1220,15 @@ struct MuzzaImportPlaylistDialog: View {
                     } else {
                         ForEach(addablePlaylists) { playlist in
                             Button {
+                                guard !isSaving else { return }
+                                isSaving = true
                                 Task {
+                                    defer { isSaving = false }
                                     do {
                                         for song in songs {
                                             try await playback.add(song, to: playlist, allowDuplicate: false)
                                         }
-                                        playback.showImportPlaylistDialog = false
+                                        dismissScreen.afterCompleting()
                                         onDismiss()
                                     } catch {
                                         playback.message = error.localizedDescription
@@ -1218,22 +1246,24 @@ struct MuzzaImportPlaylistDialog: View {
                                 }
                             }
                             .buttonStyle(.plain)
-                            .disabled(playback.isLibraryBusy)
+                            .disabled(isSaving || playback.isLibraryBusy)
                         }
                     }
                 }
             }
             .navigationTitle("Add to playlist")
+            .toolbar(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
-                        playback.showImportPlaylistDialog = false
+                        dismissScreen()
                         onDismiss()
                     }
+                    .disabled(isSaving)
                 }
             }
-            .sheet(isPresented: $showCreateDialog) {
+            .muzzaScreen(isPresented: $showCreateDialog) {
                 MuzzaCreatePlaylistDialog(
                     playback: playback,
                     account: account,
@@ -1248,17 +1278,19 @@ struct MuzzaImportPlaylistDialog: View {
                 )
             }
         }
+        .muzzaScreenDismissDisabled(isSaving)
     }
 }
 
 private struct MuzzaCreatePlaylistDialog: View {
-    @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismissScreen
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
     let songs: [MuzzaLiveItem]
     @Binding var playlistName: String
     @Binding var syncPlaylist: Bool
     let onDismiss: () -> Void
+    @State private var isSaving = false
 
     var body: some View {
         NavigationStack {
@@ -1274,20 +1306,26 @@ private struct MuzzaCreatePlaylistDialog: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .disabled(isSaving)
             .navigationTitle("Create playlist")
+            .toolbar(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
-                        dismiss()
+                        dismissScreen()
                         onDismiss()
                     }
+                    .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
+                        guard !isSaving else { return }
                         let name = playlistName
                         let shouldSync = syncPlaylist && account.profile != nil
+                        isSaving = true
                         Task {
+                            defer { isSaving = false }
                             let succeeded = await playback.createPlaylist(name, syncToYouTube: shouldSync)
                             if succeeded {
                                 if let newPlaylist = playback.playlists.first(where: { $0.title == name }) {
@@ -1299,14 +1337,16 @@ private struct MuzzaCreatePlaylistDialog: View {
                                         playback.message = error.localizedDescription
                                     }
                                 }
-                                playback.showImportPlaylistDialog = false
+                                dismissScreen.afterCompleting()
                                 onDismiss()
                             }
                         }
                     }
-                    .disabled(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSaving || playback.isLibraryBusy
+                              || playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
+        .muzzaScreenDismissDisabled(isSaving)
     }
 }

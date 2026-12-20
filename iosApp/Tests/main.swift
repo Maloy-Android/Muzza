@@ -78,6 +78,91 @@ func testQueueRules() {
     expect(MuzzaQueueRules.indexAfterRemoving(current: 1, count: 4, indices: IndexSet(integer: 1)) == 1, "removing current selects next")
     expect(MuzzaQueueRules.indexAfterRemoving(current: 2, count: 3, indices: IndexSet(integer: 2)) == 1, "removing last selects previous")
     expect(MuzzaQueueRules.indexAfterRemoving(current: 0, count: 1, indices: IndexSet(integer: 0)) == nil, "removing all items")
+    expect(
+        MuzzaQueueRules.indexAfterRemoving(current: 2, count: 5, indices: IndexSet([0, 2])) == 1,
+        "removing current and an earlier item selects the next survivor"
+    )
+
+    let duplicates = [
+        (id: "same", title: "first copy"),
+        (id: "same", title: "second copy"),
+        (id: "other", title: "other song")
+    ]
+    let shuffled = MuzzaQueueRules.shuffledQueue(duplicates)
+    expect(Set(shuffled.tokens).count == duplicates.count, "shuffled duplicate tracks have distinct queue identities")
+    expect(Set(shuffled.tokens) == Set(shuffled.originalTokens), "shuffled queue preserves its original identities")
+    for index in duplicates.indices {
+        guard let shuffledIndex = shuffled.tokens.firstIndex(of: shuffled.originalTokens[index]) else {
+            expect(false, "shuffled entry retains its original identity")
+            return
+        }
+        expect(shuffled.items[shuffledIndex].title == duplicates[index].title, "shuffled identity follows its exact track")
+    }
+
+    var reorderedTokens = shuffled.tokens
+    var reorderedItems = shuffled.items
+    reorderedTokens.swapAt(0, 2)
+    reorderedItems.swapAt(0, 2)
+    let removedToken = shuffled.originalTokens[1]
+    let currentToken = shuffled.originalTokens[0]
+    let offsets = MuzzaQueueRules.removalOffsets(for: removedToken, in: reorderedTokens)
+    guard let removedIndex = offsets.first, let currentIndex = reorderedTokens.firstIndex(of: currentToken) else {
+        expect(false, "reordered entries remain addressable")
+        return
+    }
+    expect(reorderedItems[removedIndex].title == "second copy", "removal targets the selected duplicate after reordering")
+    let newCurrentIndex = MuzzaQueueRules.indexAfterRemoving(
+        current: currentIndex, count: reorderedTokens.count, indices: offsets
+    )
+    reorderedTokens.remove(at: removedIndex)
+    expect(
+        newCurrentIndex.map { reorderedTokens.indices.contains($0) && reorderedTokens[$0] == currentToken } == true,
+        "removing another duplicate preserves the playing entry"
+    )
+    expect(
+        MuzzaQueueRules.removalOffsets(for: removedToken, in: reorderedTokens).isEmpty,
+        "a stale removal cannot remove a different entry"
+    )
+
+    expect(
+        MuzzaQueueRules.radioTitle(for: "Song 100%", format: "Radio by \"%@\"") == "Radio by \"Song 100%\"",
+        "radio title formats the source without interpreting its percent signs"
+    )
+    expect(
+        MuzzaQueueRules.radioTitle(for: "Альбом", format: "Радио по \"%@\"") == "Радио по \"Альбом\"",
+        "radio title supports a localized source format"
+    )
+
+    let request = MuzzaRadioRequestSnapshot(queueIdentity: UUID(), queueRevision: 4, requestID: UUID())
+    let changedQueue = MuzzaRadioRequestSnapshot(
+        queueIdentity: request.queueIdentity, queueRevision: 5, requestID: request.requestID
+    )
+    let replacedQueue = MuzzaRadioRequestSnapshot(
+        queueIdentity: UUID(), queueRevision: 4, requestID: request.requestID
+    )
+    let replacedRequest = MuzzaRadioRequestSnapshot(
+        queueIdentity: request.queueIdentity, queueRevision: 4, requestID: UUID()
+    )
+    expect(
+        MuzzaQueueRules.radioResponseState(requested: request, current: request, isCancelled: false) == .ready,
+        "an unchanged radio request may update the queue title"
+    )
+    expect(
+        MuzzaQueueRules.radioResponseState(requested: request, current: changedQueue, isCancelled: false) == .queueChanged,
+        "a changed queue rejects an old radio response"
+    )
+    expect(
+        MuzzaQueueRules.radioResponseState(requested: request, current: replacedQueue, isCancelled: false) == .superseded,
+        "a replacement queue rejects an old radio response"
+    )
+    expect(
+        MuzzaQueueRules.radioResponseState(requested: request, current: replacedRequest, isCancelled: false) == .superseded,
+        "a newer radio request supersedes the older response"
+    )
+    expect(
+        MuzzaQueueRules.radioResponseState(requested: request, current: request, isCancelled: true) == .superseded,
+        "cancelled radio responses cannot rename the queue"
+    )
 }
 
 func testMediaRules() {
@@ -170,6 +255,13 @@ func testMediaRules() {
     )
     expect(radio?.items == ["radio-a", "radio-b"], "collection radio excludes and deduplicates collection seed")
     expect(radio?.index == 1, "collection radio aligns preferred radio index")
+    let radioWithoutSeed = MuzzaMediaRules.alignRadioQueue(
+        items: ["radio-a", "radio-b"], currentID: nil, preferredIndex: 1, id: { $0 }
+    )
+    expect(
+        radioWithoutSeed?.items == ["radio-a", "radio-b"] && radioWithoutSeed?.index == 1,
+        "a collection without a seed track can still start radio"
+    )
 }
 
 testContentRangeValidation()

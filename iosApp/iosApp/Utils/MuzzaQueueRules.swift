@@ -6,6 +6,18 @@ enum MuzzaRepeatMode: String, Codable {
     case one
 }
 
+struct MuzzaRadioRequestSnapshot {
+    let queueIdentity: UUID
+    let queueRevision: Int
+    let requestID: UUID
+}
+
+enum MuzzaRadioResponseState: Equatable {
+    case ready
+    case queueChanged
+    case superseded
+}
+
 enum MuzzaQueueRules {
     static func nextIndex(current: Int, count: Int, repeatMode: MuzzaRepeatMode, automatic: Bool) -> Int? {
         guard current >= 0, current < count else { return nil }
@@ -28,11 +40,39 @@ enum MuzzaQueueRules {
         return played + upcoming
     }
 
+    static func shuffledQueue<T>(_ items: [T]) -> (items: [T], tokens: [UUID], originalTokens: [UUID]) {
+        let tokens = items.map { _ in UUID() }
+        let shuffled = Array(zip(items, tokens)).shuffled()
+        return (shuffled.map(\.0), shuffled.map(\.1), tokens)
+    }
+
+    static func removalOffsets(for token: UUID, in tokens: [UUID]) -> IndexSet {
+        guard let index = tokens.firstIndex(of: token) else { return IndexSet() }
+        return IndexSet(integer: index)
+    }
+
     static func indexAfterRemoving(current: Int, count: Int, indices: IndexSet) -> Int? {
         guard current >= 0, current < count, indices.allSatisfy({ $0 >= 0 && $0 < count }) else { return nil }
         let next = (current..<count).first { !indices.contains($0) }
         let previous = (0..<current).reversed().first { !indices.contains($0) }
         guard let survivor = next ?? previous else { return nil }
         return survivor - indices.filter { $0 < survivor }.count
+    }
+
+    static func radioTitle(
+        for source: String,
+        format: String = NSLocalizedString("Radio by \"%@\"", comment: "Radio queue title")
+    ) -> String {
+        String.localizedStringWithFormat(format, source)
+    }
+
+    static func radioResponseState(
+        requested: MuzzaRadioRequestSnapshot,
+        current: MuzzaRadioRequestSnapshot,
+        isCancelled: Bool
+    ) -> MuzzaRadioResponseState {
+        guard !isCancelled, requested.queueIdentity == current.queueIdentity,
+              requested.requestID == current.requestID else { return .superseded }
+        return requested.queueRevision == current.queueRevision ? .ready : .queueChanged
     }
 }

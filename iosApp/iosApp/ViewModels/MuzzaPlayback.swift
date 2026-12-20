@@ -925,6 +925,7 @@ final class MuzzaPlayback: ObservableObject {
             startRadio(current)
         } else {
             cancelRadio()
+            persistQueue()
         }
     }
 
@@ -1231,31 +1232,23 @@ final class MuzzaPlayback: ObservableObject {
 
     func playShuffled(_ items: [MuzzaLiveItem], queueTitle: String? = nil, playlistID: String? = nil) {
         let songs = items.filter { $0.kind == "song" }
-        guard let first = songs.shuffled().first else {
+        guard let selectedIndex = songs.indices.randomElement() else {
             message = "This item is not a playable song."
             return
         }
+        let first = songs[selectedIndex]
         cancelRadio()
         queueIdentity = UUID()
         queueRevision += 1
 
-        var shuffled = songs
-        shuffled.shuffle()
-        let originalTokens = songs.map { _ in UUID() }
-        let shuffledTokens = shuffled.map { item in
-            if let index = songs.firstIndex(where: { $0.id == item.id }) {
-                return originalTokens[index]
-            }
-            return UUID()
-        }
-
-        queue = shuffled
+        let shuffled = MuzzaQueueRules.shuffledQueue(songs)
+        queue = shuffled.items
         self.queueTitle = queueTitle ?? first.title
         queuePlaylistID = playlistID
-        queueTokens = shuffledTokens
-        queueIndex = max(0, shuffled.firstIndex(where: { $0.id == first.id }) ?? 0)
+        queueTokens = shuffled.tokens
+        queueIndex = shuffled.tokens.firstIndex(of: shuffled.originalTokens[selectedIndex]) ?? 0
         originalQueue = songs
-        self.originalTokens = originalTokens
+        originalTokens = shuffled.originalTokens
         isShuffling = true
         UserDefaults.standard.set(true, forKey: "muzza.shuffle")
         persistQueue()
@@ -1264,7 +1257,7 @@ final class MuzzaPlayback: ObservableObject {
 
     func playQueued(at index: Int) {
         guard queue.indices.contains(index) else {
-            message = "The selected queue item is unavailable."
+            message = NSLocalizedString("The selected queue item is unavailable.", comment: "")
             return
         }
         pendingRadioAdvance = nil
@@ -1280,9 +1273,10 @@ final class MuzzaPlayback: ObservableObject {
         queueTitle: String? = nil
     ) {
         guard item.kind == "song" else {
-            message = "This item is not a playable song."
+            playCollection(item, radio: true)
             return
         }
+        let sourceTitle = queueTitle ?? item.title
         if current?.id == item.id, queueTokens.indices.contains(queueIndex),
            player.currentItem != nil || isLoadingAudio {
             let token = queueTokens[queueIndex]
@@ -1295,20 +1289,16 @@ final class MuzzaPlayback: ObservableObject {
             originalQueue = queue
             originalTokens = queueTokens
             queueIndex = 0
+            self.queueTitle = sourceTitle
+            queuePlaylistID = nil
             persistQueue()
         } else {
-            play(item, queueTitle: queueTitle)
-        }
-        if let queueTitle {
-            if self.queueTitle != queueTitle { queuePlaylistID = nil }
-            self.queueTitle = queueTitle
-            persistQueue()
+            play(item, queueTitle: sourceTitle)
         }
 
         guard let selected = current, queueTokens.indices.contains(queueIndex) else { return }
         let currentToken = queueTokens[queueIndex]
         let identity = queueIdentity
-        let revision = queueRevision
         let endpoint = radioEndpoint ?? MuzzaRadioEndpoint(
             videoId: item.id,
             playlistId: nil,
@@ -1318,6 +1308,7 @@ final class MuzzaPlayback: ObservableObject {
         )
         let requestID = UUID()
         radioRequestID = requestID
+        let request = radioRequestSnapshot
         isLoadingRadio = true
         radioTask = Task {
             defer {
@@ -1332,17 +1323,12 @@ final class MuzzaPlayback: ObservableObject {
                     endpoint: endpoint, continuation: nil,
                     hideExplicit: UserDefaults.standard.bool(forKey: "muzza.hideExplicit")
                 )
-                guard !Task.isCancelled, queueIdentity == identity else { return }
-                guard queueRevision == revision else {
-                    pendingRadioAdvance = nil
-                    message = "Radio was not applied because the queue changed."
-                    return
-                }
+                guard isRadioRequestCurrent(request, reportQueueChange: true) else { return }
+                let radioItems = response.items.filter { $0.kind == "song" }
                 guard let nextEndpoint = response.radioEndpoint,
-                      response.items.contains(where: { $0.id != selected.id }) else {
+                      radioItems.contains(where: { !$0.id.isEmpty && $0.id != selected.id }) else {
                     throw MuzzaAPIError.requestFailed("YouTube did not return radio tracks.")
                 }
-                let radioItems = response.items.filter { $0.kind == "song" }
                 guard let aligned = MuzzaMediaRules.alignRadioQueue(
                     items: radioItems,
                     currentID: selected.id,
@@ -1373,6 +1359,7 @@ final class MuzzaPlayback: ObservableObject {
                 self.radioEndpoint = nextEndpoint
                 radioContinuation = response.continuation
                 hasRadioContinuation = response.continuation != nil
+                self.queueTitle = MuzzaQueueRules.radioTitle(for: sourceTitle)
                 queueRevision += 1
                 persistQueue()
                 if pendingRadioAdvance == currentToken {
@@ -1381,7 +1368,7 @@ final class MuzzaPlayback: ObservableObject {
                     next()
                 }
             } catch {
-                guard !Task.isCancelled, queueIdentity == identity else { return }
+                guard isRadioRequestCurrent(request, reportQueueChange: false) else { return }
                 pendingRadioAdvance = nil
                 message = "Could not start radio: \(error.localizedDescription)"
             }
@@ -1406,9 +1393,6 @@ final class MuzzaPlayback: ObservableObject {
                 let songs = (response.items + response.sections.flatMap(\.items)).filter {
                     $0.kind == "song" && seen.insert($0.id).inserted
                 }
-                guard let first = songs.first else {
-                    throw MuzzaAPIError.requestFailed("This collection has no playable songs.")
-                }
                 let playlistID = listeningPlaylistID(
                     id: item.playlistId.flatMap { $0.isEmpty ? nil : $0 } ?? item.id,
                     kind: item.kind
@@ -1426,14 +1410,19 @@ final class MuzzaPlayback: ObservableObject {
                           queueRevision == queueRevisionAtRequest else { return }
                     startCollectionRadio(
                         endpoint: endpoint,
-                        excludingTrackID: first.id,
+                        excludingTrackID: songs.first?.id,
                         queueTitle: item.title,
                         playlistID: playlistID
                     )
-                } else if shuffled {
-                    playShuffled(songs, queueTitle: item.title, playlistID: playlistID)
                 } else {
-                    play(first, in: songs, startingAt: 0, queueTitle: item.title, playlistID: playlistID)
+                    guard let first = songs.first else {
+                        throw MuzzaAPIError.requestFailed("This collection has no playable songs.")
+                    }
+                    if shuffled {
+                        playShuffled(songs, queueTitle: item.title, playlistID: playlistID)
+                    } else {
+                        play(first, in: songs, startingAt: 0, queueTitle: item.title, playlistID: playlistID)
+                    }
                 }
             } catch {
                 guard queueIdentity == queueIdentityAtRequest,
@@ -1445,15 +1434,17 @@ final class MuzzaPlayback: ObservableObject {
 
     private func startCollectionRadio(
         endpoint: MuzzaRadioEndpoint,
-        excludingTrackID: String,
-        queueTitle: String?,
+        excludingTrackID: String?,
+        queueTitle: String,
         playlistID: String?
     ) {
         cancelRadio()
+        persistQueue()
         queueIdentity = UUID()
         let identity = queueIdentity
         let requestID = UUID()
         radioRequestID = requestID
+        let request = radioRequestSnapshot
         isLoadingRadio = true
         radioTask = Task {
             defer {
@@ -1469,12 +1460,12 @@ final class MuzzaPlayback: ObservableObject {
                     continuation: nil,
                     hideExplicit: UserDefaults.standard.bool(forKey: "muzza.hideExplicit")
                 )
-                guard !Task.isCancelled, queueIdentity == identity else { return }
+                guard isRadioRequestCurrent(request, reportQueueChange: true) else { return }
                 let radioItems = response.items.filter { $0.kind == "song" }
                 guard let aligned = MuzzaMediaRules.alignRadioQueue(
                     items: radioItems,
                     currentID: nil,
-                    excludedIDs: [excludingTrackID],
+                    excludedIDs: excludingTrackID.map { Set([$0]) } ?? [],
                     preferredIndex: response.currentIndex,
                     id: { $0.id }
                 ) else {
@@ -1501,16 +1492,38 @@ final class MuzzaPlayback: ObservableObject {
                 self.radioEndpoint = nextEndpoint
                 radioContinuation = response.continuation
                 hasRadioContinuation = response.continuation != nil
-                if let queueTitle { self.queueTitle = queueTitle }
+                self.queueTitle = MuzzaQueueRules.radioTitle(for: queueTitle)
                 queuePlaylistID = playlistID
+                pendingRadioAdvance = nil
                 queueRevision += 1
                 persistQueue()
                 start(selected)
             } catch {
-                guard !Task.isCancelled, queueIdentity == identity else { return }
+                guard isRadioRequestCurrent(request, reportQueueChange: false) else { return }
                 pendingRadioAdvance = nil
                 message = "Could not start radio: \(error.localizedDescription)"
             }
+        }
+    }
+
+    private var radioRequestSnapshot: MuzzaRadioRequestSnapshot {
+        MuzzaRadioRequestSnapshot(
+            queueIdentity: queueIdentity, queueRevision: queueRevision, requestID: radioRequestID
+        )
+    }
+
+    private func isRadioRequestCurrent(_ request: MuzzaRadioRequestSnapshot, reportQueueChange: Bool) -> Bool {
+        switch MuzzaQueueRules.radioResponseState(
+            requested: request, current: radioRequestSnapshot, isCancelled: Task.isCancelled
+        ) {
+        case .ready:
+            return true
+        case .queueChanged:
+            pendingRadioAdvance = nil
+            if reportQueueChange { message = "Radio was not applied because the queue changed." }
+            return false
+        case .superseded:
+            return false
         }
     }
 
@@ -1740,6 +1753,15 @@ final class MuzzaPlayback: ObservableObject {
         }
         queueRevision += 1
         persistQueue()
+    }
+
+    func removeFromQueue(id: UUID) {
+        let offsets = MuzzaQueueRules.removalOffsets(for: id, in: queueTokens)
+        guard !offsets.isEmpty else {
+            message = NSLocalizedString("The selected queue item is unavailable.", comment: "")
+            return
+        }
+        removeFromQueue(at: offsets)
     }
 
     func removePlayedFromQueue() {
@@ -2616,6 +2638,9 @@ final class MuzzaPlayback: ObservableObject {
 
     private func restoreQueue() {
         guard queuePersistenceEnabled, let data = UserDefaults.standard.data(forKey: "muzza.queue") else { return }
+        cancelRadio()
+        queueIdentity = UUID()
+        queueRevision += 1
         do {
             let saved = try JSONDecoder().decode(MuzzaSavedQueue.self, from: data)
             guard saved.items.indices.contains(saved.index), saved.items.allSatisfy({ $0.kind == "song" }) else {

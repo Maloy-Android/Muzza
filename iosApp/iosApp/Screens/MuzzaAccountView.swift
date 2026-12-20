@@ -79,13 +79,19 @@ struct MuzzaAccountView: View {
         }
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showWebLogin) { MuzzaWebLoginView(account: account).muzzaTint() }
-        .sheet(isPresented: $showCookieLogin) { MuzzaCookieLoginView(account: account).muzzaTint() }
+        .navigationBarBackButtonHidden(false)
+        .toolbar(.visible, for: .navigationBar)
+        .muzzaScreen(isPresented: $showWebLogin, canDismiss: { !account.isBusy }) {
+            MuzzaWebLoginView(account: account).muzzaTint()
+        }
+        .muzzaScreen(isPresented: $showCookieLogin, canDismiss: { !account.isBusy }) {
+            MuzzaCookieLoginView(account: account).muzzaTint()
+        }
     }
 }
 
 private struct MuzzaCookieLoginView: View {
-    @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismiss
     @ObservedObject var account: MuzzaAccount
     @State private var cookie = ""
 
@@ -116,6 +122,7 @@ private struct MuzzaCookieLoginView: View {
                 }
             }
             .navigationTitle("Session cookie")
+            .toolbar(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.disabled(account.isBusy)
@@ -127,7 +134,7 @@ private struct MuzzaCookieLoginView: View {
 }
 
 private struct MuzzaWebLoginView: View {
-    @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismiss
     @ObservedObject var account: MuzzaAccount
     @State private var webError: String?
     @State private var reloadToken = 0
@@ -160,6 +167,7 @@ private struct MuzzaWebLoginView: View {
             }
             .navigationTitle("Sign in")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.disabled(account.isBusy)

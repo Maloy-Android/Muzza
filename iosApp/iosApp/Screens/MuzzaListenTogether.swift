@@ -368,7 +368,7 @@ private extension String {
 }
 
 struct MuzzaListenTogetherView: View {
-    @Environment(\.dismiss) private var dismiss
+    @MuzzaScreenDismiss private var dismissScreen
     @ObservedObject var manager = MuzzaListenTogether.shared
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
@@ -383,8 +383,9 @@ struct MuzzaListenTogetherView: View {
                 if manager.isActive { room } else { lobby }
             }
             .navigationTitle("Listen Together")
+            .toolbar(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismissScreen() } } }
             .onAppear {
                 if manager.username.isEmpty, let name = account.profile?.name { manager.username = name }
             }

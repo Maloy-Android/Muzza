@@ -86,276 +86,6 @@ extension View {
     }
 }
 
-@MainActor
-final class MuzzaScreenRouter: ObservableObject {
-    private struct Screen {
-        let content: AnyView
-        let canDismiss: () -> Bool
-        let onDismiss: () -> Void
-        var dismissDisabled = false
-    }
-
-    @Published private(set) var path: [UUID] = []
-    private var screens: [UUID: Screen] = [:]
-
-    func present(
-        id: UUID,
-        content: AnyView,
-        canDismiss: @escaping () -> Bool,
-        onDismiss: @escaping () -> Void
-    ) {
-        guard screens[id] == nil else { return }
-        screens[id] = Screen(content: content, canDismiss: canDismiss, onDismiss: onDismiss)
-        path.append(id)
-    }
-
-    func content(for id: UUID) -> AnyView? {
-        screens[id]?.content
-    }
-
-    func setDismissDisabled(_ disabled: Bool, for id: UUID) {
-        screens[id]?.dismissDisabled = disabled
-    }
-
-    @discardableResult
-    func updatePath(_ newPath: [UUID]) -> Bool {
-        let commonCount = zip(path, newPath).prefix { $0.0 == $0.1 }.count
-        let removed = Array(path.dropFirst(commonCount).reversed())
-        guard removed.allSatisfy({ id in
-            guard let screen = screens[id] else { return true }
-            return !screen.dismissDisabled && screen.canDismiss()
-        }) else { return false }
-        path = newPath
-        for id in removed {
-            screens.removeValue(forKey: id)?.onDismiss()
-        }
-        return true
-    }
-
-    @discardableResult
-    func dismiss(id: UUID) -> Bool {
-        guard let index = path.firstIndex(of: id) else { return true }
-        return updatePath(Array(path.prefix(index)))
-    }
-
-    @discardableResult
-    func reveal(id: UUID) -> Bool {
-        guard let index = path.firstIndex(of: id) else { return false }
-        return updatePath(Array(path.prefix(index + 1)))
-    }
-
-    @discardableResult
-    func dismissAll() -> Bool {
-        updatePath([])
-    }
-}
-
-private struct MuzzaScreenRouterKey: EnvironmentKey {
-    static let defaultValue: MuzzaScreenRouter? = nil
-}
-
-private struct MuzzaScreenDismissKey: EnvironmentKey {
-    static let defaultValue: ((Bool) -> Void)? = nil
-}
-
-private struct MuzzaScreenDismissDisabledKey: EnvironmentKey {
-    static let defaultValue: ((Bool) -> Void)? = nil
-}
-
-extension EnvironmentValues {
-    var muzzaScreenRouter: MuzzaScreenRouter? {
-        get { self[MuzzaScreenRouterKey.self] }
-        set { self[MuzzaScreenRouterKey.self] = newValue }
-    }
-
-    var muzzaScreenDismiss: ((Bool) -> Void)? {
-        get { self[MuzzaScreenDismissKey.self] }
-        set { self[MuzzaScreenDismissKey.self] = newValue }
-    }
-
-    var muzzaSetScreenDismissDisabled: ((Bool) -> Void)? {
-        get { self[MuzzaScreenDismissDisabledKey.self] }
-        set { self[MuzzaScreenDismissDisabledKey.self] = newValue }
-    }
-}
-
-struct MuzzaScreenDismissAction {
-    fileprivate let action: (Bool) -> Void
-
-    func callAsFunction() { action(false) }
-    func afterCompleting() { action(true) }
-}
-
-@propertyWrapper
-struct MuzzaScreenDismiss: DynamicProperty {
-    @Environment(\.dismiss) private var systemDismiss
-    @Environment(\.muzzaScreenDismiss) private var screenDismiss
-
-    init() {}
-
-    var wrappedValue: MuzzaScreenDismissAction {
-        if let screenDismiss { return MuzzaScreenDismissAction(action: screenDismiss) }
-        let dismiss = systemDismiss
-        return MuzzaScreenDismissAction { _ in dismiss() }
-    }
-}
-
-private struct MuzzaScreenDismissDisabledModifier: ViewModifier {
-    @Environment(\.muzzaSetScreenDismissDisabled) private var setDismissDisabled
-    let disabled: Bool
-
-    init(disabled: Bool) { self.disabled = disabled }
-
-    func body(content: Content) -> some View {
-        content
-            .interactiveDismissDisabled(disabled)
-            .onAppear { setDismissDisabled?(disabled) }
-            .onChange(of: disabled) { setDismissDisabled?($0) }
-    }
-}
-
-private struct MuzzaBooleanScreenModifier<Screen: View>: ViewModifier {
-    @Environment(\.muzzaScreenRouter) private var router
-    @Binding var isPresented: Bool
-    @State private var generatedScreenID = UUID()
-    let id: UUID?
-    let canDismiss: () -> Bool
-    let onDismiss: (() -> Void)?
-    let screen: () -> Screen
-
-    private var screenID: UUID { id ?? generatedScreenID }
-
-    init(
-        isPresented: Binding<Bool>,
-        id: UUID?,
-        canDismiss: @escaping () -> Bool,
-        onDismiss: (() -> Void)?,
-        screen: @escaping () -> Screen
-    ) {
-        _isPresented = isPresented
-        self.id = id
-        self.canDismiss = canDismiss
-        self.onDismiss = onDismiss
-        self.screen = screen
-    }
-
-    func body(content: Content) -> some View {
-        if let router {
-            content
-                .onAppear { synchronize(with: router) }
-                .onChange(of: isPresented) { _ in synchronize(with: router) }
-        } else {
-            content.fullScreenCover(isPresented: $isPresented, onDismiss: onDismiss) {
-                screen().interactiveDismissDisabled(!canDismiss())
-            }
-        }
-    }
-
-    private func synchronize(with router: MuzzaScreenRouter) {
-        let binding = $isPresented
-        if isPresented {
-            router.present(
-                id: screenID,
-                content: AnyView(screen()),
-                canDismiss: canDismiss,
-                onDismiss: {
-                    binding.wrappedValue = false
-                    onDismiss?()
-                }
-            )
-        } else if !router.dismiss(id: screenID) {
-            binding.wrappedValue = true
-        }
-    }
-}
-
-private struct MuzzaItemScreenModifier<Item: Identifiable, Screen: View>: ViewModifier {
-    @Environment(\.muzzaScreenRouter) private var router
-    @Binding var item: Item?
-    @State private var screenID = UUID()
-    @State private var activeItem: Item?
-    let canDismiss: () -> Bool
-    let onDismiss: (() -> Void)?
-    let screen: (Item) -> Screen
-
-    init(
-        item: Binding<Item?>,
-        canDismiss: @escaping () -> Bool,
-        onDismiss: (() -> Void)?,
-        screen: @escaping (Item) -> Screen
-    ) {
-        _item = item
-        self.canDismiss = canDismiss
-        self.onDismiss = onDismiss
-        self.screen = screen
-    }
-
-    func body(content: Content) -> some View {
-        if let router {
-            content
-                .onAppear { synchronize(with: router) }
-                .onChange(of: item?.id) { _ in synchronize(with: router) }
-        } else {
-            content.fullScreenCover(item: $item, onDismiss: onDismiss) {
-                screen($0).interactiveDismissDisabled(!canDismiss())
-            }
-        }
-    }
-
-    private func synchronize(with router: MuzzaScreenRouter) {
-        let binding = $item
-        if activeItem?.id != item?.id, activeItem != nil {
-            let previous = activeItem
-            guard router.dismiss(id: screenID) else {
-                binding.wrappedValue = previous
-                return
-            }
-        }
-        guard let item, activeItem?.id != item.id else { return }
-        activeItem = item
-        let activeBinding = $activeItem
-        router.present(
-            id: screenID,
-            content: AnyView(screen(item)),
-            canDismiss: canDismiss,
-            onDismiss: {
-                activeBinding.wrappedValue = nil
-                if binding.wrappedValue?.id == item.id { binding.wrappedValue = nil }
-                onDismiss?()
-            }
-        )
-    }
-}
-
-extension View {
-    func muzzaScreenDismissDisabled(_ disabled: Bool) -> some View {
-        modifier(MuzzaScreenDismissDisabledModifier(disabled: disabled))
-    }
-
-    func muzzaScreen<Screen: View>(
-        isPresented: Binding<Bool>,
-        id: UUID? = nil,
-        canDismiss: @escaping () -> Bool = { true },
-        onDismiss: (() -> Void)? = nil,
-        @ViewBuilder content: @escaping () -> Screen
-    ) -> some View {
-        modifier(MuzzaBooleanScreenModifier(
-            isPresented: isPresented, id: id, canDismiss: canDismiss, onDismiss: onDismiss, screen: content
-        ))
-    }
-
-    func muzzaScreen<Item: Identifiable, Screen: View>(
-        item: Binding<Item?>,
-        canDismiss: @escaping () -> Bool = { true },
-        onDismiss: (() -> Void)? = nil,
-        @ViewBuilder content: @escaping (Item) -> Screen
-    ) -> some View {
-        modifier(MuzzaItemScreenModifier(
-            item: item, canDismiss: canDismiss, onDismiss: onDismiss, screen: content
-        ))
-    }
-}
-
 enum MuzzaThemePreference {
     static var initialValue: String {
         let defaults = UserDefaults.standard
@@ -393,11 +123,8 @@ struct ContentView: View {
     @State private var showSearch = false
     @State private var showSettings = false
     @State private var showPlayer = false
-    @State private var playerScreenID = UUID()
-    @State private var playerNavigationReset = 0
     @StateObject private var playback = MuzzaPlayback()
     @StateObject private var account = MuzzaAccount()
-    @StateObject private var screenRouter = MuzzaScreenRouter()
     @AppStorage("muzza.themeMode") private var themeMode = MuzzaThemePreference.initialValue
     @AppStorage("muzza.accentColor") private var accentColor = MuzzaAccent.coral.rawValue
 
@@ -407,10 +134,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            NavigationStack(path: Binding(
-                get: { screenRouter.path },
-                set: { _ = screenRouter.updatePath($0) }
-            )) {
+            NavigationStack {
                 ZStack {
                     MuzzaHomeView(
                         playback: playback,
@@ -432,33 +156,11 @@ struct ContentView: View {
                         .allowsHitTesting(selectedTab == 2)
                 }
                 .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(for: UUID.self) { id in
-                    if let screen = screenRouter.content(for: id) {
-                        screen
-                            .navigationBarBackButtonHidden(true)
-                            .toolbar(.hidden, for: .navigationBar)
-                            .safeAreaInset(edge: .bottom, spacing: 0) {
-                                Color.clear.frame(height: bottomOverlayInset)
-                            }
-                            .environment(\.muzzaBottomOverlayInset, 0)
-                            .environment(\.muzzaSetScreenDismissDisabled, {
-                                screenRouter.setDismissDisabled($0, for: id)
-                            })
-                            .environment(\.muzzaScreenDismiss, { completed in
-                                if completed { screenRouter.setDismissDisabled(false, for: id) }
-                                _ = screenRouter.dismiss(id: id)
-                            })
-                    }
-                }
             }
             VStack(spacing: 6) {
                 if playback.current != nil {
                     MuzzaMiniPlayer(playback: playback) {
-                        if !showPlayer {
-                            showPlayer = true
-                        } else if screenRouter.reveal(id: playerScreenID) {
-                            playerNavigationReset &+= 1
-                        }
+                        showPlayer = true
                     }
                         .background {
                             GeometryReader { geometry in
@@ -471,11 +173,9 @@ struct ContentView: View {
                         .padding(.horizontal, 4)
                 }
                 MuzzaBottomNavigation(selectedTab: $selectedTab) {
-                    guard screenRouter.dismissAll() else { return false }
                     UIApplication.shared.sendAction(
                         #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
                     )
-                    return true
                 }
                     .background {
                         GeometryReader { geometry in
@@ -497,17 +197,16 @@ struct ContentView: View {
         .tint(accentTint)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
         .onAppear { MuzzaCacheSettings.apply(); MuzzaListenTogether.shared.attach(playback) }
-        .muzzaScreen(isPresented: $showSearch) { MuzzaSearchView(playback: playback).tint(accentTint) }
-        .muzzaScreen(isPresented: $showSettings) { MuzzaSettingsView(playback: playback, account: account).tint(accentTint) }
-        .muzzaScreen(isPresented: $showPlayer, id: playerScreenID) {
-            MuzzaPlayerView(playback: playback, navigationReset: $playerNavigationReset).tint(accentTint)
+        .fullScreenCover(isPresented: $showSearch) { MuzzaSearchView(playback: playback).tint(accentTint) }
+        .fullScreenCover(isPresented: $showSettings) { MuzzaSettingsView(playback: playback, account: account).tint(accentTint) }
+        .fullScreenCover(isPresented: $showPlayer) {
+            MuzzaPlayerView(playback: playback).tint(accentTint)
         }
-        .muzzaScreen(isPresented: $playback.showAddToPlaylistDialog, onDismiss: {
+        .fullScreenCover(isPresented: $playback.showAddToPlaylistDialog, onDismiss: {
             playback.dismissAddToPlaylistDialog()
         }) {
             MuzzaAddToPlaylistDialog(playback: playback).muzzaTint()
         }
-        .environment(\.muzzaScreenRouter, screenRouter)
         .onChange(of: account.revision) { _ in
             playback.accountDidChange(isSignedIn: account.profile != nil, cacheScope: account.cacheScope)
             Task { await playback.refreshLibrary() }
@@ -524,7 +223,7 @@ struct ContentView: View {
 
     private struct MuzzaBottomNavigation: View {
         @Binding var selectedTab: Int
-        let onSelect: () -> Bool
+        let onSelect: () -> Void
         @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
 
         private var accent: Color { MuzzaAccent.selection(rawValue: accentRaw).effectiveColor }
@@ -558,7 +257,8 @@ struct ContentView: View {
                 ForEach(Tab.allCases) { tab in
                     let selected = selectedTab == tab.rawValue
                     Button {
-                        if onSelect() { selectedTab = tab.rawValue }
+                        onSelect()
+                        selectedTab = tab.rawValue
                     } label: {
                         VStack(spacing: 3) {
                             ZStack {

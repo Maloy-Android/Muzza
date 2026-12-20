@@ -30,7 +30,7 @@ private struct MuzzaSuggestionRequest: Hashable {
 }
 
 struct MuzzaSearchView: View {
-    @MuzzaScreenDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var playback: MuzzaPlayback
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @AppStorage("muzza.pauseSearchHistory") private var pauseSearchHistory = false

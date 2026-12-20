@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct MuzzaPlaylistEditorView: View {
-    @MuzzaScreenDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     let playlist: MuzzaLiveItem
     @ObservedObject var playback: MuzzaPlayback
     let onSave: ([MuzzaLiveItem]) -> Void
@@ -50,7 +50,7 @@ struct MuzzaPlaylistEditorView: View {
                             do {
                                 let updated = try await playback.reorder(playlist, items: items)
                                 onSave(updated)
-                                dismiss.afterCompleting()
+                                dismiss()
                             } catch {
                                 saveError = error.localizedDescription
                                 isSaving = false
@@ -69,6 +69,6 @@ struct MuzzaPlaylistEditorView: View {
                 Text(saveError ?? "")
             }
         }
-        .muzzaScreenDismissDisabled(isSaving)
+        .interactiveDismissDisabled(isSaving)
     }
 }

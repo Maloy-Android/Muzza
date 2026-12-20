@@ -407,7 +407,7 @@ private struct MuzzaLibraryCategoryView: View {
             .onChange(of: playback.listeningHistoryClearVersion) { _ in
                 if category == .history, historyLoaded || isLoadingHistory { Task { await loadHistory() } }
             }
-            .muzzaScreen(item: $navigationDestination) { destination in
+            .fullScreenCover(item: $navigationDestination) { destination in
                 MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
             .alert(
@@ -421,7 +421,7 @@ private struct MuzzaLibraryCategoryView: View {
             } message: {
                 Text(playlistCreatorError ?? "Playlist creator information is unavailable.")
             }
-        .muzzaScreen(isPresented: $showPlaylistDialog, onDismiss: {
+        .fullScreenCover(isPresented: $showPlaylistDialog, onDismiss: {
             playlistName = ""
             playlistToRename = nil
             syncPlaylist = false
@@ -870,7 +870,7 @@ private struct MuzzaPlaylistFormView: View {
     @ObservedObject var account: MuzzaAccount
     @Binding var playlistName: String
     @Binding var syncPlaylist: Bool
-    @MuzzaScreenDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var isSaving = false
 
     init(
@@ -923,7 +923,7 @@ private struct MuzzaPlaylistFormView: View {
                                 succeeded = await playback.createPlaylist(name, syncToYouTube: shouldSync)
                             }
                             if succeeded {
-                                dismiss.afterCompleting()
+                                dismiss()
                             } else {
                                 isSaving = false
                             }
@@ -933,7 +933,7 @@ private struct MuzzaPlaylistFormView: View {
                 }
             }
         }
-        .muzzaScreenDismissDisabled(isSaving)
+        .interactiveDismissDisabled(isSaving)
     }
 }
 
@@ -1259,7 +1259,7 @@ struct MuzzaLibraryDetailSheet: View {
     let isStats: Bool
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
-    @MuzzaScreenDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
@@ -1398,7 +1398,7 @@ private struct MuzzaListeningStatsView: View {
         .task(id: "\(period.rawValue):\(playback.listeningHistoryVersion)") {
             await loadStatistics()
         }
-        .muzzaScreen(item: $navigationDestination) { route in
+        .fullScreenCover(item: $navigationDestination) { route in
             MuzzaCollectionScreenCover(route: route, playback: playback)
         }
     }
@@ -1573,7 +1573,7 @@ private struct MuzzaSavedGrid: View {
                     }
                 }
             }
-            .muzzaScreen(item: $navigationDestination) { destination in
+            .fullScreenCover(item: $navigationDestination) { destination in
                 MuzzaCollectionScreenCover(route: destination, playback: playback)
             }
         }
@@ -1827,7 +1827,7 @@ struct MuzzaCollectionView: View {
         .onChange(of: playback.localSongs.count) { _ in
             if route.kind == "autoPlaylist" && route.resourceID == "local" { Task { await loadAutoPlaylist() } }
         }
-        .muzzaScreen(isPresented: $showPlaylistEditor) {
+        .fullScreenCover(isPresented: $showPlaylistEditor) {
             if let playlist = resolvedCollection {
                 MuzzaPlaylistEditorView(playlist: playlist, playback: playback, items: songs) {
                     songs = visible($0)

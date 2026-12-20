@@ -368,7 +368,7 @@ private extension String {
 }
 
 struct MuzzaListenTogetherView: View {
-    @MuzzaScreenDismiss private var dismissScreen
+    @Environment(\.dismiss) private var dismissScreen
     @ObservedObject var manager = MuzzaListenTogether.shared
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount

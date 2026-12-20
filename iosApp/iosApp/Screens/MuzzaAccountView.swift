@@ -81,17 +81,17 @@ struct MuzzaAccountView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(false)
         .toolbar(.visible, for: .navigationBar)
-        .muzzaScreen(isPresented: $showWebLogin, canDismiss: { !account.isBusy }) {
-            MuzzaWebLoginView(account: account).muzzaTint()
+        .fullScreenCover(isPresented: $showWebLogin) {
+            MuzzaWebLoginView(account: account).muzzaTint().interactiveDismissDisabled(account.isBusy)
         }
-        .muzzaScreen(isPresented: $showCookieLogin, canDismiss: { !account.isBusy }) {
-            MuzzaCookieLoginView(account: account).muzzaTint()
+        .fullScreenCover(isPresented: $showCookieLogin) {
+            MuzzaCookieLoginView(account: account).muzzaTint().interactiveDismissDisabled(account.isBusy)
         }
     }
 }
 
 private struct MuzzaCookieLoginView: View {
-    @MuzzaScreenDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var account: MuzzaAccount
     @State private var cookie = ""
 
@@ -134,7 +134,7 @@ private struct MuzzaCookieLoginView: View {
 }
 
 private struct MuzzaWebLoginView: View {
-    @MuzzaScreenDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var account: MuzzaAccount
     @State private var webError: String?
     @State private var reloadToken = 0

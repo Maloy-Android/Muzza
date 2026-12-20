@@ -16,7 +16,7 @@ struct MuzzaAddToPlaylistMenuButton: View {
 }
 
 struct MuzzaAddToPlaylistDialog: View {
-    @MuzzaScreenDismiss private var dismissScreen
+    @Environment(\.dismiss) private var dismissScreen
     @ObservedObject var playback: MuzzaPlayback
     @State private var errorMessage: String?
     @State private var isAdding = false
@@ -71,7 +71,7 @@ struct MuzzaAddToPlaylistDialog: View {
                 if isAdding { ProgressView() }
             }
         }
-        .muzzaScreenDismissDisabled(isAdding)
+        .interactiveDismissDisabled(isAdding)
     }
 
     private func add(to playlist: MuzzaLiveItem) {
@@ -83,7 +83,7 @@ struct MuzzaAddToPlaylistDialog: View {
                 for item in playback.addToPlaylistItems {
                     try await playback.add(item, to: playlist, allowDuplicate: false)
                 }
-                dismissScreen.afterCompleting()
+                dismissScreen()
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -174,10 +174,10 @@ struct MuzzaHeader: View {
             .menuStyle(.borderlessButton)
         }
         .padding(.bottom, 6)
-        .muzzaScreen(isPresented: $showHistory) {
+        .fullScreenCover(isPresented: $showHistory) {
             MuzzaLibraryDetailSheet(isStats: false, playback: playback, account: account)
         }
-        .muzzaScreen(isPresented: $showStats) {
+        .fullScreenCover(isPresented: $showStats) {
             MuzzaLibraryDetailSheet(isStats: true, playback: playback, account: account)
         }
     }
@@ -1237,7 +1237,7 @@ struct MuzzaMediaSectionView: View {
                 }
             }
         }
-        .muzzaScreen(item: $navigationDestination) { destination in
+        .fullScreenCover(item: $navigationDestination) { destination in
             MuzzaCollectionScreenCover(route: destination, playback: playback)
         }
     }
@@ -1518,7 +1518,7 @@ struct MuzzaCollectionPlaybackActions: View {
 struct MuzzaCollectionScreenCover: View {
     let route: MuzzaCollectionRoute
     @ObservedObject var playback: MuzzaPlayback
-    @MuzzaScreenDismiss private var dismissScreen
+    @Environment(\.dismiss) private var dismissScreen
     @AppStorage("muzza.accentColor") private var accentColor = MuzzaAccent.coral.rawValue
 
     var body: some View {
@@ -1687,7 +1687,7 @@ private struct MuzzaHomeExtraCard: View {
             }
         }
         .frame(width: width)
-        .muzzaScreen(item: $navigationDestination) { destination in
+        .fullScreenCover(item: $navigationDestination) { destination in
             MuzzaCollectionScreenCover(route: destination, playback: playback)
         }
     }
@@ -2262,7 +2262,7 @@ struct MuzzaSongRow: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .muzzaScreen(item: $navigationDestination) { destination in
+        .fullScreenCover(item: $navigationDestination) { destination in
             MuzzaCollectionScreenCover(route: destination, playback: playback)
         }
     }

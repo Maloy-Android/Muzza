@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct MuzzaLyricsView: View {
-    @MuzzaScreenDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject private var timeline: MuzzaPlaybackProgress
     @State private var rawLyrics = ""
@@ -81,13 +81,13 @@ struct MuzzaLyricsView: View {
                     .font(.caption).foregroundStyle(.secondary).padding(8)
             }
             .task(id: playback.current?.id) { await load() }
-            .muzzaScreen(isPresented: $showLyricsEditor, canDismiss: { !isSavingLyrics }) {
+            .fullScreenCover(isPresented: $showLyricsEditor) {
                 MuzzaLyricsEditorView(
                     editedLyrics: $editedLyrics,
                     saveError: $lyricsSaveError,
                     isSaving: $isSavingLyrics,
                     save: saveManualLyrics
-                )
+                ).interactiveDismissDisabled(isSavingLyrics)
             }
         }
     }
@@ -172,7 +172,7 @@ struct MuzzaLyricsView: View {
 }
 
 private struct MuzzaLyricsEditorView: View {
-    @MuzzaScreenDismiss private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @Binding var editedLyrics: String
     @Binding var saveError: String?
     @Binding var isSaving: Bool
@@ -211,13 +211,13 @@ private struct MuzzaLyricsEditorView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         Task {
-                            if await save() { dismiss.afterCompleting() }
+                            if await save() { dismiss() }
                         }
                     }
                     .disabled(isSaving)
                 }
             }
         }
-        .muzzaScreenDismissDisabled(isSaving)
+        .interactiveDismissDisabled(isSaving)
     }
 }

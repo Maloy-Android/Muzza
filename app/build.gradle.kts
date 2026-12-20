@@ -268,6 +268,7 @@ dependencies {
     implementation(projects.lrclib)
     implementation(projects.simpmusic)
     implementation(projects.kizzy)
+    implementation(projects.soundsearch)
 
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.cio)

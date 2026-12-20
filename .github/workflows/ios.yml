@@ -38,6 +38,15 @@ jobs:
       - name: Test iOS database
         run: ./gradlew :shared:iosSimulatorArm64Test --no-daemon
 
+      - name: Test iOS navigation
+        run: |
+          xcodebuild test \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            CODE_SIGNING_ALLOWED=NO
+
       - name: Skip unsigned signing setup
         id: signing
         run: |

@@ -140,6 +140,7 @@ struct MuzzaHeader: View {
                     .clipShape(Circle())
             }
                 .accessibilityLabel("Search")
+                .accessibilityIdentifier("muzza.header.search")
             Menu {
                 Button { showHistory = true } label: {
                     Label("History", systemImage: "clock.arrow.circlepath")

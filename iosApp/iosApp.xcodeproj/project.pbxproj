@@ -28,7 +28,18 @@
 		B00018 /* MuzzaQueueRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00020 /* MuzzaQueueRules.swift */; };
 		B00019 /* MuzzaPlaylistEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00021 /* MuzzaPlaylistEditorView.swift */; };
 		B00020 /* MuzzaMediaRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00022 /* MuzzaMediaRules.swift */; };
+		BUI001 /* NavigationSmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AUI001 /* NavigationSmokeTests.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		UIPROXY = {
+			isa = PBXContainerItemProxy;
+			containerPortal = PROJECT;
+			proxyType = 1;
+			remoteGlobalIDString = TARGET1;
+			remoteInfo = iosApp;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXShellScriptBuildPhase section */
 		SHELL1 /* Build Shared KMP framework */ = {
@@ -70,7 +81,9 @@
 		A00020 /* MuzzaQueueRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Utils/MuzzaQueueRules.swift; sourceTree = "<group>"; };
 		A00021 /* MuzzaPlaylistEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screens/MuzzaPlaylistEditorView.swift; sourceTree = "<group>"; };
 		A00022 /* MuzzaMediaRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Utils/MuzzaMediaRules.swift; sourceTree = "<group>"; };
+		AUI001 /* NavigationSmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationSmokeTests.swift; sourceTree = "<group>"; };
 		PROD001 /* iosApp.app */       = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		PRODUI /* iosAppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = iosAppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -78,6 +91,7 @@
 			isa = PBXGroup;
 			children = (
 				SRCGROUP,
+				UITESTGROUP,
 				PRODUCTS,
 			);
 			sourceTree = "<group>";
@@ -116,8 +130,15 @@
 			isa = PBXGroup;
 			children = (
 				PROD001,
+				PRODUI,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		UITESTGROUP = {
+			isa = PBXGroup;
+			children = (AUI001);
+			path = UITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -138,6 +159,17 @@
 			productReference = PROD001;
 			productType = "com.apple.product-type.application";
 		};
+		TARGETUI /* iosAppUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = UICFGLIST;
+			buildPhases = (UISOURCES);
+			buildRules = ();
+			dependencies = (UIDEP);
+			name = iosAppUITests;
+			productName = iosAppUITests;
+			productReference = PRODUI;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -151,6 +183,10 @@
 					TARGET1 = {
 						CreatedOnToolsVersion = 15.0;
 					};
+					TARGETUI = {
+						CreatedOnToolsVersion = 15.0;
+						TestTargetID = TARGET1;
+					};
 				};
 			};
 			buildConfigurationList = PROJCFG;
@@ -162,7 +198,7 @@
 			productRefGroup = PRODUCTS;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (TARGET1);
+			targets = (TARGET1, TARGETUI);
 		};
 /* End PBXProject section */
 
@@ -193,7 +229,17 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		UISOURCES = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (BUI001);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		UIDEP = {isa = PBXTargetDependency; target = TARGET1; targetProxy = UIPROXY; };
+/* End PBXTargetDependency section */
 
 /* Begin PBXResourcesBuildPhase section */
 		RESOURCES1 = {
@@ -219,6 +265,32 @@
 /* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
+		UICFG_DEBUG /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maloy.muzza.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = iosApp;
+			};
+			name = Debug;
+		};
+		UICFG_RELEASE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maloy.muzza.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = iosApp;
+			};
+			name = Release;
+		};
 		CFG_DEBUG /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -304,6 +376,12 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		UICFGLIST /* Build configuration list for PBXNativeTarget "iosAppUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (UICFG_DEBUG, UICFG_RELEASE);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		CFGLIST1 /* Build configuration list for PBXNativeTarget "iosApp" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (CFG_DEBUG, CFG_RELEASE);

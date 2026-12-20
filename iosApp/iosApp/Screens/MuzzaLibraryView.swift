@@ -1176,7 +1176,6 @@ struct MuzzaLibraryView: View {
                          subtitle: countText(playback.playlists.count, "playlist", "playlists few", "playlists"))
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("muzza.library.playlists")
                 NavigationLink(value: MuzzaLibraryCategory.albums) {
                     tile(icon: "opticaldisc.fill", title: "Albums",
                          subtitle: countText(playback.albums.count, "album", "albums few", "albums"))

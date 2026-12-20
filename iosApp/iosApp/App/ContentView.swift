@@ -407,8 +407,11 @@ struct ContentView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            ZStack {
-                Group {
+            NavigationStack(path: Binding(
+                get: { screenRouter.path },
+                set: { _ = screenRouter.updatePath($0) }
+            )) {
+                ZStack {
                     MuzzaHomeView(
                         playback: playback,
                         account: account,
@@ -418,29 +421,22 @@ struct ContentView: View {
                     )
                         .opacity(selectedTab == 0 ? 1 : 0)
                         .allowsHitTesting(selectedTab == 0)
-                        .accessibilityHidden(selectedTab != 0)
                     MuzzaExploreView(
                         playback: playback, account: account, isActive: selectedTab == 1,
                         showSearch: $showSearch, showSettings: $showSettings
                     )
                         .opacity(selectedTab == 1 ? 1 : 0)
                         .allowsHitTesting(selectedTab == 1)
-                        .accessibilityHidden(selectedTab != 1)
                     MuzzaLibraryView(playback: playback, account: account, showSearch: $showSearch, showSettings: $showSettings)
                         .opacity(selectedTab == 2 ? 1 : 0)
                         .allowsHitTesting(selectedTab == 2)
-                        .accessibilityHidden(selectedTab != 2)
                 }
-                .allowsHitTesting(screenRouter.path.isEmpty)
-                .accessibilityHidden(!screenRouter.path.isEmpty)
-
-                // Screens own their NavigationStacks; nesting them inside another stack
-                // can make SwiftUI display a warning instead of their destinations.
-                ForEach(screenRouter.path, id: \.self) { id in
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: UUID.self) { id in
                     if let screen = screenRouter.content(for: id) {
                         screen
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Color(.systemBackground))
+                            .navigationBarBackButtonHidden(true)
+                            .toolbar(.hidden, for: .navigationBar)
                             .safeAreaInset(edge: .bottom, spacing: 0) {
                                 Color.clear.frame(height: bottomOverlayInset)
                             }
@@ -452,9 +448,6 @@ struct ContentView: View {
                                 if completed { screenRouter.setDismissDisabled(false, for: id) }
                                 _ = screenRouter.dismiss(id: id)
                             })
-                            .opacity(screenRouter.path.last == id ? 1 : 0)
-                            .allowsHitTesting(screenRouter.path.last == id)
-                            .accessibilityHidden(screenRouter.path.last != id)
                     }
                 }
             }
@@ -586,7 +579,6 @@ struct ContentView: View {
                         .frame(height: 54)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("muzza.tab.\(tab.rawValue)")
                 }
             }
             .padding(.top, 6)

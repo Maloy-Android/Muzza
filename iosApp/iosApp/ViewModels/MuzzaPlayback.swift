@@ -1679,6 +1679,33 @@ final class MuzzaPlayback: ObservableObject {
         persistQueue()
     }
 
+    func moveQueue(from offsets: IndexSet, to destination: Int) {
+        guard !offsets.isEmpty, offsets.allSatisfy({ queue.indices.contains($0) }),
+              destination >= 0, destination <= queue.count, queue.count == queueTokens.count,
+              queueTokens.indices.contains(queueIndex) else {
+            message = "The queue could not be reordered."
+            return
+        }
+        let currentToken = queueTokens[queueIndex]
+        var reordered = queue
+        var reorderedTokens = queueTokens
+        reordered.move(fromOffsets: offsets, toOffset: destination)
+        reorderedTokens.move(fromOffsets: offsets, toOffset: destination)
+        guard let index = reorderedTokens.firstIndex(of: currentToken) else {
+            message = "The current song is missing from the queue."
+            return
+        }
+        queue = reordered
+        queueTokens = reorderedTokens
+        queueIndex = index
+        if !isShuffling {
+            originalQueue = queue
+            originalTokens = queueTokens
+        }
+        queueRevision += 1
+        persistQueue()
+    }
+
     func removeFromQueue(at offsets: IndexSet) {
         guard !offsets.isEmpty, offsets.allSatisfy({ queue.indices.contains($0) }),
               queueTokens.count == queue.count, queueTokens.indices.contains(queueIndex),

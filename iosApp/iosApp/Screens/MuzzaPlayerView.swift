@@ -716,6 +716,7 @@ private struct MuzzaQueueView: View {
                     }
                     .onAppear { playback.loadMoreRadioIfNeeded(appearingAt: entry.index) }
                 }
+                .onMove { playback.moveQueue(from: $0, to: $1) }
                 .onDelete { playback.removeFromQueue(at: $0) }
                 if playback.isLoadingRadio {
                     ProgressView().frame(maxWidth: .infinity)
@@ -725,6 +726,9 @@ private struct MuzzaQueueView: View {
             .toolbar(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    EditButton()
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }

@@ -134,28 +134,28 @@ struct ContentView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            NavigationStack {
-                ZStack {
-                    MuzzaHomeView(
-                        playback: playback,
-                        account: account,
-                        selectedTab: $selectedTab,
-                        showSearch: $showSearch,
-                        showSettings: $showSettings
-                    )
-                        .opacity(selectedTab == 0 ? 1 : 0)
-                        .allowsHitTesting(selectedTab == 0)
-                    MuzzaExploreView(
-                        playback: playback, account: account, isActive: selectedTab == 1,
-                        showSearch: $showSearch, showSettings: $showSettings
-                    )
-                        .opacity(selectedTab == 1 ? 1 : 0)
-                        .allowsHitTesting(selectedTab == 1)
-                    MuzzaLibraryView(playback: playback, account: account, showSearch: $showSearch, showSettings: $showSettings)
-                        .opacity(selectedTab == 2 ? 1 : 0)
-                        .allowsHitTesting(selectedTab == 2)
-                }
-                .toolbar(.hidden, for: .navigationBar)
+            ZStack {
+                MuzzaHomeView(
+                    playback: playback,
+                    account: account,
+                    selectedTab: $selectedTab,
+                    showSearch: $showSearch,
+                    showSettings: $showSettings
+                )
+                    .opacity(selectedTab == 0 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 0)
+                    .accessibilityHidden(selectedTab != 0)
+                MuzzaExploreView(
+                    playback: playback, account: account, isActive: selectedTab == 1,
+                    showSearch: $showSearch, showSettings: $showSettings
+                )
+                    .opacity(selectedTab == 1 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 1)
+                    .accessibilityHidden(selectedTab != 1)
+                MuzzaLibraryView(playback: playback, account: account, showSearch: $showSearch, showSettings: $showSettings)
+                    .opacity(selectedTab == 2 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 2)
+                    .accessibilityHidden(selectedTab != 2)
             }
             VStack(spacing: 6) {
                 if playback.current != nil {

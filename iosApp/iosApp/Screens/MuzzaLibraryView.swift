@@ -1658,7 +1658,10 @@ struct MuzzaCollectionView: View {
     }
 
     private var collectionTitle: String {
-        route.title ?? resolvedCollection?.title ?? sections.first?.title ?? ""
+        if route.kind == "moodAndGenres" {
+            return route.title ?? NSLocalizedString("Moods and genres", comment: "")
+        }
+        return route.title ?? resolvedCollection?.title ?? sections.first?.title ?? ""
     }
 
     private var listeningPlaylistID: String? {

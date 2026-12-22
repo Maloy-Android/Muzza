@@ -1604,6 +1604,7 @@ struct MuzzaCollectionView: View {
     @State private var showPlaylistEditor = false
     @State private var showLocalImporter = false
     @State private var playlistSearchText = ""
+    @FocusState private var playlistSearchFocused: Bool
     @State private var artistLikedCount: Int = 0
 
     private var isBrowsePage: Bool {
@@ -1676,6 +1677,10 @@ struct MuzzaCollectionView: View {
         supportsPlaylistSearch && !playlistSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var isPlaylistSearchActive: Bool {
+        supportsPlaylistSearch && (playlistSearchFocused || isSearchingPlaylist)
+    }
+
     init(route: MuzzaCollectionRoute, playback: MuzzaPlayback) {
         self.route = route
         _playback = ObservedObject(wrappedValue: playback)
@@ -1687,7 +1692,7 @@ struct MuzzaCollectionView: View {
                 if !isBrowsePage {
                     if isLoading && resolvedCollection == nil {
                         MuzzaCollectionLoadingSkeleton(kind: route.kind)
-                    } else if let collection = resolvedCollection, !isSearchingPlaylist {
+                    } else if let collection = resolvedCollection, !isPlaylistSearchActive {
                         collectionHeader(collection)
                     }
                 } else if !songs.isEmpty && !isSearchingPlaylist {
@@ -1699,6 +1704,7 @@ struct MuzzaCollectionView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         TextField("Search in playlist", text: $playlistSearchText)
+                            .focused($playlistSearchFocused)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         if !playlistSearchText.isEmpty {

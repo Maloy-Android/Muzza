@@ -216,17 +216,6 @@ struct MuzzaSearchView: View {
             ForEach(suggestions, id: \.id) { item in
                 suggestionRow(item, icon: "magnifyingglass", deletable: false)
             }
-        } else if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Text("Suggestions").font(.headline)
-            suggestionRow(
-                MuzzaLiveItem(
-                    id: query, title: query, subtitle: "", thumbnail: "", kind: "query",
-                    params: nil, explicit: false, duration: nil, entryId: nil, downloadPath: nil,
-                    remoteLiked: nil
-                ),
-                icon: "magnifyingglass",
-                deletable: false
-            )
         }
     }
 

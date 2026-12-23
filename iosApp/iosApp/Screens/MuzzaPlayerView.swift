@@ -161,6 +161,7 @@ struct MuzzaPlayerView: View {
     private var playerContainer: Color { Color(.secondarySystemFill) }
     @GestureState private var artworkDragX: CGFloat = 0
     @State private var artworkSwipeOffset: CGFloat = 0
+    @State private var artworkSwipePreview: MuzzaLiveItem?
 
     init(playback: MuzzaPlayback) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -185,7 +186,7 @@ struct MuzzaPlayerView: View {
                             .accessibilityLabel("Queue")
                         }
                         if let item = playback.current {
-                            MuzzaArtwork(item: item, size: max(0, min(geometry.size.width - 48, 420)))
+                            MuzzaArtwork(item: artworkSwipePreview ?? item, size: max(0, min(geometry.size.width - 48, 420)))
                                 .padding(.vertical, 12)
                                 .contentShape(Rectangle())
                                 .simultaneousGesture(
@@ -194,10 +195,20 @@ struct MuzzaPlayerView: View {
                                             guard abs(value.translation.width) > abs(value.translation.height) else { return }
                                             state = value.translation.width
                                         }
+                                        .onChanged { value in
+                                            guard abs(value.translation.width) > abs(value.translation.height) else {
+                                                artworkSwipePreview = nil
+                                                return
+                                            }
+                                            artworkSwipePreview = adjacentArtwork(for: value.translation.width)
+                                        }
                                         .onEnded { value in
                                             let horizontal = value.translation.width
                                             guard abs(horizontal) > 60,
-                                                  abs(horizontal) > abs(value.translation.height) else { return }
+                                                  abs(horizontal) > abs(value.translation.height) else {
+                                                artworkSwipePreview = nil
+                                                return
+                                            }
                                             let direction: CGFloat = horizontal < 0 ? -1 : 1
                                             withAnimation(.easeOut(duration: 0.16)) {
                                                 artworkSwipeOffset = direction * min(geometry.size.width, 420)
@@ -211,6 +222,7 @@ struct MuzzaPlayerView: View {
                                                 }
                                                 var transaction = Transaction(animation: nil)
                                                 withTransaction(transaction) {
+                                                    artworkSwipePreview = nil
                                                     artworkSwipeOffset = -direction * 24
                                                 }
                                                 withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
@@ -457,6 +469,24 @@ struct MuzzaPlayerView: View {
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
+    private func adjacentArtwork(for horizontal: CGFloat) -> MuzzaLiveItem? {
+        guard playback.queue.indices.contains(playback.queueIndex) else { return nil }
+        let currentIndex = playback.queueIndex
+
+        if horizontal < 0 {
+            if currentIndex + 1 < playback.queue.count {
+                return playback.queue[currentIndex + 1]
+            }
+            return playback.repeatMode == .all ? playback.queue.first : nil
+        }
+
+        guard playback.position <= 3 else { return nil }
+        if currentIndex > 0 {
+            return playback.queue[currentIndex - 1]
+        }
+        return playback.repeatMode == .all ? playback.queue.last : nil
+    }
+
     @ViewBuilder
     private func artistLinks(for item: MuzzaLiveItem) -> some View {
         let artists = item.artists ?? []
@@ -601,6 +631,15 @@ private struct MuzzaPlayerActionsView: View {
                                 Label("Share", systemImage: "square.and.arrow.up")
                             }
                         }
+                        Button {
+                            playback.toggleSongLibrary(item)
+                        } label: {
+                            Label(
+                                playback.isInLibrary(item) ? "Remove from library" : "Add to library",
+                                systemImage: playback.isInLibrary(item) ? "bookmark.slash" : "bookmark"
+                            )
+                        }
+                        .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
                         if playback.isDownloaded(item) {
                             Button(role: .destructive) {
                                 Task { _ = await playback.removeDownload(item) }

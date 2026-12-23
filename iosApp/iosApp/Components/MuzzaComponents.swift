@@ -52,8 +52,22 @@ struct MuzzaAddToPlaylistDialog: View {
                         Button {
                             add(to: playlist)
                         } label: {
-                            Label(playlist.title, systemImage: "music.note.list")
+                            HStack(spacing: 12) {
+                                MuzzaArtwork(item: playlist, size: 52)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(playlist.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                    Text(playlistMetadata(playlist))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .disabled(isAdding || playback.isLibraryBusy)
                     }
                 }
@@ -72,6 +86,23 @@ struct MuzzaAddToPlaylistDialog: View {
             }
         }
         .interactiveDismissDisabled(isAdding)
+    }
+
+    private func playlistMetadata(_ playlist: MuzzaLiveItem) -> String {
+        var details = [String]()
+        let subtitle = playlist.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !subtitle.isEmpty && !["Playlist", "Local playlist"].contains(where: {
+            $0.caseInsensitiveCompare(subtitle) == .orderedSame
+        }) {
+            details.append(subtitle)
+        }
+        if let songCount = playlist.songCountText?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !songCount.isEmpty {
+            details.append(songCount)
+        }
+        return details.isEmpty
+            ? (playlist.kind == "localPlaylist" ? "Local playlist" : "Playlist")
+            : details.joined(separator: " · ")
     }
 
     private func add(to playlist: MuzzaLiveItem) {
@@ -420,6 +451,13 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
             Button { playback.toggleLike(item) } label: {
                 Label(playback.isLiked(item) ? "Remove like" : "Like",
                       systemImage: playback.isLiked(item) ? "heart.slash" : "heart")
+            }
+            .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
+            Button { playback.toggleSongLibrary(item) } label: {
+                Label(
+                    playback.isInLibrary(item) ? "Remove from library" : "Add to library",
+                    systemImage: playback.isInLibrary(item) ? "bookmark.slash" : "bookmark"
+                )
             }
             .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
             if !MuzzaLocalLibrary.isLocal(item) {
@@ -2038,6 +2076,18 @@ private struct MuzzaSongMenuActions: View {
         }
         .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
 
+        if item.kind == "song" {
+            Button {
+                playback.toggleSongLibrary(item)
+            } label: {
+                Label(
+                    playback.isInLibrary(item) ? "Remove from library" : "Add to library",
+                    systemImage: playback.isInLibrary(item) ? "bookmark.slash" : "bookmark"
+                )
+            }
+            .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
+        }
+
         let navigationTargets = muzzaNavigationTargets(for: item)
         if !navigationTargets.isEmpty {
             Section("Navigate") {
@@ -2233,14 +2283,6 @@ struct MuzzaSongRow: View {
         .contextMenu {
             songMenuActions
         }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button {
-                playback.enqueue(item, playNext: false)
-            } label: {
-                Label("Queue", systemImage: "text.badge.plus")
-            }
-            .tint(.accentColor)
-        }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if let onRemoveFromQueue {
                 Button(role: .destructive, action: onRemoveFromQueue) {
@@ -2249,12 +2291,20 @@ struct MuzzaSongRow: View {
                 .tint(.red)
             } else {
                 Button {
-                    playback.enqueue(item, playNext: true)
+                    playback.enqueue(item, playNext: false)
                 } label: {
-                    Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                    Label("Add to queue", systemImage: "text.badge.plus")
                 }
                 .tint(.accentColor)
             }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button {
+                playback.enqueue(item, playNext: true)
+            } label: {
+                Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
+            .tint(.accentColor)
         }
         .confirmationDialog("This song is already in the playlist.", isPresented: $showDuplicate, titleVisibility: .visible) {
             if let target = duplicatePlaylist {

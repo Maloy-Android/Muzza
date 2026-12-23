@@ -132,6 +132,7 @@ data class IosBridgeResponse(
     val albums: List<IosMediaItem> = emptyList(),
     val artists: List<IosMediaItem> = emptyList(),
     val downloads: List<IosMediaItem> = emptyList(),
+    val librarySongs: List<IosMediaItem>? = null,
     val recent: List<IosMediaItem> = emptyList(),
     val chips: List<IosHomeChip> = emptyList(),
     val continuation: String? = null,

@@ -74,6 +74,16 @@ private enum MuzzaArtistFilter: String, CaseIterable {
     case library = "Library"
 }
 
+private enum MuzzaAlbumFilter: String, CaseIterable {
+    case liked = "Liked"
+    case library = "Library"
+}
+
+private enum MuzzaSongFilter: String, CaseIterable {
+    case liked = "Liked"
+    case library = "Library"
+}
+
 private enum MuzzaPlaylistFilter: String, CaseIterable {
     case liked = "Liked"
     case local = "Local"
@@ -96,6 +106,8 @@ private struct MuzzaLibraryCategoryView: View {
     @State private var showClearHistory = false
     @State private var showClearDownloads = false
     @AppStorage("muzza.librarySort") private var sortMode: MuzzaLibrarySort = .recent
+    @AppStorage("muzza.librarySongFilter") private var songFilter: MuzzaSongFilter = .liked
+    @AppStorage("muzza.libraryAlbumFilter") private var albumFilter: MuzzaAlbumFilter = .liked
     @AppStorage("muzza.libraryArtistFilter") private var artistFilter: MuzzaArtistFilter = .liked
     @AppStorage("muzza.libraryPlaylistFilter") private var playlistFilter: MuzzaPlaylistFilter = .liked
     @State private var isSelecting = false
@@ -138,8 +150,10 @@ private struct MuzzaLibraryCategoryView: View {
         return items.filter { !hideExplicit || !($0.explicit ?? false) }
     }
 
-    private var sortedLiked: [MuzzaLiveItem] {
-        sortMode == .recent ? liked : sortByTitle(liked)
+    private var sortedSongs: [MuzzaLiveItem] {
+        let items = (songFilter == .liked ? liked : playback.librarySongs)
+            .filter { !hideExplicit || !($0.explicit ?? false) }
+        return sortMode == .recent ? items : sortByTitle(items)
     }
 
     private var sortedDownloads: [MuzzaLiveItem] {
@@ -152,7 +166,32 @@ private struct MuzzaLibraryCategoryView: View {
     }
 
     private var sortedAlbums: [MuzzaLiveItem] {
-        sortMode == .recent ? playback.albums : sortByTitle(playback.albums)
+        let items = albumFilter == .liked ? playback.albums : albumsInLibrary
+        return sortMode == .recent ? items : sortByTitle(items)
+    }
+
+    private var albumsInLibrary: [MuzzaLiveItem] {
+        var items = playback.albums
+        var seen = Set(items.map(\.id))
+        for album in playback.librarySongs.compactMap(\.album) where !album.id.isEmpty && seen.insert(album.id).inserted {
+            let artists = album.artists ?? []
+            items.append(MuzzaLiveItem(
+                id: album.id,
+                title: album.title,
+                subtitle: artists.map(\.name).joined(separator: ", "),
+                thumbnail: album.thumbnail ?? "",
+                kind: "album",
+                params: nil,
+                explicit: nil,
+                duration: nil,
+                entryId: nil,
+                downloadPath: nil,
+                remoteLiked: nil,
+                artists: artists,
+                album: album
+            ))
+        }
+        return items
     }
 
     private var activeFilterSnapshot: MuzzaLibraryFilterSnapshot? {
@@ -323,7 +362,7 @@ private struct MuzzaLibraryCategoryView: View {
                                 }
                                 if !addablePlaylists.isEmpty {
                                     Button {
-                                        let items = (category == .songs ? sortedLiked
+                                        let items = (category == .songs ? sortedSongs
                                             : category == .downloads ? sortedDownloads : sortedRecent)
                                             .filter { selectedIDs.contains($0.id) }
                                         playback.presentAddToPlaylist(for: items)
@@ -637,19 +676,24 @@ private struct MuzzaLibraryCategoryView: View {
                 }
             }
         case .songs:
-            if sortedLiked.isEmpty {
-                MuzzaEmptyView(symbol: "heart", message: "No liked songs yet.")
+            filterChips(MuzzaSongFilter.allCases, selection: $songFilter)
+            if sortedSongs.isEmpty {
+                MuzzaEmptyView(
+                    symbol: songFilter == .liked ? "heart" : "music.note",
+                    message: songFilter == .liked ? "No liked songs yet." : "No songs in your library yet."
+                )
             } else {
-                ForEach(Array(sortedLiked.enumerated()), id: \.offset) { index, item in
-                    selectableSongRow(item: item, queue: sortedLiked, index: index)
+                ForEach(Array(sortedSongs.enumerated()), id: \.offset) { index, item in
+                    selectableSongRow(item: item, queue: sortedSongs, index: index)
                 }
             }
         case .albums:
+            filterChips(MuzzaAlbumFilter.allCases, selection: $albumFilter)
             searchableSavedItems(
                 filteredAlbums,
                 symbol: "square.stack",
                 placeholder: "Search albums",
-                emptyMessage: "No saved albums yet.",
+                emptyMessage: albumFilter == .liked ? "No saved albums yet." : "No albums yet.",
                 noResultsMessage: "No albums match your search."
             )
         case .artists:
@@ -840,7 +884,7 @@ private struct MuzzaLibraryCategoryView: View {
     }
 
     private func batchDownload() {
-        let items = (category == .songs ? sortedLiked : category == .downloads ? sortedDownloads : sortedRecent)
+        let items = (category == .songs ? sortedSongs : category == .downloads ? sortedDownloads : sortedRecent)
             .filter { selectedIDs.contains($0.id) }
         for item in items { playback.download(item) }
         selectedIDs.removeAll()
@@ -855,7 +899,7 @@ private struct MuzzaLibraryCategoryView: View {
     }
 
     private func batchUnlike() {
-        let items = sortedLiked.filter { selectedIDs.contains($0.id) }
+        let items = sortedSongs.filter { selectedIDs.contains($0.id) }
         Task {
             await playback.removeLikes(items)
             selectedIDs.removeAll()
@@ -943,7 +987,11 @@ struct MuzzaLibraryView: View {
     @Binding var showSearch: Bool
     @Binding var showSettings: Bool
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
+    @AppStorage("muzza.libraryArtistFilter") private var artistFilter: MuzzaArtistFilter = .liked
     @State private var likedInfo: MuzzaLiveItem?
+    @State private var artistFilterSnapshot: MuzzaLibraryFilterSnapshot?
+    @State private var artistFilterSnapshotScope = ""
+    @State private var artistFilterSnapshotRequestID = UUID()
 
     init(
         playback: MuzzaPlayback,
@@ -959,6 +1007,28 @@ struct MuzzaLibraryView: View {
 
     private var liked: [MuzzaLiveItem] {
         playback.liked.filter { !hideExplicit || !($0.explicit ?? false) }
+    }
+
+    private var artistsForHome: [MuzzaLiveItem] {
+        switch artistFilter {
+        case .liked:
+            return playback.artists.filter {
+                $0.id.hasPrefix("UC") && $0.artists?.first?.isProfile != true
+            }
+        case .profiles:
+            return playback.artists.filter {
+                $0.id.hasPrefix("UC") && $0.artists?.first?.isProfile == true
+            }
+        case .library:
+            guard artistFilterSnapshotScope == (playback.accountScope ?? "") else { return [] }
+            return artistFilterSnapshot?.artists.map(\.item) ?? []
+        }
+    }
+
+    private var artistFilterSnapshotKey: String {
+        "\(artistFilter.rawValue)|\(playback.libraryLoaded)|\(playback.libraryChangeToken)|" +
+            "\(playback.isLibraryLoading)|\(playback.isLibraryBusy)|" +
+            "\(playback.accountScope ?? "")|\(hideExplicit)"
     }
 
     private var likedRoute: MuzzaCollectionRoute {
@@ -1018,7 +1088,7 @@ struct MuzzaLibraryView: View {
                         if liked.count > 3 { recentlyAdded }
                         sectionTitle("Also in your library")
                         libraryGrid
-                        if !playback.artists.isEmpty { yourArtists }
+                        if !artistsForHome.isEmpty { yourArtists }
                     }
                 }
                 .padding(.top, 8)
@@ -1034,6 +1104,31 @@ struct MuzzaLibraryView: View {
                     likedInfo = try? await MuzzaAPI.collection(likedRoute, hideExplicit: false).collection
                 }
             }
+            .task(id: artistFilterSnapshotKey) {
+                await loadArtistFilterSnapshot()
+            }
+        }
+    }
+
+    private func loadArtistFilterSnapshot() async {
+        let scope = playback.accountScope ?? ""
+        if artistFilterSnapshotScope != scope {
+            artistFilterSnapshot = nil
+            artistFilterSnapshotScope = scope
+        }
+        guard artistFilter == .library,
+              playback.libraryLoaded, !playback.isLibraryLoading, !playback.isLibraryBusy else { return }
+        let requestID = UUID()
+        artistFilterSnapshotRequestID = requestID
+        do {
+            let snapshot = try await MuzzaAPI.libraryFilterSnapshot(hideExplicit: hideExplicit)
+            guard !Task.isCancelled, artistFilterSnapshotRequestID == requestID,
+                  (playback.accountScope ?? "") == scope,
+                  !playback.isLibraryLoading, !playback.isLibraryBusy else { return }
+            artistFilterSnapshot = snapshot
+        } catch {
+            guard !Task.isCancelled, artistFilterSnapshotRequestID == requestID else { return }
+            artistFilterSnapshot = nil
         }
     }
 
@@ -1216,10 +1311,12 @@ struct MuzzaLibraryView: View {
             .buttonStyle(.plain)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 16) {
-                    ForEach(playback.artists.prefix(20)) { artist in
-                        let count = liked.filter { song in
-                            song.artists?.contains { $0.id == artist.id } == true
-                        }.count
+                    ForEach(artistsForHome.prefix(20)) { artist in
+                        let count = artistFilter == .library
+                            ? (artistFilterSnapshot?.artists.first(where: { $0.item.id == artist.id })?.songCount ?? 0)
+                            : liked.filter { song in
+                                song.artists?.contains { $0.id == artist.id } == true
+                            }.count
                         NavigationLink(value: MuzzaCollectionRoute(item: artist)) {
                             VStack(alignment: .leading, spacing: 8) {
                                 MuzzaArtwork(item: artist, size: 120)
@@ -1742,7 +1839,7 @@ struct MuzzaCollectionView: View {
                             playback: playback,
                             layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
                             mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
-                            showsTitle: !isBrowsePage || route.kind == "moodAndGenres",
+                            showsTitle: !isBrowsePage || ["browse", "moodAndGenres"].contains(route.kind),
                             showsSeeAll: !isBrowsePage,
                             hidesArtistNavigation: route.kind == "artist",
                             usesSongGrid: route.kind == "artist"
@@ -2185,7 +2282,7 @@ struct MuzzaCollectionView: View {
             items = (try? await MuzzaAPI.topSongs().items) ?? []
         default:
             title = "Songs from library"
-            items = playback.liked
+            items = playback.librarySongs
         }
         guard !Task.isCancelled else { return }
         items = visible(items)
@@ -2260,7 +2357,7 @@ struct MuzzaCollectionView: View {
     }
 
     private func applyCollection(_ response: MuzzaLiveResponse, key: String) {
-        songs = uniqueItems(visible(response.items))
+        songs = albumTracks(visible(response.items))
         sections = response.sections
         if let collection = response.collection {
             resolvedCollection = collection
@@ -2293,7 +2390,7 @@ struct MuzzaCollectionView: View {
             )
             guard !Task.isCancelled, requestID == id else { return }
             loadedContinuations.insert(token)
-            songs = uniqueItems(songs + visible(response.items))
+            songs = albumTracks(songs + visible(response.items))
             sections = mergedSections(response.sections, preserving: sections)
             if response.continuation == token || response.continuation.map({ loadedContinuations.contains($0) }) == true {
                 pageError = "YouTube returned an invalid continuation."
@@ -2341,6 +2438,24 @@ struct MuzzaCollectionView: View {
     private func uniqueItems(_ items: [MuzzaLiveItem]) -> [MuzzaLiveItem] {
         var seen = Set<String>()
         return items.filter { seen.insert("\($0.kind):\($0.id)").inserted }
+    }
+
+    private func albumTracks(_ items: [MuzzaLiveItem]) -> [MuzzaLiveItem] {
+        let tracks = uniqueItems(items)
+        guard route.kind == "album", let first = tracks.first, let last = tracks.last,
+              tracks.count > 1, repeatedAlbumTrack(first, last) else { return tracks }
+        return Array(tracks.dropLast())
+    }
+
+    private func repeatedAlbumTrack(_ first: MuzzaLiveItem, _ last: MuzzaLiveItem) -> Bool {
+        if first.id == last.id { return true }
+        guard first.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                .localizedCaseInsensitiveCompare(last.title.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame,
+              let firstDuration = first.duration, let lastDuration = last.duration,
+              firstDuration == lastDuration else { return false }
+        let firstArtists = (first.artists ?? []).map { $0.id ?? $0.name }.sorted()
+        let lastArtists = (last.artists ?? []).map { $0.id ?? $0.name }.sorted()
+        return !firstArtists.isEmpty && firstArtists == lastArtists
     }
 
     private func mergedSections(

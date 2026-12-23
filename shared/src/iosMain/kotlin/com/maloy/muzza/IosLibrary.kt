@@ -114,7 +114,7 @@ internal fun MuzzaDatabase.saveSong(item: IosMediaItem, liked: Boolean? = null) 
         albumId = item.album?.id ?: existing?.albumId,
         albumName = item.album?.title ?: existing?.albumName,
         liked = liked ?: existing?.liked ?: false,
-        inLibrary = if (liked == true && existing?.liked != true) now() else existing?.inLibrary,
+        inLibrary = if (liked == true) existing?.inLibrary ?: now() else existing?.inLibrary,
         isLocal = item.id.startsWith("local:") || existing?.isLocal == true,
         isVideoSong = item.isVideoSong || existing?.isVideoSong == true,
         explicit = item.explicit || existing?.explicit == true,
@@ -165,6 +165,10 @@ internal fun MuzzaDatabase.saveSong(item: IosMediaItem, liked: Boolean? = null) 
 
 internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
     val liked = songQueries.selectLiked().executeAsList().map { songToIosMediaItem(it.toModel()) }
+    val librarySongs = songQueries.selectAll().executeAsList()
+        .filter { it.inLibrary != null }
+        .sortedByDescending { it.inLibrary }
+        .map { songToIosMediaItem(it.toModel()) }
     val playlists = playlistQueries.selectAll().executeAsList()
         .sortedByDescending { it.bookmarkedAt ?: it.lastUpdateTime ?: it.createdAt.orEmpty() }
         .filter { it.isLocal != 0L || it.bookmarkedAt != null }.map { playlist ->
@@ -233,6 +237,7 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
         albums = albums,
         artists = artists,
         downloads = downloads,
+        librarySongs = librarySongs,
         recent = recentHistory(100),
     )
 }
@@ -400,9 +405,11 @@ fun setIosSongLiked(json: String, liked: Boolean, syncRemote: Boolean, completio
         check(iosCollectionScope == scope) { "The account changed while updating the library." }
         db.transaction {
             db.saveSong(item, liked)
-            if (!liked || !syncToAccount) {
-                iosCollectionStore.setLibrarySource(IOS_LOCAL_LIBRARY_SCOPE, "songs", item.id, liked)
-            }
+            val savedLocally = db.songQueries.selectById(item.id).executeAsOneOrNull()
+                ?.toModel()?.inLibrary != null
+            iosCollectionStore.setLibrarySource(
+                IOS_LOCAL_LIBRARY_SCOPE, "songs", item.id, present = savedLocally
+            )
             if (syncToAccount) {
                 iosCollectionStore.setLibrarySource(scope, "songs", item.id, liked)
             }
@@ -411,6 +418,33 @@ fun setIosSongLiked(json: String, liked: Boolean, syncRemote: Boolean, completio
         db.libraryResponse()
     }
 }
+
+fun setIosSongInLibrary(json: String, saved: Boolean, completion: (String) -> Unit) =
+    iosLocalRequest(completion) {
+        val item = iosJson.decodeFromString<IosMediaItem>(json)
+        require(item.kind == "song" && item.id.isNotBlank() && item.title.isNotBlank()) {
+            "Invalid song data."
+        }
+        withIosDatabase { db ->
+            db.transaction {
+                db.saveSong(item)
+                val existing = db.songQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
+                checkNotNull(existing) { "Song could not be saved in the library." }
+                db.songQueries.updateInLibrary(
+                    if (saved) existing.inLibrary ?: now() else null,
+                    item.id,
+                )
+                iosCollectionStore.setLibrarySource(
+                    IOS_LOCAL_LIBRARY_SCOPE,
+                    "songs",
+                    item.id,
+                    present = saved,
+                )
+            }
+            iosLibraryWriteVersion++
+            db.libraryResponse()
+        }
+    }
 
 fun setIosCollectionSaved(json: String, saved: Boolean, completion: (String) -> Unit) = iosLocalRequest(completion) {
     val item = iosJson.decodeFromString<IosMediaItem>(json)
@@ -820,60 +854,77 @@ fun fetchIosRecentActivity(hideExplicit: Boolean, completion: (String) -> Unit) 
     IosBridgeResponse(items = page.items.take(9).drop(1).iosItems(hideExplicit))
 }
 
-// Android's "Similar to" rows: related content for a few of the most played artists and songs.
+// Mirrors Android HomeViewModel's recent-play, artist, and related-song recommendation flow.
 fun fetchIosSimilar(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
-    val top = withIosDatabase { db ->
-        iosListeningStore.topRemoteSongIds(10).mapNotNull { id ->
-            db.songQueries.selectById(id).executeAsOneOrNull()?.toModel()?.let { db.songToIosMediaItem(it) }
-        }
+    val cutoff = iosListeningTimestamp(
+        Clock.System.now().toEpochMilliseconds() / 1_000.0 - 978_307_200.0 - 14 * 24 * 60 * 60,
+    )
+    val (artists, songs) = withIosDatabase { db ->
+        val artists = iosListeningStore.mostPlayedArtistIds(cutoff, 10)
+            .mapNotNull { db.artistQueries.selectById(it).executeAsOneOrNull()?.toModel() }
+            .filter { it.isYouTubeArtist }
+            .shuffled()
+            .take(3)
+            .map { IosArtistMetadata(it.id, it.name, it.thumbnailUrl, it.isProfile) }
+        val songs = iosListeningStore.mostPlayedSongIds(cutoff, 10)
+            .mapNotNull { id ->
+                db.songQueries.selectById(id).executeAsOneOrNull()?.toModel()?.let { db.songToIosMediaItem(it) }
+            }
+            .filter { it.album != null }
+            .shuffled()
+            .take(2)
+        artists to songs
     }
-    val artists = top.flatMap { it.artists }.filter { it.id?.startsWith("UC") == true }
-        .distinctBy { it.id }.shuffled().take(3)
-    val songs = top.filter { it.album != null }.shuffled().take(2)
     val sections = kotlinx.coroutines.coroutineScope {
         val artistJobs = artists.map { artist ->
-            this.async {
-                val page = com.maloy.innertube.YouTube.artist(artist.id!!).getOrNull() ?: return@async null
+            async {
+                val artistId = artist.id ?: return@async null
+                val page = com.maloy.innertube.YouTube.artist(artistId).getOrNull() ?: return@async null
                 val items = page.sections.getOrNull(page.sections.size - 2)?.items.orEmpty() +
                     page.sections.lastOrNull()?.items.orEmpty()
                 val header = IosMediaItem(
-                    id = artist.id!!, title = artist.name, subtitle = "",
+                    id = artistId,
+                    title = artist.name,
+                    subtitle = "",
                     thumbnail = (page.artist.thumbnail.takeIf { it.isNotBlank() } ?: artist.thumbnail.orEmpty())
                         .toIosArtworkUrl(),
                     kind = "artist",
                 )
-                items.iosItems(hideExplicit).shuffled().takeIf { it.isNotEmpty() }
-                    ?.let {
-                        IosMediaSection(
-                            title = artist.name,
-                            items = it,
-                            moreItem = header,
-                            sourceKey = "browse:${artist.id}:",
-                        )
-                    }
+                items.iosItems(hideExplicit).shuffled().takeIf { it.isNotEmpty() }?.let {
+                    IosMediaSection(
+                        title = artist.name,
+                        items = it,
+                        moreItem = header,
+                        sourceKey = "browse:$artistId:",
+                    )
+                }
             }
         }
         val songJobs = songs.map { song ->
-            this.async {
+            async {
                 val endpoint = com.maloy.innertube.YouTube
                     .next(com.maloy.innertube.models.WatchEndpoint(videoId = song.id))
                     .getOrNull()?.relatedEndpoint ?: return@async null
                 val related = com.maloy.innertube.YouTube.related(endpoint).getOrNull() ?: return@async null
-                val items = related.songs.shuffled().take(8) + related.albums.shuffled().take(4) +
-                    related.artists.shuffled().take(4) + related.playlists.shuffled().take(4)
+                val items = related.songs.shuffled().take(8) +
+                    related.albums.shuffled().take(4) +
+                    related.artists.shuffled().take(4) +
+                    related.playlists.shuffled().take(4)
                 val header = IosMediaItem(
-                    id = song.album!!.id, title = song.title, subtitle = "",
-                    thumbnail = song.thumbnail, kind = "album",
+                    id = song.album!!.id,
+                    title = song.title,
+                    subtitle = "",
+                    thumbnail = song.thumbnail,
+                    kind = "album",
                 )
-                items.iosItems(hideExplicit).shuffled().takeIf { it.isNotEmpty() }
-                    ?.let {
-                        IosMediaSection(
-                            title = song.title,
-                            items = it,
-                            moreItem = header,
-                            sourceKey = "similar-song:${song.id}",
-                        )
-                    }
+                items.iosItems(hideExplicit).shuffled().takeIf { it.isNotEmpty() }?.let {
+                    IosMediaSection(
+                        title = song.title,
+                        items = it,
+                        moreItem = header,
+                        sourceKey = "similar-song:${song.id}",
+                    )
+                }
             }
         }
         (artistJobs + songJobs).awaitAll().filterNotNull().shuffled()

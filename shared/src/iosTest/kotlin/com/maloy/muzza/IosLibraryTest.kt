@@ -16,6 +16,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 
 class IosLibraryTest {
     private val item = IosMediaItem(
@@ -56,6 +57,71 @@ class IosLibraryTest {
         } finally {
             DatabaseFileContext.deleteDatabase(name)
             check(!DatabaseFileContext.databaseFileExists(name)) { "Could not remove the test database." }
+        }
+    }
+
+    @Test
+    fun librarySongsCanBeSavedWithoutLikingAndLikesEnterTheLibrary() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            db.saveSong(item)
+            db.songQueries.updateInLibrary(now(), item.id)
+
+            val libraryOnly = db.libraryResponse()
+            assertTrue(libraryOnly.items.isEmpty())
+            assertEquals(listOf(item.id), libraryOnly.librarySongs?.map { it.id })
+
+            db.songQueries.updateInLibrary(null, item.id)
+            db.saveSong(item, liked = true)
+            val liked = db.libraryResponse()
+            assertEquals(listOf(item.id), liked.items.map { it.id })
+            assertEquals(listOf(item.id), liked.librarySongs?.map { it.id })
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun similarSeedsUseAndroidsFourteenDayPlaytimeRanking() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            val store = IosListeningStore(driver)
+            val now = Clock.System.now().toEpochMilliseconds() / 1_000.0 - 978_307_200.0
+            val cutoff = iosListeningTimestamp(now - 14 * 24 * 60 * 60)
+            var eventNumber = 0
+
+            fun record(id: String, artist: IosArtistMetadata, playedAt: Double, playTime: Long) {
+                eventNumber += 1
+                db.recordIosListeningPlay(
+                    store,
+                    IosListeningPlay(
+                        eventID = "similar-$eventNumber",
+                        item = item.copy(id = id, artists = listOf(artist)),
+                        playedAt = playedAt,
+                        playTime = playTime,
+                    ),
+                )
+            }
+
+            val heavyArtist = IosArtistMetadata("UC-heavy", "Heavy")
+            val frequentArtist = IosArtistMetadata("UC-frequent", "Frequent")
+            record("heavy", heavyArtist, now - 60, 10_000)
+            record("frequent", frequentArtist, now - 50, 4_000)
+            record("frequent", frequentArtist, now - 40, 4_000)
+            record("old", IosArtistMetadata("UC-old", "Old"), now - 20 * 24 * 60 * 60, 50_000)
+
+            assertEquals(
+                listOf("heavy", "frequent"),
+                store.mostPlayedSongIds(cutoff, 10).take(2),
+            )
+            assertEquals(
+                listOf("UC-heavy", "UC-frequent"),
+                store.mostPlayedArtistIds(cutoff, 10).take(2),
+            )
+        } finally {
+            driver.close()
         }
     }
 

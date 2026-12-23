@@ -136,6 +136,7 @@ final class MuzzaPlayback: ObservableObject {
     @Published private(set) var sleepTimerActive = false
     @Published private(set) var sleepTimerRemaining = 0.0
     @Published private(set) var liked: [MuzzaLiveItem] = []
+    @Published private(set) var librarySongs: [MuzzaLiveItem] = []
     @Published private(set) var playlists: [MuzzaLiveItem] = []
     @Published private(set) var albums: [MuzzaLiveItem] = []
     @Published private(set) var artists: [MuzzaLiveItem] = []
@@ -467,6 +468,18 @@ final class MuzzaPlayback: ObservableObject {
             }) {
                 likeOverrides[item.id] = next
             }
+        }
+    }
+
+    func isInLibrary(_ item: MuzzaLiveItem) -> Bool {
+        item.kind == "song" && librarySongs.contains { $0.id == item.id }
+    }
+
+    func toggleSongLibrary(_ item: MuzzaLiveItem) {
+        guard item.kind == "song", libraryLoaded, !isLibraryBusy else { return }
+        let saved = !isInLibrary(item)
+        Task {
+            _ = await changeLibrary { try await MuzzaAPI.setSongInLibrary(item, saved: saved) }
         }
     }
 
@@ -1146,6 +1159,10 @@ final class MuzzaPlayback: ObservableObject {
         let nextAlbums = withCreators(response.albums)
         if liked != response.items {
             liked = response.items
+            changed = true
+        }
+        if let nextLibrarySongs = response.librarySongs, librarySongs != nextLibrarySongs {
+            librarySongs = nextLibrarySongs
             changed = true
         }
         if playlists != nextPlaylists {
@@ -2114,7 +2131,7 @@ final class MuzzaPlayback: ObservableObject {
             scheduleSilenceComputation(id: item.id, url: local)
             return PreparedAudioAsset(asset: AVURLAsset(url: local), loader: nil)
         }
-        if let cached = MuzzaAudioCache.cachedURL(for: item.id) {
+        if let cached = MuzzaAudioCache.cachedURL(for: item.id, updatingLastUsed: false) {
             scheduleSilenceComputation(id: item.id, url: cached)
             return PreparedAudioAsset(asset: AVURLAsset(url: cached), loader: nil)
         }
@@ -2410,10 +2427,6 @@ final class MuzzaPlayback: ObservableObject {
             Task { @MainActor in
                 guard let self, self.player === observedPlayer else { return }
                 self.isPlaying = player.timeControlStatus == .playing
-                if self.isPlaying, self.recordedPlaybackID != self.playbackID, let item = self.current {
-                    self.recordedPlaybackID = self.playbackID
-                    self.record(item)
-                }
                 self.updateNowPlaying()
             }
         }
@@ -2435,6 +2448,14 @@ final class MuzzaPlayback: ObservableObject {
                 )
                 self.beginCrossfadeIfNeeded(position: position, duration: duration)
                 self.skipSilenceIfNeeded(position: position)
+                if self.isPlaying,
+                   duration > 0,
+                   position / duration >= 0.30,
+                   self.recordedPlaybackID != self.playbackID,
+                   let item = self.current {
+                    self.recordedPlaybackID = self.playbackID
+                    self.record(item, playTime: Int64(position * 1_000))
+                }
                 if metadataDuration > 0,
                    position >= metadataDuration - 0.1,
                    self.isPlaying, !self.isCrossfading {
@@ -2457,7 +2478,7 @@ final class MuzzaPlayback: ObservableObject {
         }
     }
 
-    private func record(_ item: MuzzaLiveItem) {
+    private func record(_ item: MuzzaLiveItem, playTime: Int64) {
         guard !UserDefaults.standard.bool(forKey: "muzza.pauseListenHistory") else { return }
         let playedAt = Date()
         let playlistID = queuePlaylistID ?? playlists.first(where: { $0.title == queueTitle })?.id
@@ -2468,7 +2489,8 @@ final class MuzzaPlayback: ObservableObject {
                 eventID: playbackID.uuidString,
                 item: item,
                 playlistID: playlistID,
-                playedAt: playedAt.timeIntervalSinceReferenceDate
+                playedAt: playedAt.timeIntervalSinceReferenceDate,
+                playTime: max(0, playTime)
             )
         ))
         recentRevision += 1

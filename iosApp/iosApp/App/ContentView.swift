@@ -289,6 +289,11 @@ struct ContentView: View {
     }
 }
 
+private struct MuzzaSimilarCache: Codable {
+    let signature: String
+    let sections: [MuzzaLiveSection]
+}
+
 private struct MuzzaHomeView: View {
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
@@ -346,6 +351,49 @@ private struct MuzzaHomeView: View {
                 sourceKey: section.sourceKey
             )
         }
+    }
+
+    private var localRecommendationScope: String {
+        account.cacheScope ?? playback.accountScope ?? "local"
+    }
+
+    private var localRecommendationCacheKey: String {
+        "muzza.similar.\(localRecommendationScope).\(hideExplicit)"
+    }
+
+    private var localRecommendationRefreshKey: String {
+        "\(localRecommendationScope)|\(hideExplicit)|\(playback.libraryLoaded)|" +
+            "\(playback.libraryChangeToken)|\(playback.listeningHistoryVersion)"
+    }
+
+    private var localRecommendationSignature: String {
+        func field(_ value: String) -> String { "\(value.utf8.count):\(value)" }
+
+        func itemSignature(_ item: MuzzaLiveItem) -> String {
+            let artists = (item.artists ?? []).map { $0.id ?? $0.name }.sorted()
+            let fields = [
+                item.id,
+                item.title,
+                item.subtitle,
+                item.thumbnail,
+                item.album?.id ?? "",
+                item.explicit == true ? "1" : "0",
+            ] + artists
+            return fields.map(field).joined()
+        }
+
+        var fields = [
+            localRecommendationScope,
+            hideExplicit ? "1" : "0",
+            String(playback.libraryChangeToken),
+            String(playback.listeningHistoryVersion),
+        ]
+        fields += playback.librarySongs.sorted { $0.id < $1.id }.map { "L" + field(itemSignature($0)) }
+        fields += playback.liked.sorted { $0.id < $1.id }.map { "K" + field(itemSignature($0)) }
+        fields += playback.recent.map {
+            "H" + field(itemSignature($0)) + field($0.playedAt ?? "")
+        }
+        return fields.map(field).joined()
     }
 
     private var visibleDailyDiscoverItems: [MuzzaLiveItem] {
@@ -558,6 +606,10 @@ private struct MuzzaHomeView: View {
             .onChange(of: playback.albums) { _ in refreshSpeedDialItems() }
             .onChange(of: playback.playlists) { _ in refreshSpeedDialItems() }
             .onChange(of: playback.artists) { _ in refreshSpeedDialItems() }
+            .onChange(of: localRecommendationRefreshKey) { _ in
+                guard selectedParams == nil, !sections.isEmpty, playback.libraryLoaded else { return }
+                Task { await loadSimilar(request: requestID) }
+            }
         }
     }
 
@@ -599,13 +651,32 @@ private struct MuzzaHomeView: View {
     }
 
     private func loadSimilar(request: UUID) async {
-        guard requestID == request, selectedParams == nil else { return }
+        guard requestID == request, selectedParams == nil, playback.libraryLoaded else { return }
         similarError = nil
+        let defaults = UserDefaults.standard
+        let cacheKey = localRecommendationCacheKey
+        let signature = localRecommendationSignature
+        if let data = defaults.data(forKey: cacheKey) {
+            if let cache = try? JSONDecoder().decode(MuzzaSimilarCache.self, from: data) {
+                if cache.signature == signature {
+                    similar = mergeHomeSections([], cache.sections)
+                    refreshSpeedDialItems()
+                    return
+                }
+            } else {
+                defaults.removeObject(forKey: cacheKey)
+            }
+        }
         do {
             let response = try await MuzzaAPI.similar(hideExplicit: hideExplicit)
-            guard !Task.isCancelled, requestID == request, selectedParams == nil else { return }
+            guard !Task.isCancelled, requestID == request, selectedParams == nil,
+                  signature == localRecommendationSignature else { return }
             similar = mergeHomeSections([], response.sections)
             refreshSpeedDialItems()
+            let cache = MuzzaSimilarCache(signature: signature, sections: similar)
+            if let data = try? JSONEncoder().encode(cache) {
+                defaults.set(data, forKey: cacheKey)
+            }
         } catch {
             guard !Task.isCancelled, requestID == request, selectedParams == nil else { return }
             similarError = error.localizedDescription

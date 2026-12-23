@@ -156,6 +156,7 @@ struct MuzzaListeningPlay: Encodable {
     let item: MuzzaLiveItem
     let playlistID: String?
     let playedAt: Double
+    let playTime: Int64
 }
 
 struct MuzzaRankedListeningItem: Decodable {
@@ -184,6 +185,7 @@ struct MuzzaLiveResponse: Decodable {
     let albums: [MuzzaLiveItem]
     let artists: [MuzzaLiveItem]
     let downloads: [MuzzaLiveItem]
+    let librarySongs: [MuzzaLiveItem]?
     let recent: [MuzzaLiveItem]
     let chips: [MuzzaHomeChip]
     let continuation: String?
@@ -500,6 +502,13 @@ enum MuzzaAPI {
         }
     }
 
+    static func setSongInLibrary(_ item: MuzzaLiveItem, saved: Bool) async throws -> MuzzaLiveResponse {
+        let json = try encode(item)
+        return try await request {
+            IosLibraryKt.setIosSongInLibrary(json: json, saved: saved, completion: $0)
+        }
+    }
+
     static func setSaved(_ item: MuzzaLiveItem, saved: Bool) async throws -> MuzzaLiveResponse {
         let json = try encode(item)
         return try await request { IosLibraryKt.setIosCollectionSaved(json: json, saved: saved, completion: $0) }
@@ -664,7 +673,7 @@ enum MuzzaAudioCache {
         }
     }
 
-    static func cachedURL(for id: String) -> URL? {
+    static func cachedURL(for id: String, updatingLastUsed: Bool = true) -> URL? {
         guard var entry = index[id], let url = fileURL(id) else { return nil }
         guard FileManager.default.fileExists(atPath: url.path) else {
             forgetStaleEntry(id)
@@ -681,8 +690,10 @@ enum MuzzaAudioCache {
             forgetStaleEntry(id)
             return nil
         }
-        entry.lastUsed = Date().timeIntervalSince1970
-        index[id] = entry
+        if updatingLastUsed {
+            entry.lastUsed = Date().timeIntervalSince1970
+            index[id] = entry
+        }
         return url
     }
 

@@ -431,7 +431,7 @@ fun setIosSongInLibrary(json: String, saved: Boolean, completion: (String) -> Un
                 val existing = db.songQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
                 checkNotNull(existing) { "Song could not be saved in the library." }
                 db.songQueries.updateInLibrary(
-                    if (saved) existing.inLibrary ?: now() else null,
+                    if (saved) existing.inLibrary?.toString() ?: now().toString() else null,
                     item.id,
                 )
                 iosCollectionStore.setLibrarySource(

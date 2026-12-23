@@ -66,7 +66,7 @@ class IosLibraryTest {
         try {
             val db = MuzzaDatabase(driver)
             db.saveSong(item)
-            db.songQueries.updateInLibrary(now(), item.id)
+            db.songQueries.updateInLibrary(now().toString(), item.id)
 
             val libraryOnly = db.libraryResponse()
             assertTrue(libraryOnly.items.isEmpty())

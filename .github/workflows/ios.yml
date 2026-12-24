@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-signed-ipa:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       IOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.IOS_SIGNING_CERTIFICATE_BASE64 }}
       IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.IOS_SIGNING_CERTIFICATE_PASSWORD }}

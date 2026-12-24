@@ -1842,7 +1842,7 @@ struct MuzzaCollectionView: View {
                             playback: playback,
                             layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
                             mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
-                            showsTitle: !isBrowsePage || route.kind == "moodAndGenres",
+                            showsTitle: ["browse", "moodAndGenres"].contains(route.kind),
                             showsSeeAll: !isBrowsePage,
                             hidesArtistNavigation: route.kind == "artist",
                             usesSongGrid: route.kind == "artist"

@@ -1310,7 +1310,7 @@ fun fetchIosCollection(
                     items += pageItems
                 } else if (pageItems.isNotEmpty()) {
                     if (sections.isEmpty()) {
-                        sections += IosMediaSection(page.title.ifBlank { "More" }, pageItems)
+                        sections += IosMediaSection("More", pageItems)
                     } else {
                         val lastIndex = sections.lastIndex
                         sections[lastIndex] = sections[lastIndex].copy(

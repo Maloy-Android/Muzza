@@ -128,6 +128,14 @@ struct MuzzaLiveSection: Codable {
         self.moreItem = moreItem
         self.sourceKey = sourceKey
     }
+
+    var stableIdentity: String {
+        if let sourceKey, !sourceKey.isEmpty { return "source:\(sourceKey)" }
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let endpoint = moreItem.map { "\($0.kind):\($0.id)" } ?? ""
+        return "section:\(title)|\(endpoint)"
+    }
 }
 
 struct MuzzaHomeChip: Codable, Identifiable {

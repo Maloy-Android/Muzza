@@ -338,10 +338,11 @@ private struct MuzzaHomeView: View {
     }
 
     private var visibleSimilarSections: [MuzzaLiveSection] {
-        let feedKeys = Set(sections.compactMap(\.sourceKey))
+        let feedKeys = Set(sections.map(\.stableIdentity))
         let feedItemKeys = Set(sections.flatMap(\.items).map { "\($0.kind):\($0.id)" })
-        return similar.compactMap { section in
-            if let sourceKey = section.sourceKey, feedKeys.contains(sourceKey) { return nil }
+        let uniqueSimilar = mergeHomeSections([], similar)
+        return uniqueSimilar.compactMap { section in
+            if feedKeys.contains(section.stableIdentity) { return nil }
             let items = section.items.filter { !feedItemKeys.contains("\($0.kind):\($0.id)") }
             guard !items.isEmpty else { return nil }
             return MuzzaLiveSection(
@@ -456,13 +457,11 @@ private struct MuzzaHomeView: View {
         for index in 0..<(local.map(\.count).max() ?? 0) {
             for list in local where index < list.count { mix.append(list[index]) }
         }
-        var pool: [MuzzaLiveItem] = []
-        for index in 0..<max(home.count, mix.count) {
-            if index < home.count { pool.append(home[index]) }
-            if index < mix.count { pool.append(mix[index]) }
-        }
         var seen = Set<String>()
-        speedDialItems = pool.filter { seen.insert("\($0.kind):\($0.id)").inserted }.prefix(26).map { $0 }
+        speedDialItems = (home + mix)
+            .filter { seen.insert("\($0.kind):\($0.id)").inserted }
+            .prefix(26)
+            .map { $0 }
     }
 
     var body: some View {
@@ -526,7 +525,7 @@ private struct MuzzaHomeView: View {
                         )
                     }
                     if selectedParams == nil {
-                        ForEach(Array(visibleSimilarSections.enumerated()), id: \.offset) { _, section in
+                        ForEach(visibleSimilarSections, id: \.stableIdentity) { section in
                             MuzzaMediaSectionView(section: section, playback: playback, isSimilar: true)
                         }
                         if let similarError {
@@ -535,7 +534,7 @@ private struct MuzzaHomeView: View {
                             }
                         }
                     }
-                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                    ForEach(sections, id: \.stableIdentity) { section in
                         MuzzaMediaSectionView(
                             section: section,
                             playback: playback,
@@ -735,30 +734,34 @@ private struct MuzzaHomeView: View {
         _ existing: [MuzzaLiveSection],
         _ incoming: [MuzzaLiveSection]
     ) -> [MuzzaLiveSection] {
-        var merged = existing
-        var indicesBySource: [String: Int] = [:]
-        for (index, section) in merged.enumerated() {
-            if let sourceKey = section.sourceKey, indicesBySource[sourceKey] == nil {
-                indicesBySource[sourceKey] = index
+        var merged: [MuzzaLiveSection] = []
+        var indicesByIdentity: [String: Int] = [:]
+        for section in existing + incoming {
+            let key = section.stableIdentity
+            var seenItems = Set<String>()
+            let uniqueItems = section.items.filter {
+                seenItems.insert("\($0.kind):\($0.id)").inserted
             }
-        }
-
-        for section in incoming {
-            if let sourceKey = section.sourceKey, let index = indicesBySource[sourceKey] {
+            if let index = indicesByIdentity[key] {
                 let current = merged[index]
-                var seenItems = Set(current.items.map { "\($0.kind):\($0.id)" })
-                let newItems = section.items.filter { seenItems.insert("\($0.kind):\($0.id)").inserted }
+                seenItems = Set(current.items.map { "\($0.kind):\($0.id)" })
+                let newItems = uniqueItems.filter {
+                    seenItems.insert("\($0.kind):\($0.id)").inserted
+                }
                 merged[index] = MuzzaLiveSection(
                     title: current.title,
                     items: current.items + newItems,
                     moreItem: current.moreItem ?? section.moreItem,
-                    sourceKey: sourceKey
+                    sourceKey: current.sourceKey ?? section.sourceKey
                 )
             } else {
-                if let sourceKey = section.sourceKey {
-                    indicesBySource[sourceKey] = merged.count
-                }
-                merged.append(section)
+                indicesByIdentity[key] = merged.count
+                merged.append(MuzzaLiveSection(
+                    title: section.title,
+                    items: uniqueItems,
+                    moreItem: section.moreItem,
+                    sourceKey: section.sourceKey
+                ))
             }
         }
         return merged
@@ -798,7 +801,7 @@ private struct MuzzaExploreView: View {
                 // Not lazy: with only a few sections, LazyVStack cell teardown on
                 // navigation push/pop can leave sections collapsed to a single item.
                 VStack(alignment: .leading, spacing: 26) {
-                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                    ForEach(sections, id: \.stableIdentity) { section in
                         MuzzaMediaSectionView(
                             section: section,
                             playback: playback,

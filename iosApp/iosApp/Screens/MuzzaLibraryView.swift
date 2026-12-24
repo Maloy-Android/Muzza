@@ -171,8 +171,8 @@ private struct MuzzaLibraryCategoryView: View {
     }
 
     private var albumsInLibrary: [MuzzaLiveItem] {
-        var items = playback.albums
-        var seen = Set(items.map(\.id))
+        var items: [MuzzaLiveItem] = []
+        var seen = Set<String>()
         for album in playback.librarySongs.compactMap(\.album) where !album.id.isEmpty && seen.insert(album.id).inserted {
             let artists = album.artists ?? []
             items.append(MuzzaLiveItem(
@@ -880,6 +880,7 @@ private struct MuzzaLibraryCategoryView: View {
                 item: item, playback: playback, queue: queue, queueIndex: index,
                 queueTitle: category.rawValue
             )
+            .modifier(MuzzaTrackQueueSwipe(playback: playback, item: item, isEnabled: !isSelecting))
         }
     }
 
@@ -1546,6 +1547,7 @@ private struct MuzzaListeningStatsView: View {
                         compact: true,
                         subtitleOverride: "\(playCountText(entry.count)) • \(entry.item.subtitle)"
                     )
+                    .modifier(MuzzaTrackQueueSwipe(playback: playback, item: entry.item, isEnabled: true))
                 }
             }
         }
@@ -1828,18 +1830,19 @@ struct MuzzaCollectionView: View {
                         onPlaylistChange: { songs = visible($0) },
                         trackNumber: route.kind == "album" ? index + 1 : nil
                     )
+                    .modifier(MuzzaTrackQueueSwipe(playback: playback, item: song, isEnabled: true))
                 }
                 if supportsPlaylistSearch && !songs.isEmpty && visibleSongIndices.isEmpty {
                     MuzzaEmptyView(symbol: "magnifyingglass", message: "No matching songs.")
                 }
                 if !isSearchingPlaylist {
-                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                    ForEach(sections, id: \.stableIdentity) { section in
                         MuzzaMediaSectionView(
                             section: section,
                             playback: playback,
                             layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
                             mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
-                            showsTitle: !isBrowsePage || ["browse", "moodAndGenres"].contains(route.kind),
+                            showsTitle: !isBrowsePage || route.kind == "moodAndGenres",
                             showsSeeAll: !isBrowsePage,
                             hidesArtistNavigation: route.kind == "artist",
                             usesSongGrid: route.kind == "artist"
@@ -2014,7 +2017,7 @@ struct MuzzaCollectionView: View {
                 .lineLimit(1)
                 .padding(.horizontal, 8)
                 .background { titleFrameReader }
-            if !collection.subtitle.isEmpty {
+            if showsArtistSubtitle(collection) {
                 Text(collection.subtitle).font(.subheadline).foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
             }
@@ -2038,7 +2041,7 @@ struct MuzzaCollectionView: View {
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.85), radius: 2, y: 1)
                 .background { titleFrameReader }
-            if !collection.subtitle.isEmpty {
+            if showsArtistSubtitle(collection) {
                 Text(collection.subtitle)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.9))
@@ -2064,6 +2067,11 @@ struct MuzzaCollectionView: View {
         }
         .clipped()
         .padding(.horizontal, -8)
+    }
+
+    private func showsArtistSubtitle(_ collection: MuzzaLiveItem) -> Bool {
+        let subtitle = collection.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !subtitle.isEmpty && subtitle.caseInsensitiveCompare("Artist") != .orderedSame
     }
 
     @ViewBuilder
@@ -2449,13 +2457,14 @@ struct MuzzaCollectionView: View {
 
     private func repeatedAlbumTrack(_ first: MuzzaLiveItem, _ last: MuzzaLiveItem) -> Bool {
         if first.id == last.id { return true }
-        guard first.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                .localizedCaseInsensitiveCompare(last.title.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame,
-              let firstDuration = first.duration, let lastDuration = last.duration,
-              firstDuration == lastDuration else { return false }
-        let firstArtists = (first.artists ?? []).map { $0.id ?? $0.name }.sorted()
-        let lastArtists = (last.artists ?? []).map { $0.id ?? $0.name }.sorted()
-        return !firstArtists.isEmpty && firstArtists == lastArtists
+        return MuzzaMediaRules.isRepeatedAlbumTrack(
+            firstTitle: first.title,
+            firstArtists: (first.artists ?? []).map { $0.id ?? $0.name },
+            firstDuration: first.duration,
+            lastTitle: last.title,
+            lastArtists: (last.artists ?? []).map { $0.id ?? $0.name },
+            lastDuration: last.duration
+        )
     }
 
     private func mergedSections(

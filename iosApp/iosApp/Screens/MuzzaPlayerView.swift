@@ -146,7 +146,7 @@ struct MuzzaMiniPlayer: View {
 struct MuzzaPlayerView: View {
     @Environment(\.dismiss) private var dismissScreen
     @ObservedObject var playback: MuzzaPlayback
-    @State private var navigationPath = NavigationPath()
+    @State private var navigationDestination: MuzzaCollectionRoute?
     @State private var showQueue = false
     @State private var showLyrics = false
     @State private var showSleepTimerOptions = false
@@ -162,13 +162,14 @@ struct MuzzaPlayerView: View {
     @GestureState private var artworkDragX: CGFloat = 0
     @State private var artworkSwipeOffset: CGFloat = 0
     @State private var artworkSwipePreview: MuzzaLiveItem?
+    @State private var artworkPreviewIsPrevious = false
 
     init(playback: MuzzaPlayback) {
         _playback = ObservedObject(wrappedValue: playback)
     }
 
     var body: some View {
-        NavigationStack(path: $navigationPath) {
+        NavigationStack {
             GeometryReader { geometry in
                 ScrollView {
                     VStack(spacing: 28) {
@@ -186,7 +187,28 @@ struct MuzzaPlayerView: View {
                             .accessibilityLabel("Queue")
                         }
                         if let item = playback.current {
-                            MuzzaArtwork(item: artworkSwipePreview ?? item, size: max(0, min(geometry.size.width - 48, 420)))
+                            let artworkSize = max(0, min(geometry.size.width - 48, 420))
+                            Group {
+                                if let preview = artworkSwipePreview {
+                                    HStack(spacing: 0) {
+                                        if artworkPreviewIsPrevious {
+                                            MuzzaArtwork(item: preview, size: artworkSize)
+                                            MuzzaArtwork(item: item, size: artworkSize)
+                                        } else {
+                                            MuzzaArtwork(item: item, size: artworkSize)
+                                            MuzzaArtwork(item: preview, size: artworkSize)
+                                        }
+                                    }
+                                    .offset(
+                                        x: (artworkPreviewIsPrevious ? -artworkSize : 0)
+                                            + artworkSwipeOffset + artworkDragX * 0.35
+                                    )
+                                } else {
+                                    MuzzaArtwork(item: item, size: artworkSize)
+                                }
+                            }
+                                .frame(width: artworkSize, height: artworkSize)
+                                .clipped()
                                 .padding(.vertical, 12)
                                 .contentShape(Rectangle())
                                 .simultaneousGesture(
@@ -198,41 +220,44 @@ struct MuzzaPlayerView: View {
                                         .onChanged { value in
                                             guard abs(value.translation.width) > abs(value.translation.height) else {
                                                 artworkSwipePreview = nil
+                                                artworkSwipeOffset = 0
                                                 return
                                             }
                                             artworkSwipePreview = adjacentArtwork(for: value.translation.width)
+                                            artworkPreviewIsPrevious = value.translation.width > 0
                                         }
                                         .onEnded { value in
                                             let horizontal = value.translation.width
                                             guard abs(horizontal) > 60,
-                                                  abs(horizontal) > abs(value.translation.height) else {
+                                                  abs(horizontal) > abs(value.translation.height),
+                                                  artworkSwipePreview != nil else {
                                                 artworkSwipePreview = nil
+                                                withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+                                                    artworkSwipeOffset = 0
+                                                }
                                                 return
                                             }
                                             let direction: CGFloat = horizontal < 0 ? -1 : 1
-                                            withAnimation(.easeOut(duration: 0.16)) {
-                                                artworkSwipeOffset = direction * min(geometry.size.width, 420)
+                                            withAnimation(.easeOut(duration: 0.18)) {
+                                                artworkSwipeOffset = direction * artworkSize
                                             }
                                             Task { @MainActor in
-                                                try? await Task.sleep(nanoseconds: 160_000_000)
-                                                if direction < 0 {
-                                                    if playback.canAdvance { playback.next() }
-                                                } else {
-                                                    playback.previous()
-                                                }
-                                                var transaction = Transaction(animation: nil)
+                                                try? await Task.sleep(nanoseconds: 180_000_000)
+                                                let transaction = Transaction(animation: nil)
                                                 withTransaction(transaction) {
+                                                    if direction < 0 {
+                                                        if playback.canAdvance { playback.next() }
+                                                    } else {
+                                                        playback.previous()
+                                                    }
                                                     artworkSwipePreview = nil
-                                                    artworkSwipeOffset = -direction * 24
-                                                }
-                                                withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
                                                     artworkSwipeOffset = 0
                                                 }
                                             }
                                         }
                                 )
-                                .offset(x: artworkSwipeOffset + artworkDragX * 0.35)
                                 .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.84), value: artworkDragX)
+                                .animation(.easeOut(duration: 0.18), value: artworkSwipeOffset)
                                 .accessibilityAction(named: "Previous track") { playback.previous() }
                                 .accessibilityAction(named: "Next track") {
                                     if playback.canAdvance { playback.next() }
@@ -240,12 +265,14 @@ struct MuzzaPlayerView: View {
                             HStack(alignment: .center) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     if let album = item.album {
-                                        NavigationLink(value: MuzzaCollectionRoute(item: collectionItem(
-                                            id: album.id, title: album.title, subtitle: item.subtitle,
-                                            thumbnail: item.thumbnail, kind: "album"
-                                        ))) {
+                                        Button {
+                                            navigationDestination = MuzzaCollectionRoute(item: collectionItem(
+                                                id: album.id, title: album.title, subtitle: item.subtitle,
+                                                thumbnail: item.thumbnail, kind: "album"
+                                            ))
+                                        } label: {
                                             Text(item.title).font(.title2.bold()).lineLimit(2)
-                                            .foregroundStyle(playerForeground)
+                                                .foregroundStyle(playerForeground)
                                         }
                                         .buttonStyle(.plain)
                                     } else {
@@ -431,10 +458,6 @@ struct MuzzaPlayerView: View {
                     }
                 )
             }
-            .navigationDestination(for: MuzzaCollectionRoute.self) { route in
-                MuzzaCollectionView(route: route, playback: playback)
-                    .toolbar(.visible, for: .navigationBar)
-            }
             .toolbar(.hidden, for: .navigationBar)
         }
         .simultaneousGesture(
@@ -447,6 +470,9 @@ struct MuzzaPlayerView: View {
         )
         .fullScreenCover(isPresented: $showQueue) { MuzzaQueueView(playback: playback).muzzaTint() }
         .fullScreenCover(isPresented: $showLyrics) { MuzzaLyricsView(playback: playback).muzzaTint() }
+        .fullScreenCover(item: $navigationDestination) { destination in
+            MuzzaCollectionScreenCover(route: destination, playback: playback).muzzaTint()
+        }
         .confirmationDialog("Sleep timer", isPresented: $showSleepTimerOptions) {
             Button("15 minutes") { playback.startSleepTimer(minutes: 15) }
             Button("30 minutes") { playback.startSleepTimer(minutes: 30) }
@@ -496,10 +522,12 @@ struct MuzzaPlayerView: View {
             HStack(spacing: 4) {
                 ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
                     if let id = artist.id {
-                        NavigationLink(value: MuzzaCollectionRoute(item: collectionItem(
-                            id: id, title: artist.name, subtitle: "Artist",
-                            thumbnail: artist.thumbnail ?? "", kind: "artist"
-                        ))) {
+                        Button {
+                            navigationDestination = MuzzaCollectionRoute(item: collectionItem(
+                                id: id, title: artist.name, subtitle: "Artist",
+                                thumbnail: artist.thumbnail ?? "", kind: "artist"
+                            ))
+                        } label: {
                             Text(artist.name).foregroundStyle(playerSecondaryForeground)
                         }
                         .buttonStyle(.plain)
@@ -738,66 +766,74 @@ private struct MuzzaQueueView: View {
     @State private var showClearConfirmation = false
 
     var body: some View {
-        NavigationStack {
-            List {
-                ForEach(playback.queueEntries) { entry in
-                    MuzzaSongRow(
-                        item: entry.item, playback: playback, queue: playback.queue,
-                        queueIndex: entry.index, usesCurrentQueue: true,
-                        onRemoveFromQueue: { playback.removeFromQueue(id: entry.id) }
-                    )
-                    .padding(.trailing, entry.index == playback.queueIndex ? 24 : 0)
-                    .overlay(alignment: .trailing) {
-                        if entry.index == playback.queueIndex {
-                            Image(systemName: "speaker.wave.2.fill").foregroundStyle(MuzzaAccent.stored.effectiveColor)
-                                .accessibilityHidden(true)
+        ScrollViewReader { proxy in
+            NavigationStack {
+                List {
+                    ForEach(playback.queueEntries) { entry in
+                        MuzzaSongRow(
+                            item: entry.item, playback: playback, queue: playback.queue,
+                            queueIndex: entry.index, usesCurrentQueue: true,
+                            onRemoveFromQueue: { playback.removeFromQueue(id: entry.id) }
+                        )
+                        .padding(.trailing, entry.index == playback.queueIndex ? 24 : 0)
+                        .overlay(alignment: .trailing) {
+                            if entry.index == playback.queueIndex {
+                                Image(systemName: "speaker.wave.2.fill").foregroundStyle(MuzzaAccent.stored.effectiveColor)
+                                    .accessibilityHidden(true)
+                            }
                         }
+                        .onAppear { playback.loadMoreRadioIfNeeded(appearingAt: entry.index) }
                     }
-                    .onAppear { playback.loadMoreRadioIfNeeded(appearingAt: entry.index) }
-                }
-                .onMove { playback.moveQueue(from: $0, to: $1) }
-                .onDelete { playback.removeFromQueue(at: $0) }
-                if playback.isLoadingRadio {
-                    ProgressView().frame(maxWidth: .infinity)
-                }
-            }
-            .navigationTitle(LocalizedStringKey(playback.queueTitle ?? "Queue"))
-            .toolbar(.visible, for: .navigationBar)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    EditButton()
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    if !playback.queue.isEmpty {
-                        Menu {
-                            Button("Remove Played") {
-                                playback.removePlayedFromQueue()
-                            }
-                            .disabled(playback.queueIndex == 0)
-                            Button("Remove Upcoming") {
-                                playback.removeUpcomingFromQueue()
-                            }
-                            .disabled(playback.queueIndex + 1 >= playback.queue.count)
-                            Button("Clear Queue", role: .destructive) {
-                                showClearConfirmation = true
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .foregroundStyle(MuzzaAccent.stored.effectiveColor)
-                        }
+                    .onMove { playback.moveQueue(from: $0, to: $1) }
+                    .onDelete { playback.removeFromQueue(at: $0) }
+                    if playback.isLoadingRadio {
+                        ProgressView().frame(maxWidth: .infinity)
                     }
                 }
-            }
-            .confirmationDialog("Clear the queue?", isPresented: $showClearConfirmation, titleVisibility: .visible) {
-                Button("Clear Queue", role: .destructive) {
-                    playback.clearQueue()
-                    dismiss()
+                .navigationTitle(LocalizedStringKey(playback.queueTitle ?? "Queue"))
+                .toolbar(.visible, for: .navigationBar)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        EditButton()
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        if !playback.queue.isEmpty {
+                            Menu {
+                                Button("Remove Played") {
+                                    playback.removePlayedFromQueue()
+                                }
+                                .disabled(playback.queueIndex == 0)
+                                Button("Remove Upcoming") {
+                                    playback.removeUpcomingFromQueue()
+                                }
+                                .disabled(playback.queueIndex + 1 >= playback.queue.count)
+                                Button("Clear Queue", role: .destructive) {
+                                    showClearConfirmation = true
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .foregroundStyle(MuzzaAccent.stored.effectiveColor)
+                            }
+                        }
+                    }
                 }
-                Button("Cancel", role: .cancel) {}
+                .confirmationDialog("Clear the queue?", isPresented: $showClearConfirmation, titleVisibility: .visible) {
+                    Button("Clear Queue", role: .destructive) {
+                        playback.clearQueue()
+                        dismiss()
+                    }
+                    Button("Cancel", role: .cancel) {}
+                }
+                .task {
+                    await Task.yield()
+                    if let currentEntry = playback.queueEntries.first(where: { $0.index == playback.queueIndex }) {
+                        proxy.scrollTo(currentEntry.id, anchor: .top)
+                    }
+                }
             }
         }
     }

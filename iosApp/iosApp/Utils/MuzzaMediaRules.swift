@@ -6,6 +6,35 @@ enum MuzzaAudioPreparationPurpose: Equatable {
 }
 
 enum MuzzaMediaRules {
+    static func isRepeatedAlbumTrack(
+        firstTitle: String,
+        firstArtists: [String],
+        firstDuration: Int?,
+        lastTitle: String,
+        lastArtists: [String],
+        lastDuration: Int?
+    ) -> Bool {
+        let normalizedFirstTitle = firstTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedLastTitle = lastTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedFirstTitle.isEmpty,
+              normalizedFirstTitle.compare(
+                normalizedLastTitle,
+                options: [.caseInsensitive, .diacriticInsensitive]
+              ) == .orderedSame else { return false }
+
+        let firstArtistSet = Set(firstArtists.map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }.filter { !$0.isEmpty })
+        let lastArtistSet = Set(lastArtists.map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }.filter { !$0.isEmpty })
+        guard !firstArtistSet.isEmpty, firstArtistSet == lastArtistSet else { return false }
+        if let firstDuration, let lastDuration, abs(firstDuration - lastDuration) > 2 {
+            return false
+        }
+        return true
+    }
+
     static func albumArtists<Artist>(
         explicit: [Artist]?,
         trackArtists: [[Artist]],

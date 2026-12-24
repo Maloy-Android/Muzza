@@ -198,6 +198,28 @@ func testMediaRules() {
         !MuzzaMediaRules.searchMatches(query: "missing", title: "Song", subtitle: "Artist"),
         "playlist search excludes non-matching songs"
     )
+    expect(
+        MuzzaMediaRules.isRepeatedAlbumTrack(
+            firstTitle: " First Track ",
+            firstArtists: ["Artist"],
+            firstDuration: nil,
+            lastTitle: "first track",
+            lastArtists: ["Artist"],
+            lastDuration: 241
+        ),
+        "album pagination duplicate is removed when optional duration metadata is missing"
+    )
+    expect(
+        !MuzzaMediaRules.isRepeatedAlbumTrack(
+            firstTitle: "First Track",
+            firstArtists: ["Artist"],
+            firstDuration: 200,
+            lastTitle: "First Track",
+            lastArtists: ["Artist"],
+            lastDuration: 240
+        ),
+        "same-title album tracks with different durations are retained"
+    )
     let ranking = MuzzaMediaRules.topItems(
         from: ["b", "a", "a", "c"],
         id: { $0 },

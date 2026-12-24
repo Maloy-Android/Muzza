@@ -106,6 +106,61 @@ class IosCollectionStoreTest {
     }
 
     @Test
+    fun refreshedCollectionsReplaceCachedTracksWhenFirstPageGrows() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            val store = IosCollectionStore(driver)
+            val albumKey = key.copy(kind = "album", id = "album-1")
+            val album = IosMediaItem("album-1", "Album", "Artist", "", "album")
+            db.saveIosCollectionPage(
+                driver, store, albumKey,
+                IosBridgeResponse(collection = album, items = listOf(song), continuation = "old-next"),
+                continuation = null, fetchedAt = 100,
+            )
+
+            val refreshedFirstPage = IosBridgeResponse(
+                collection = album,
+                items = listOf(song, song.copy(id = "song-2")),
+                continuation = "new-next",
+            )
+            assertTrue(store.needsCompleteRefresh(albumKey, refreshedFirstPage))
+
+            db.saveIosCollectionPage(
+                driver, store, albumKey,
+                IosBridgeResponse(collection = album, items = listOf(song.copy(id = "song-2"), song.copy(id = "song-3"))),
+                continuation = null, fetchedAt = 200,
+            )
+            assertEquals(
+                listOf("song-2", "song-3"),
+                db.songAlbumMapQueries.selectByAlbum("album-1").executeAsList().map { it.songId },
+            )
+            assertEquals(listOf("song-2", "song-3"), store.load(albumKey)?.items?.map { it.id })
+
+            val artistTracksKey = key.copy(kind = "artistItems", id = "artist-1")
+            db.saveIosCollectionPage(
+                driver, store, artistTracksKey,
+                IosBridgeResponse(
+                    sections = listOf(IosMediaSection("Albums", listOf(album))),
+                    continuation = "old-next",
+                ),
+                continuation = null, fetchedAt = 100,
+            )
+            assertTrue(
+                store.needsCompleteRefresh(
+                    artistTracksKey,
+                    IosBridgeResponse(
+                        sections = listOf(IosMediaSection("Albums", listOf(album))),
+                        continuation = "new-next",
+                    ),
+                )
+            )
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun collectionWriteRollsBackWhenASongIsInvalid() {
         val driver = inMemoryDriver(MuzzaDatabase.Schema)
         try {

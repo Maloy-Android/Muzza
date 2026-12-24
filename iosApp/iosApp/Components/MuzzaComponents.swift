@@ -559,6 +559,41 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
     }
 }
 
+struct MuzzaTrackQueueSwipe: ViewModifier {
+    @ObservedObject var playback: MuzzaPlayback
+    let item: MuzzaLiveItem
+    let isEnabled: Bool
+    @GestureState private var horizontalOffset: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .background(horizontalOffset == 0 ? Color.clear : Color.accentColor)
+            .overlay(alignment: horizontalOffset >= 0 ? .leading : .trailing) {
+                if abs(horizontalOffset) > 8 {
+                    Image(systemName: horizontalOffset >= 0
+                          ? "text.badge.plus"
+                          : "text.line.first.and.arrowtriangle.forward")
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20)
+                }
+            }
+            .offset(x: isEnabled ? horizontalOffset : 0)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 16)
+                    .updating($horizontalOffset) { value, state, _ in
+                        guard isEnabled, abs(value.translation.width) > abs(value.translation.height) else { return }
+                        state = min(max(value.translation.width, -120), 120)
+                    }
+                    .onEnded { value in
+                        let horizontal = value.translation.width
+                        guard isEnabled, abs(horizontal) >= 60,
+                              abs(horizontal) > abs(value.translation.height) else { return }
+                        playback.enqueue(item, playNext: horizontal < 0)
+                    }
+            )
+    }
+}
+
 // Compact 4-row horizontally paged song list used by the library and artist screens.
 struct MuzzaSongGrid: View {
     let items: [MuzzaLiveItem]
@@ -577,6 +612,7 @@ struct MuzzaSongGrid: View {
                                 queueIndex: columnIndex * 4 + offset, queueTitle: queueTitle,
                                 compact: true
                             )
+                            .modifier(MuzzaTrackQueueSwipe(playback: playback, item: item, isEnabled: true))
                             .padding(.vertical, 4)
                         }
                     }
@@ -1138,6 +1174,11 @@ struct MuzzaMediaSectionView: View {
         return true
     }
 
+    private var mediaItems: [MuzzaLiveItem] {
+        var seen = Set<String>()
+        return section.items.filter { seen.insert("\($0.kind):\($0.id)").inserted }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if isSimilar, let source = section.moreItem {
@@ -1169,7 +1210,7 @@ struct MuzzaMediaSectionView: View {
             if let homeExtraStyle {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 12) {
-                        ForEach(section.items) { item in
+                        ForEach(mediaItems, id: \.mediaIdentity) { item in
                             MuzzaHomeExtraCard(
                                 item: item,
                                 style: homeExtraStyle,
@@ -1180,16 +1221,16 @@ struct MuzzaMediaSectionView: View {
                         }
                     }
                 }
-            } else if section.items.allSatisfy({ $0.kind == "genre" }) {
+            } else if mediaItems.allSatisfy({ $0.kind == "genre" }) {
                 if layout == .grid {
                     // Chunked rows instead of LazyVGrid: inside the collection page's
                     // LazyVStack, popping back from a pushed genre page could otherwise
                     // leave the grid collapsed to a single chip per section.
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(stride(from: 0, to: section.items.count, by: 2)), id: \.self) { start in
+                        ForEach(Array(stride(from: 0, to: mediaItems.count, by: 2)), id: \.self) { start in
                             HStack(spacing: 8) {
-                                ForEach(start..<min(start + 2, section.items.count), id: \.self) { index in
-                                    let item = section.items[index]
+                                ForEach(start..<min(start + 2, mediaItems.count), id: \.self) { index in
+                                    let item = mediaItems[index]
                                     NavigationLink(value: MuzzaCollectionRoute(item: item)) {
                                         HStack(spacing: 0) {
                                             Rectangle()
@@ -1209,7 +1250,7 @@ struct MuzzaMediaSectionView: View {
                                     .buttonStyle(.plain)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                if section.items.count - start == 1 {
+                                if mediaItems.count - start == 1 {
                                     Color.clear.frame(maxWidth: .infinity)
                                 }
                             }
@@ -1218,10 +1259,10 @@ struct MuzzaMediaSectionView: View {
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 8) {
-                            ForEach(Array(stride(from: 0, to: section.items.count, by: 4)), id: \.self) { start in
+                            ForEach(Array(stride(from: 0, to: mediaItems.count, by: 4)), id: \.self) { start in
                                 VStack(spacing: 8) {
-                                    ForEach(start..<min(start + 4, section.items.count), id: \.self) { index in
-                                        let item = section.items[index]
+                                    ForEach(start..<min(start + 4, mediaItems.count), id: \.self) { index in
+                                        let item = mediaItems[index]
                                         NavigationLink(value: MuzzaCollectionRoute(item: item)) {
                                             HStack(spacing: 0) {
                                                 Rectangle()
@@ -1247,30 +1288,30 @@ struct MuzzaMediaSectionView: View {
                     .frame(height: 4 * 48 + 3 * 8)
                 }
             } else if usesSongGrid && layout == .horizontal
-                        && section.items.allSatisfy({ $0.kind == "song" && $0.isVideoSong != true })
+                        && mediaItems.allSatisfy({ $0.kind == "song" && $0.isVideoSong != true })
                         && !(section.moreItem?.id.hasPrefix("MPLAUC") ?? false) {
-                MuzzaSongGrid(items: section.items, playback: playback, queueTitle: section.title)
+                MuzzaSongGrid(items: mediaItems, playback: playback, queueTitle: section.title)
             } else if layout == .grid {
                 LazyVGrid(
                     columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
                     alignment: .leading,
                     spacing: 12
                 ) {
-                    ForEach(section.items) { item in
+                    ForEach(mediaItems, id: \.mediaIdentity) { item in
                         mediaItemView(item)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             } else if layout == .list {
                 VStack(alignment: .leading, spacing: 16) {
-                    ForEach(section.items) { item in
+                    ForEach(mediaItems, id: \.mediaIdentity) { item in
                         mediaItemView(item).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 10) {
-                        ForEach(section.items) { item in mediaItemView(item) }
+                        ForEach(mediaItems, id: \.mediaIdentity) { item in mediaItemView(item) }
                     }
                 }
             }
@@ -1284,7 +1325,7 @@ struct MuzzaMediaSectionView: View {
         if playback.current?.id == item.id {
             if playback.isPlaying { playback.pause() } else { playback.resume() }
         } else {
-            playback.play(item, in: section.items, queueTitle: section.title)
+            playback.play(item, in: mediaItems, queueTitle: section.title)
         }
     }
 
@@ -1366,7 +1407,8 @@ struct MuzzaMediaSectionView: View {
         let cardItem = displayItem(
             item,
             fallbackArtistName: fallbackArtistName,
-            showsReleaseYear: !isFromLibrarySection || showsAlbumReleaseYearForLibrarySection
+            showsReleaseYear: !isFromLibrarySection || showsAlbumReleaseYearForLibrarySection,
+            isSimilar: isSimilar
         )
         let size: CGFloat = isGrid ? 160 : (isVideo ? 164 * 16 / 9 : 164)
         let aspectRatio = isGrid
@@ -1505,10 +1547,15 @@ struct MuzzaMediaSectionView: View {
     }
 }
 
+private extension MuzzaLiveItem {
+    var mediaIdentity: String { "\(kind):\(id)" }
+}
+
 private func displayItem(
     _ item: MuzzaLiveItem,
     fallbackArtistName: String?,
-    showsReleaseYear: Bool
+    showsReleaseYear: Bool,
+    isSimilar: Bool
 ) -> MuzzaLiveItem {
     guard item.kind == "album" else { return item }
     let releaseYear: String? = {
@@ -1521,6 +1568,14 @@ private func displayItem(
         return item.year.map(String.init)
     }()
     if let releaseYear { return item.withSubtitle(releaseYear) }
+    let subtitle = item.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    if isSimilar, item.hasGenericSubtitle || subtitle.isEmpty {
+        let artists = item.artists?.isEmpty == false ? item.artists : item.album?.artists
+        let names = artists?.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty } ?? []
+        let fallback = subtitle.isEmpty ? "Album" : subtitle
+        return item.withSubtitle(names.isEmpty ? fallback : names.joined(separator: ", "))
+    }
     if item.hasGenericSubtitle, let fallbackArtistName, !fallbackArtistName.isEmpty {
         return item.withSubtitle(fallbackArtistName)
     }
@@ -1864,6 +1919,7 @@ private struct MuzzaHomeExtraCard: View {
                         }
                     }
                 )
+                .modifier(MuzzaTrackQueueSwipe(playback: playback, item: song, isEnabled: true))
                 .id(song.id)
                 .padding(.vertical, 4)
             }

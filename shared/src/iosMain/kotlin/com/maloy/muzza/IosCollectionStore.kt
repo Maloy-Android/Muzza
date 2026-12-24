@@ -160,8 +160,10 @@ internal class IosCollectionStore(private val driver: SqlDriver) {
 
     fun needsCompleteRefresh(key: IosCollectionKey, page: IosBridgeResponse): Boolean {
         val saved = header(encodedKey(key)) ?: return false
-        return page.continuation != null && saved.itemCount > 0 &&
-            (saved.response.continuation == null || saved.itemCount > page.items.size)
+        val hasSavedContent = saved.itemCount > 0 ||
+            (key.kind == "artistItems" && saved.sectionCount > 0)
+        return key.kind in setOf("album", "playlist", "artistItems") &&
+            page.continuation != null && hasSavedContent
     }
 
     // Returns the first inserted item position, or null if this continuation was already consumed.

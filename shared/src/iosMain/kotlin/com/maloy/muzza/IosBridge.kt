@@ -1133,7 +1133,7 @@ fun fetchIosCollection(
 ) = iosRequest(completion) {
     require(id.isNotBlank()) { "Missing collection identifier." }
     val useLogin = !YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse
-    val cacheKey = if (kind in setOf("album", "artist", "playlist")) {
+    val cacheKey = if (kind in setOf("album", "artist", "playlist", "artistItems")) {
         iosCollectionKey(kind, id, params)
     } else if (kind == "playlistRelated" && continuation != null) {
         iosCollectionKey("playlist", id, null)
@@ -1273,7 +1273,7 @@ fun fetchIosCollection(
         }
         else -> throw IllegalArgumentException("Unsupported collection type.")
     }
-    if (cacheKey != null && continuation == null && kind in setOf("album", "playlist") &&
+    if (cacheKey != null && continuation == null && kind in setOf("album", "playlist", "artistItems") &&
         result.continuation != null && withIosDatabase { iosCollectionStore.needsCompleteRefresh(cacheKey, result) }
     ) {
         val items = result.items.toMutableList()
@@ -1296,11 +1296,27 @@ fun fetchIosCollection(
                     )
                 }
                 next = page.continuation
-            } else {
+            } else if (kind == "playlist") {
                 val page = YouTube.playlistContinuation(next, setLogin = useLogin).getOrThrow()
                 items += page.songs.iosItems(hideExplicit = false).map { it.copy(playlistId = cacheKey.id) }
                 page.similarPlaylists.iosItems(hideExplicit = false).takeIf { it.isNotEmpty() }?.let {
                     sections += IosMediaSection("Similar playlists", it)
+                }
+                next = page.continuation
+            } else {
+                val page = YouTube.artistItemsContinuation(next).getOrThrow()
+                val pageItems = page.items.iosItems(hideExplicit = false)
+                if (pageItems.all { it.kind == "song" }) {
+                    items += pageItems
+                } else if (pageItems.isNotEmpty()) {
+                    if (sections.isEmpty()) {
+                        sections += IosMediaSection(page.title.ifBlank { "More" }, pageItems)
+                    } else {
+                        val lastIndex = sections.lastIndex
+                        sections[lastIndex] = sections[lastIndex].copy(
+                            items = sections[lastIndex].items + pageItems
+                        )
+                    }
                 }
                 next = page.continuation
             }

@@ -597,7 +597,6 @@ private struct MuzzaSearchItemRow: View {
                 item: item, playback: playback, queue: queue, queueIndex: queueIndex,
                 queueTitle: queueTitle, onPlay: play
             )
-            .modifier(MuzzaTrackQueueSwipe(playback: playback, item: item, isEnabled: true))
         } else {
             HStack(spacing: 8) {
                 NavigationLink(value: MuzzaCollectionRoute(item: item)) {

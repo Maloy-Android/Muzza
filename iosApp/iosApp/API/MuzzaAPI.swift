@@ -34,6 +34,10 @@ struct MuzzaLiveItem: Codable, Identifiable, Hashable {
 }
 
 extension MuzzaLiveItem {
+    var mediaIdentity: MuzzaMediaIdentity {
+        MuzzaMediaRules.mediaIdentity(kind: kind, id: id, params: params)
+    }
+
     func withSubtitle(_ subtitle: String) -> MuzzaLiveItem {
         MuzzaLiveItem(
             id: id, title: title, subtitle: subtitle, thumbnail: thumbnail, kind: kind, params: params,

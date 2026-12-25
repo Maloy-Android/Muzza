@@ -163,6 +163,7 @@ struct MuzzaPlayerView: View {
     @State private var artworkSwipeOffset: CGFloat = 0
     @State private var artworkSwipePreview: MuzzaLiveItem?
     @State private var artworkPreviewIsPrevious = false
+    @State private var artworkSwipeTask: Task<Void, Never>?
 
     init(playback: MuzzaPlayback) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -188,10 +189,14 @@ struct MuzzaPlayerView: View {
                         }
                         if let item = playback.current {
                             let artworkSize = max(0, min(geometry.size.width - 48, 420))
+                            let dragPreview = artworkDragX == 0 ? nil : adjacentArtwork(for: artworkDragX)
+                            let preview = artworkSwipePreview ?? dragPreview
+                            let previewIsPrevious = artworkSwipePreview == nil
+                                ? artworkDragX > 0 : artworkPreviewIsPrevious
                             Group {
-                                if let preview = artworkSwipePreview {
+                                if let preview {
                                     HStack(spacing: 0) {
-                                        if artworkPreviewIsPrevious {
+                                        if previewIsPrevious {
                                             MuzzaArtwork(item: preview, size: artworkSize)
                                             MuzzaArtwork(item: item, size: artworkSize)
                                         } else {
@@ -199,9 +204,11 @@ struct MuzzaPlayerView: View {
                                             MuzzaArtwork(item: preview, size: artworkSize)
                                         }
                                     }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .frame(width: artworkSize, alignment: .leading)
                                     .offset(
-                                        x: (artworkPreviewIsPrevious ? -artworkSize : 0)
-                                            + artworkSwipeOffset + artworkDragX * 0.35
+                                        x: (previewIsPrevious ? -artworkSize : 0)
+                                            + (artworkSwipePreview == nil ? artworkDragX * 0.35 : artworkSwipeOffset)
                                     )
                                 } else {
                                     MuzzaArtwork(item: item, size: artworkSize)
@@ -214,45 +221,45 @@ struct MuzzaPlayerView: View {
                                 .simultaneousGesture(
                                     DragGesture(minimumDistance: 28)
                                         .updating($artworkDragX) { value, state, _ in
-                                            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                                            guard artworkSwipeTask == nil,
+                                                  abs(value.translation.width) > abs(value.translation.height) else { return }
                                             state = value.translation.width
-                                        }
-                                        .onChanged { value in
-                                            guard abs(value.translation.width) > abs(value.translation.height) else {
-                                                artworkSwipePreview = nil
-                                                artworkSwipeOffset = 0
-                                                return
-                                            }
-                                            artworkSwipePreview = adjacentArtwork(for: value.translation.width)
-                                            artworkPreviewIsPrevious = value.translation.width > 0
                                         }
                                         .onEnded { value in
                                             let horizontal = value.translation.width
-                                            guard abs(horizontal) > 60,
+                                            guard artworkSwipeTask == nil,
+                                                  abs(horizontal) > 60,
                                                   abs(horizontal) > abs(value.translation.height),
-                                                  artworkSwipePreview != nil else {
-                                                artworkSwipePreview = nil
-                                                withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
-                                                    artworkSwipeOffset = 0
-                                                }
-                                                return
-                                            }
+                                                  let preview = adjacentArtwork(for: horizontal) else { return }
                                             let direction: CGFloat = horizontal < 0 ? -1 : 1
+                                            let initialIndex = playback.queueIndex
+                                            let initialID = item.id
+                                            var transaction = Transaction()
+                                            transaction.disablesAnimations = true
+                                            withTransaction(transaction) {
+                                                artworkSwipePreview = preview
+                                                artworkPreviewIsPrevious = direction > 0
+                                                artworkSwipeOffset = horizontal * 0.35
+                                            }
                                             withAnimation(.easeOut(duration: 0.18)) {
                                                 artworkSwipeOffset = direction * artworkSize
                                             }
-                                            Task { @MainActor in
-                                                try? await Task.sleep(nanoseconds: 180_000_000)
-                                                let transaction = Transaction(animation: nil)
-                                                withTransaction(transaction) {
+                                            artworkSwipeTask = Task { @MainActor in
+                                                do {
+                                                    try await Task.sleep(nanoseconds: 180_000_000)
+                                                } catch {
+                                                    return
+                                                }
+                                                if playback.queueIndex == initialIndex,
+                                                   playback.current?.id == initialID,
+                                                   adjacentArtwork(for: horizontal)?.id == preview.id {
                                                     if direction < 0 {
                                                         if playback.canAdvance { playback.next() }
                                                     } else {
                                                         playback.previous()
                                                     }
-                                                    artworkSwipePreview = nil
-                                                    artworkSwipeOffset = 0
                                                 }
+                                                resetArtworkSwipe()
                                             }
                                         }
                                 )
@@ -487,6 +494,16 @@ struct MuzzaPlayerView: View {
         .fullScreenCover(isPresented: $showPlayerMenu) {
             MuzzaCurrentPlayerActionsView(playback: playback).muzzaTint()
         }
+        .onChange(of: playback.queueIndex) { _ in resetArtworkSwipe() }
+        .onChange(of: playback.current?.id) { _ in resetArtworkSwipe() }
+        .onDisappear { resetArtworkSwipe() }
+    }
+
+    private func resetArtworkSwipe() {
+        artworkSwipeTask?.cancel()
+        artworkSwipeTask = nil
+        artworkSwipePreview = nil
+        artworkSwipeOffset = 0
     }
 
     private func timeText(_ value: Double) -> String {

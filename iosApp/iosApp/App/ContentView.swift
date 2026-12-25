@@ -738,16 +738,12 @@ private struct MuzzaHomeView: View {
         var indicesByIdentity: [String: Int] = [:]
         for section in existing + incoming {
             let key = section.stableIdentity
-            var seenItems = Set<String>()
-            let uniqueItems = section.items.filter {
-                seenItems.insert("\($0.kind):\($0.id)").inserted
-            }
+            var seenItems = Set<MuzzaMediaIdentity>()
+            let uniqueItems = section.items.filter { seenItems.insert($0.mediaIdentity).inserted }
             if let index = indicesByIdentity[key] {
                 let current = merged[index]
-                seenItems = Set(current.items.map { "\($0.kind):\($0.id)" })
-                let newItems = uniqueItems.filter {
-                    seenItems.insert("\($0.kind):\($0.id)").inserted
-                }
+                seenItems = Set(current.items.map(\.mediaIdentity))
+                let newItems = uniqueItems.filter { seenItems.insert($0.mediaIdentity).inserted }
                 merged[index] = MuzzaLiveSection(
                     title: current.title,
                     items: current.items + newItems,
@@ -801,7 +797,7 @@ private struct MuzzaExploreView: View {
                 // Not lazy: with only a few sections, LazyVStack cell teardown on
                 // navigation push/pop can leave sections collapsed to a single item.
                 VStack(alignment: .leading, spacing: 26) {
-                    ForEach(sections, id: \.stableIdentity) { section in
+                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                         MuzzaMediaSectionView(
                             section: section,
                             playback: playback,

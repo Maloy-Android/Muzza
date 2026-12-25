@@ -5,7 +5,38 @@ enum MuzzaAudioPreparationPurpose: Equatable {
     case prefetch
 }
 
+struct MuzzaMediaIdentity: Hashable {
+    let kind: String
+    let id: String
+    let params: String?
+}
+
 enum MuzzaMediaRules {
+    static func mediaIdentity(kind: String, id: String, params: String?) -> MuzzaMediaIdentity {
+        MuzzaMediaIdentity(kind: kind, id: id, params: kind == "genre" ? params : nil)
+    }
+
+    static func uniqueMediaItems<Item>(
+        _ items: [Item],
+        identity: (Item) -> MuzzaMediaIdentity
+    ) -> [Item] {
+        var seen = Set<MuzzaMediaIdentity>()
+        return items.filter { seen.insert(identity($0)).inserted }
+    }
+
+    static func showsCollectionSectionTitles(kind: String, resourceID: String) -> Bool {
+        switch kind {
+        case "moodAndGenres":
+            return true
+        case "genre":
+            return !["FEmusic_new_releases_videos", "FEmusic_new_releases_albums"].contains(resourceID)
+        case "browse", "youtubeBrowse", "newReleases", "artistItems":
+            return false
+        default:
+            return true
+        }
+    }
+
     static func isRepeatedAlbumTrack(
         firstTitle: String,
         firstArtists: [String],

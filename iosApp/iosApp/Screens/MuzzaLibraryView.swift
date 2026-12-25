@@ -880,7 +880,6 @@ private struct MuzzaLibraryCategoryView: View {
                 item: item, playback: playback, queue: queue, queueIndex: index,
                 queueTitle: category.rawValue
             )
-            .modifier(MuzzaTrackQueueSwipe(playback: playback, item: item, isEnabled: !isSelecting))
         }
     }
 
@@ -1547,7 +1546,6 @@ private struct MuzzaListeningStatsView: View {
                         compact: true,
                         subtitleOverride: "\(playCountText(entry.count)) • \(entry.item.subtitle)"
                     )
-                    .modifier(MuzzaTrackQueueSwipe(playback: playback, item: entry.item, isEnabled: true))
                 }
             }
         }
@@ -1830,19 +1828,20 @@ struct MuzzaCollectionView: View {
                         onPlaylistChange: { songs = visible($0) },
                         trackNumber: route.kind == "album" ? index + 1 : nil
                     )
-                    .modifier(MuzzaTrackQueueSwipe(playback: playback, item: song, isEnabled: true))
                 }
                 if supportsPlaylistSearch && !songs.isEmpty && visibleSongIndices.isEmpty {
                     MuzzaEmptyView(symbol: "magnifyingglass", message: "No matching songs.")
                 }
                 if !isSearchingPlaylist {
-                    ForEach(sections, id: \.stableIdentity) { section in
+                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                         MuzzaMediaSectionView(
                             section: section,
                             playback: playback,
                             layout: isNewClips ? .list : (usesVerticalGrid ? .grid : .horizontal),
                             mediaAspectRatio: isNewClips ? 16.0 / 9.0 : 1,
-                            showsTitle: ["browse", "moodAndGenres"].contains(route.kind),
+                            showsTitle: MuzzaMediaRules.showsCollectionSectionTitles(
+                                kind: route.kind, resourceID: route.resourceID
+                            ),
                             showsSeeAll: !isBrowsePage,
                             hidesArtistNavigation: route.kind == "artist",
                             usesSongGrid: route.kind == "artist"
@@ -2444,8 +2443,7 @@ struct MuzzaCollectionView: View {
     }
 
     private func uniqueItems(_ items: [MuzzaLiveItem]) -> [MuzzaLiveItem] {
-        var seen = Set<String>()
-        return items.filter { seen.insert("\($0.kind):\($0.id)").inserted }
+        MuzzaMediaRules.uniqueMediaItems(items, identity: \.mediaIdentity)
     }
 
     private func albumTracks(_ items: [MuzzaLiveItem]) -> [MuzzaLiveItem] {
@@ -2479,10 +2477,9 @@ struct MuzzaCollectionView: View {
                     && $0.moreItem?.id == oldSection.moreItem?.id
             }) {
                 let current = merged[index]
-                var seen = Set<String>()
-                let items = (current.items + oldSection.items).filter {
-                    seen.insert("\($0.kind):\($0.id)").inserted
-                }
+                let items = MuzzaMediaRules.uniqueMediaItems(
+                    current.items + oldSection.items, identity: \.mediaIdentity
+                )
                 merged[index] = MuzzaLiveSection(
                     title: current.title,
                     items: items,

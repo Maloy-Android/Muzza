@@ -559,41 +559,6 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
     }
 }
 
-struct MuzzaTrackQueueSwipe: ViewModifier {
-    @ObservedObject var playback: MuzzaPlayback
-    let item: MuzzaLiveItem
-    let isEnabled: Bool
-    @GestureState private var horizontalOffset: CGFloat = 0
-
-    func body(content: Content) -> some View {
-        content
-            .background(horizontalOffset == 0 ? Color.clear : Color.accentColor)
-            .overlay(alignment: horizontalOffset >= 0 ? .leading : .trailing) {
-                if abs(horizontalOffset) > 8 {
-                    Image(systemName: horizontalOffset >= 0
-                          ? "text.badge.plus"
-                          : "text.line.first.and.arrowtriangle.forward")
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 20)
-                }
-            }
-            .offset(x: isEnabled ? horizontalOffset : 0)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 16)
-                    .updating($horizontalOffset) { value, state, _ in
-                        guard isEnabled, abs(value.translation.width) > abs(value.translation.height) else { return }
-                        state = min(max(value.translation.width, -120), 120)
-                    }
-                    .onEnded { value in
-                        let horizontal = value.translation.width
-                        guard isEnabled, abs(horizontal) >= 60,
-                              abs(horizontal) > abs(value.translation.height) else { return }
-                        playback.enqueue(item, playNext: horizontal < 0)
-                    }
-            )
-    }
-}
-
 // Compact 4-row horizontally paged song list used by the library and artist screens.
 struct MuzzaSongGrid: View {
     let items: [MuzzaLiveItem]
@@ -612,7 +577,6 @@ struct MuzzaSongGrid: View {
                                 queueIndex: columnIndex * 4 + offset, queueTitle: queueTitle,
                                 compact: true
                             )
-                            .modifier(MuzzaTrackQueueSwipe(playback: playback, item: item, isEnabled: true))
                             .padding(.vertical, 4)
                         }
                     }
@@ -1175,8 +1139,7 @@ struct MuzzaMediaSectionView: View {
     }
 
     private var mediaItems: [MuzzaLiveItem] {
-        var seen = Set<String>()
-        return section.items.filter { seen.insert("\($0.kind):\($0.id)").inserted }
+        MuzzaMediaRules.uniqueMediaItems(section.items, identity: \.mediaIdentity)
     }
 
     var body: some View {
@@ -1547,10 +1510,6 @@ struct MuzzaMediaSectionView: View {
     }
 }
 
-private extension MuzzaLiveItem {
-    var mediaIdentity: String { "\(kind):\(id)" }
-}
-
 private func displayItem(
     _ item: MuzzaLiveItem,
     fallbackArtistName: String?,
@@ -1919,7 +1878,6 @@ private struct MuzzaHomeExtraCard: View {
                         }
                     }
                 )
-                .modifier(MuzzaTrackQueueSwipe(playback: playback, item: song, isEnabled: true))
                 .id(song.id)
                 .padding(.vertical, 4)
             }
@@ -2345,22 +2303,7 @@ struct MuzzaSongRow: View {
                     Label("Remove from queue", systemImage: "minus.circle")
                 }
                 .tint(.red)
-            } else {
-                Button {
-                    playback.enqueue(item, playNext: false)
-                } label: {
-                    Label("Add to queue", systemImage: "text.badge.plus")
-                }
-                .tint(.accentColor)
             }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button {
-                playback.enqueue(item, playNext: true)
-            } label: {
-                Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
-            }
-            .tint(.accentColor)
         }
         .confirmationDialog("This song is already in the playlist.", isPresented: $showDuplicate, titleVisibility: .visible) {
             if let target = duplicatePlaylist {

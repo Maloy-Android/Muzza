@@ -166,6 +166,36 @@ func testQueueRules() {
 }
 
 func testMediaRules() {
+    let genres = [
+        MuzzaMediaRules.mediaIdentity(kind: "genre", id: "shared", params: "rock"),
+        MuzzaMediaRules.mediaIdentity(kind: "genre", id: "shared", params: "jazz"),
+        MuzzaMediaRules.mediaIdentity(kind: "genre", id: "shared", params: "rock")
+    ]
+    expect(
+        MuzzaMediaRules.uniqueMediaItems(genres, identity: { $0 }) == Array(genres.prefix(2)),
+        "genres sharing a browse ID retain distinct parameters and remove exact duplicates"
+    )
+    expect(
+        MuzzaMediaRules.mediaIdentity(kind: "song", id: "one", params: "a")
+            == MuzzaMediaRules.mediaIdentity(kind: "song", id: "one", params: "b"),
+        "song deduplication remains based on song identity"
+    )
+    for kind in ["artist", "album", "playlist", "moodAndGenres", "genre"] {
+        expect(
+            MuzzaMediaRules.showsCollectionSectionTitles(kind: kind, resourceID: "mood"),
+            "\(kind) displays collection section titles"
+        )
+    }
+    for kind in ["browse", "youtubeBrowse", "newReleases", "artistItems"] {
+        expect(
+            !MuzzaMediaRules.showsCollectionSectionTitles(kind: kind, resourceID: "home"),
+            "\(kind) hides ordinary browse section titles"
+        )
+    }
+    expect(
+        !MuzzaMediaRules.showsCollectionSectionTitles(kind: "genre", resourceID: "FEmusic_new_releases_videos"),
+        "new video browse does not show mood section titles"
+    )
     let tracks = [
         ["Main artist", "Track one feature"],
         ["Main artist", "Track two feature"],

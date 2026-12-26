@@ -2759,7 +2759,7 @@ final class MuzzaPlayback: ObservableObject {
         }
         nowPlayingArtworkTask = Task {
             do {
-                let (data, _) = try await MuzzaArtworkDiskCache.imageSession.data(from: url)
+                let (data, _) = try await URLSession.shared.data(from: url)
                 guard !Task.isCancelled,
                       self.current?.id == item.id,
                       self.nowPlayingArtworkKey == key else { return }

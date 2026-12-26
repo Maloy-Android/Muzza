@@ -176,6 +176,7 @@
 "Audio cache" = "Кэш аудио";
 "Artwork cache" = "Кэш обложек";
 "Artwork disk cache limit" = "Лимит кэша обложек на диске";
+"Unlimited" = "Без ограничений";
 "Cached artwork size" = "Размер кэша обложек";
 "Clear cached artwork" = "Очистить кэш обложек";
 "Clear cached artwork?" = "Очистить кэш обложек?";

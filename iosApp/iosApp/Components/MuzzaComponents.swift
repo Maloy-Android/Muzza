@@ -671,11 +671,7 @@ struct MuzzaArtwork: View {
     @State private var displayedRequest: ArtworkRequest?
     @State private var localImage: UIImage?
     @State private var localImageID: String?
-    private static let imageCache: NSCache<NSURL, UIImage> = {
-        let cache = NSCache<NSURL, UIImage>()
-        cache.totalCostLimit = 64 * 1024 * 1024
-        return cache
-    }()
+    private static let imageCache = NSCache<NSURL, UIImage>()
 
     static func clearMemoryCache() {
         imageCache.removeAllObjects()
@@ -747,33 +743,16 @@ struct MuzzaArtwork: View {
         let key = url as NSURL
         if let cached = Self.imageCache.object(forKey: key) {
             modelImage = cached
+        } else if let data = MuzzaArtworkDiskCache.shared.read(url), let image = UIImage(data: data) {
+            Self.imageCache.setObject(image, forKey: key)
+            modelImage = image
         } else {
             isLoadingImage = true
-            let data = await Task.detached(priority: .utility) {
-                MuzzaArtworkDiskCache.shared.read(url)
-            }.value
-            guard !Task.isCancelled, displayedRequest == request else { return }
-            if let data, let image = UIImage(data: data) {
-                Self.cache(image, for: key)
-                modelImage = image
-            } else {
-                await loadImage(from: url, cacheKey: key, request: request)
-            }
+            await loadImage(from: url, cacheKey: key, request: request)
             if !Task.isCancelled, displayedRequest == request {
                 isLoadingImage = false
             }
         }
-    }
-
-    private static func cache(_ image: UIImage, for key: NSURL) {
-        let cost: Int
-        if let cgImage = image.cgImage {
-            let (bytes, overflow) = cgImage.bytesPerRow.multipliedReportingOverflow(by: cgImage.height)
-            cost = overflow ? Int.max : bytes
-        } else {
-            cost = 64 * 1024 * 1024
-        }
-        imageCache.setObject(image, forKey: key, cost: cost)
     }
 
     @MainActor
@@ -782,16 +761,14 @@ struct MuzzaArtwork: View {
             var urlRequest = URLRequest(url: url)
             urlRequest.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
             urlRequest.setValue("image/avif,image/webp,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-            let (data, response) = try await MuzzaArtworkDiskCache.imageSession.data(for: urlRequest)
+            let (data, response) = try await URLSession.shared.data(for: urlRequest)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 throw MuzzaAPIError.requestFailed("The artwork image could not be loaded.")
             }
             guard !Task.isCancelled, displayedRequest == request, let image = UIImage(data: data) else { return }
-            Self.cache(image, for: cacheKey)
+            Self.imageCache.setObject(image, forKey: cacheKey)
+            MuzzaArtworkDiskCache.shared.write(data, for: url)
             modelImage = image
-            Task.detached(priority: .utility) {
-                MuzzaArtworkDiskCache.shared.write(data, for: url)
-            }
         } catch {
             if !Task.isCancelled, displayedRequest == request { modelImage = nil }
         }

@@ -753,7 +753,7 @@ private struct MuzzaArtworkCacheSettingsSection: View {
         case clear
     }
 
-    @State private var limitMB = 250
+    @State private var limitMB = -1
     @State private var sizeBytes: Int64?
     @State private var isBusy = false
     @State private var showClearConfirmation = false
@@ -766,6 +766,7 @@ private struct MuzzaArtworkCacheSettingsSection: View {
                 set: { value in Task { await update(.setLimit(value)) } }
             )) {
                 Text("Off").tag(0)
+                Text("Unlimited").tag(-1)
                 Text("100 MB").tag(100)
                 Text("250 MB").tag(250)
                 Text("500 MB").tag(500)
@@ -816,9 +817,10 @@ private struct MuzzaArtworkCacheSettingsSection: View {
                 let cache = MuzzaArtworkDiskCache.shared
                 switch action {
                 case .refresh:
-                    try cache.setLimitBytes(cache.limitBytes)
+                    break
                 case .setLimit(let megabytes):
-                    try cache.setLimitBytes(Int64(megabytes) * 1024 * 1024)
+                    let limit = megabytes < 0 ? Int64.max : Int64(megabytes) * 1024 * 1024
+                    try cache.setLimitBytes(limit)
                 case .clear:
                     try cache.clear()
                 }
@@ -828,7 +830,7 @@ private struct MuzzaArtworkCacheSettingsSection: View {
                 MuzzaArtwork.clearMemoryCache()
                 MuzzaPlayback.clearNowPlayingArtworkCache()
             }
-            limitMB = Int(limit / (1024 * 1024))
+            limitMB = limit == Int64.max ? -1 : Int(limit / (1024 * 1024))
             sizeBytes = size
         } catch {
             sizeBytes = nil

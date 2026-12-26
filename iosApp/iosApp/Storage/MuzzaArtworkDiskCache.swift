@@ -5,19 +5,13 @@ final class MuzzaArtworkDiskCache {
 
     private static let lock = NSLock()
     static let limitKey = "muzza.artworkCacheLimitBytes"
-    private static let defaultLimit: Int64 = 250 * 1024 * 1024
+    private static let defaultLimit = Int64.max
     private let defaults: UserDefaults
     private let files = FileManager.default
 
     static let shared = MuzzaArtworkDiskCache(directory: FileManager.default.urls(
         for: .cachesDirectory, in: .userDomainMask
     )[0].appendingPathComponent("Artwork", isDirectory: true))
-
-    static let imageSession: URLSession = {
-        let configuration = URLSessionConfiguration.default
-        configuration.urlCache = nil
-        return URLSession(configuration: configuration)
-    }()
 
     init(directory: URL, defaults: UserDefaults = .standard) {
         self.directory = directory
@@ -112,6 +106,7 @@ final class MuzzaArtworkDiskCache {
     }
 
     private func trim(to limit: Int64) throws {
+        guard limit != Int64.max else { return }
         let sorted = try entries().sorted {
             $0.modified == $1.modified ? $0.url.lastPathComponent < $1.url.lastPathComponent : $0.modified < $1.modified
         }

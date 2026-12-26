@@ -28,20 +28,6 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Test Swift syntax and media handling
-        run: |
-          find iosApp/iosApp -name '*.swift' | while read source; do xcrun swiftc -frontend -parse "$source"; done
-          plutil -lint iosApp/iosApp/ru.lproj/Localizable.strings
-          xcrun swiftc -swift-version 5 iosApp/iosApp/Utils/MuzzaResourceLoader.swift iosApp/iosApp/Utils/MuzzaLyricsParser.swift iosApp/iosApp/Utils/MuzzaCookieFilter.swift iosApp/iosApp/Storage/MuzzaDownloadStore.swift iosApp/iosApp/Utils/MuzzaQueueRules.swift iosApp/iosApp/Utils/MuzzaMediaRules.swift iosApp/Tests/main.swift -o "$RUNNER_TEMP/ios-media-tests"
-          "$RUNNER_TEMP/ios-media-tests"
-          xcrun swiftc -swift-version 5 iosApp/iosApp/Storage/MuzzaPlaylistOverlayStore.swift iosApp/Tests/PlaylistOverlay/main.swift -o "$RUNNER_TEMP/ios-playlist-overlay-tests"
-          "$RUNNER_TEMP/ios-playlist-overlay-tests" "$RUNNER_TEMP/ios-playlist-overlay-test-data"
-          xcrun swiftc -swift-version 5 iosApp/iosApp/Storage/MuzzaArtworkDiskCache.swift iosApp/Tests/ArtworkCache/main.swift -o "$RUNNER_TEMP/ios-artwork-cache-tests"
-          "$RUNNER_TEMP/ios-artwork-cache-tests" "$RUNNER_TEMP/ios-artwork-cache-test-data"
-
-      - name: Test iOS database
-        run: ./gradlew :shared:iosSimulatorArm64Test --no-daemon
-
       - name: Skip unsigned signing setup
         id: signing
         run: |

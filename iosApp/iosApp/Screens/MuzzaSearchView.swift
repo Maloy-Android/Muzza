@@ -65,7 +65,6 @@ struct MuzzaSearchView: View {
                                 retrySuggestions()
                             }
                         }
-                        .muzzaConfirmation(request: $confirmation)
                     }
                     .padding(16)
                     .padding(.bottom, 24)
@@ -73,6 +72,7 @@ struct MuzzaSearchView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
             .modifier(MuzzaPageBackground())
+            .muzzaConfirmation(request: $confirmation)
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)

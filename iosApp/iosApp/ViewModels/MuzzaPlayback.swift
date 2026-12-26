@@ -236,9 +236,6 @@ final class MuzzaPlayback: ObservableObject {
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private static let nowPlayingArtworkCache = NSCache<NSString, UIImage>()
 
-    static func clearNowPlayingArtworkCache() {
-        nowPlayingArtworkCache.removeAllObjects()
-    }
     private static let playEventsKey = "muzza.playEvents"
     private static let recentPlayedAtKey = "muzza.recentPlayedAt"
     private var nowPlayingArtworkTask: Task<Void, Never>?
@@ -733,7 +730,6 @@ final class MuzzaPlayback: ObservableObject {
             "muzza.audioQuality", "muzza.normalizeAudio", "muzza.skipSilence",
             "muzza.autoplay", "muzza.autoplayBluetooth", "muzza.autoSkipError", "muzza.pauseListenHistory",
             "muzza.pauseSearchHistory", "muzza.cacheMemoryMB", "muzza.cacheDiskMB",
-            MuzzaArtworkDiskCache.limitKey,
             "muzza.syncLikes", "muzza.shuffle", "muzza.playbackRate", "muzza.repeatMode",
             "muzza.librarySort"
         ]

@@ -40,7 +40,6 @@
 "Remove all searches from your history?" = "Удалить все поисковые запросы из истории?";
 "Delete search?" = "Удалить запрос?";
 "Remove “%@” from your search history?" = "Удалить «%@» из истории поиска?";
-"Custom playlist covers and downloaded songs will be kept." = "Пользовательские обложки плейлистов и загруженные треки сохранятся.";
 "Tap to recognize a song" = "Нажмите, чтобы распознать песню";
 "Recently recognized" = "Недавно распознанные";
 "Clear recognized songs?" = "Очистить список распознанных песен?";
@@ -239,14 +238,7 @@
 "Storage" = "Хранилище";
 "Privacy" = "Конфиденциальность";
 "Audio cache" = "Кэш аудио";
-"Artwork cache" = "Кэш обложек";
-"Artwork disk cache limit" = "Лимит кэша обложек на диске";
 "Unlimited" = "Без ограничений";
-"Cached artwork size" = "Размер кэша обложек";
-"Clear cached artwork" = "Очистить кэш обложек";
-"Clear cached artwork?" = "Очистить кэш обложек?";
-"Artwork cache error" = "Ошибка кэша обложек";
-"Only cached artwork is removed. Custom playlist covers and downloaded songs are kept. Artwork may be cached again as you browse." = "Удаляются только кэшированные обложки. Пользовательские обложки плейлистов и загруженные треки сохраняются. При просмотре обложки могут снова кэшироваться.";
 "Cached songs limit" = "Лимит кэша треков";
 "Cached songs" = "Кэшированные треки";
 "Cached audio size" = "Размер кэшированных файлов";

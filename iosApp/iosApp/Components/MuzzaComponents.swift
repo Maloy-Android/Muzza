@@ -725,57 +725,6 @@ struct MuzzaSongGrid: View {
     }
 }
 
-private final class MuzzaLocalArtworkMemoryCache {
-    static let shared = MuzzaLocalArtworkMemoryCache()
-    private let images = NSCache<NSString, UIImage>()
-    private let lock = NSLock()
-    private var revisions: [String: UInt64] = [:]
-    private var observer: NSObjectProtocol?
-
-    private init() {
-        images.totalCostLimit = 64 * 1024 * 1024
-        images.countLimit = 128
-        observer = NotificationCenter.default.addObserver(
-            forName: MuzzaLocalPlaylistArtworkStore.didChange, object: nil, queue: nil
-        ) { [weak self] notification in
-            guard let self, let id = notification.object as? String else { return }
-            self.lock.lock()
-            self.revisions[id, default: 0] &+= 1
-            self.images.removeObject(forKey: id as NSString)
-            self.lock.unlock()
-        }
-    }
-
-    func image(for id: String) -> UIImage? {
-        lock.lock()
-        defer { lock.unlock() }
-        return images.object(forKey: id as NSString)
-    }
-
-    func revision(for id: String) -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        return revisions[id, default: 0]
-    }
-
-    func store(_ image: UIImage?, for id: String, revision: UInt64) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard revisions[id, default: 0] == revision else { return false }
-        if let image {
-            let cost: Int
-            if let cgImage = image.cgImage {
-                let result = cgImage.bytesPerRow.multipliedReportingOverflow(by: cgImage.height)
-                cost = result.overflow ? 0 : result.partialValue
-            } else {
-                cost = 0
-            }
-            images.setObject(image, forKey: id as NSString, cost: cost)
-        }
-        return true
-    }
-}
-
 struct MuzzaArtwork: View {
     let item: MuzzaLiveItem
     let size: CGFloat
@@ -785,81 +734,26 @@ struct MuzzaArtwork: View {
     @State private var displayedRequest: ArtworkRequest?
     @State private var localImage: UIImage?
     @State private var localImageID: String?
-    @State private var localArtworkRevision = 0
-    private static let imageCache: NSCache<NSURL, UIImage> = {
-        let cache = NSCache<NSURL, UIImage>()
-        cache.totalCostLimit = 64 * 1024 * 1024
-        cache.countLimit = 128
-        return cache
-    }()
-
-    private struct InFlightArtwork {
-        let id: UUID
-        let generation: UInt64
-        let task: Task<UIImage?, Never>
-    }
-
-    @MainActor private static var inFlight: [URL: InFlightArtwork] = [:]
-
-    @MainActor
-    static func clearMemoryCache() {
-        imageCache.removeAllObjects()
-        let generation = MuzzaArtworkDiskCache.shared.generation
-        let stale = inFlight.filter { $0.value.generation != generation }
-        for (url, entry) in stale {
-            entry.task.cancel()
-            inFlight[url] = nil
-        }
-    }
-
-    private static func cache(_ image: UIImage, for key: NSURL) {
-        let cost: Int
-        if let cgImage = image.cgImage {
-            let (value, overflow) = cgImage.bytesPerRow.multipliedReportingOverflow(by: cgImage.height)
-            cost = overflow ? 0 : value
-        } else {
-            cost = 0
-        }
-        imageCache.setObject(image, forKey: key, cost: cost)
-    }
+    private static let imageCache = NSCache<NSURL, UIImage>()
 
     private struct ArtworkRequest: Hashable {
-        let url: URL?
-    }
-
-    private struct LocalArtworkRequest: Hashable {
-        let playlistID: String?
-        let revision: Int
+        let id: String
+        let kind: String
+        let thumbnail: String
     }
 
     private var artworkRequest: ArtworkRequest {
-        var rawURL = item.thumbnail.hasPrefix("//") ? "https:\(item.thumbnail)" : item.thumbnail
-        if item.kind == "artist" || item.kind == "artistBanner" {
-            rawURL = rawURL.replacingOccurrences(of: "-p-l90", with: "-l90")
-        }
-        guard var components = URLComponents(string: rawURL),
-              ["https", "http"].contains(components.scheme?.lowercased() ?? "") else {
-            return ArtworkRequest(url: nil)
-        }
-        components.scheme = "https"
-        return ArtworkRequest(url: components.url)
+        ArtworkRequest(id: item.id, kind: item.kind, thumbnail: item.thumbnail)
     }
 
     var body: some View {
         let request = artworkRequest
-        let localRequest = LocalArtworkRequest(
-            playlistID: ["localPlaylist", "playlist"].contains(item.kind) ? item.playlistArtworkKey : nil,
-            revision: localArtworkRevision
-        )
         Group {
-            if localRequest.playlistID != nil, localImageID == localRequest.playlistID, let localImage {
+            if ["localPlaylist", "playlist"].contains(request.kind),
+               localImageID == item.playlistArtworkKey, let localImage {
                 Image(uiImage: localImage).resizable().scaledToFill()
-            } else if let id = localRequest.playlistID, let image = MuzzaLocalArtworkMemoryCache.shared.image(for: id) {
-                Image(uiImage: image).resizable().scaledToFill()
             } else if displayedRequest == request, let modelImage {
                 Image(uiImage: modelImage).resizable().scaledToFill()
-            } else if let url = request.url, let image = Self.imageCache.object(forKey: url as NSURL) {
-                Image(uiImage: image).resizable().scaledToFill()
             } else if displayedRequest == request && isLoadingImage {
                 placeholder.muzzaShimmer()
             } else {
@@ -871,9 +765,6 @@ struct MuzzaArtwork: View {
         .task(id: request) {
             await loadImage(for: request)
         }
-        .task(id: localRequest) {
-            await loadLocalImage(for: localRequest)
-        }
         .onReceive(
             NotificationCenter.default.publisher(for: MuzzaLocalPlaylistArtworkStore.didChange)
                 .receive(on: DispatchQueue.main)
@@ -881,115 +772,84 @@ struct MuzzaArtwork: View {
             guard ["localPlaylist", "playlist"].contains(item.kind),
                   let playlistID = notification.object as? String,
                   playlistID == item.playlistArtworkKey else { return }
-            localArtworkRevision &+= 1
-        }
-    }
-
-    private static func artworkWork(_ work: @escaping @Sendable () -> UIImage?) async -> UIImage? {
-        let task = Task.detached(priority: .utility) { work() }
-        return await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-    }
-
-    @MainActor
-    private func loadLocalImage(for request: LocalArtworkRequest) async {
-        guard !Task.isCancelled else { return }
-        guard let playlistID = request.playlistID else {
-            localImageID = nil
-            localImage = nil
-            return
-        }
-        let cache = MuzzaLocalArtworkMemoryCache.shared
-        if let image = cache.image(for: playlistID) {
             localImageID = playlistID
-            localImage = image
-            return
+            localImage = MuzzaLocalPlaylistArtworkStore.image(for: playlistID)
         }
-        let revision = cache.revision(for: playlistID)
-        let image = await Self.artworkWork {
-            guard !Task.isCancelled,
-                  let image = MuzzaLocalPlaylistArtworkStore.image(for: playlistID) else { return nil as UIImage? }
-            return image.preparingForDisplay() ?? image
-        }
-        guard !Task.isCancelled, cache.store(image, for: playlistID, revision: revision) else { return }
-        localImageID = playlistID
-        localImage = image
     }
 
     @MainActor
     private func loadImage(for request: ArtworkRequest) async {
         guard !Task.isCancelled else { return }
-        if displayedRequest == request, modelImage != nil { return }
         displayedRequest = request
         modelImage = nil
         isLoadingImage = false
+        if ["localPlaylist", "playlist"].contains(request.kind) {
+            localImageID = item.playlistArtworkKey
+            localImage = MuzzaLocalPlaylistArtworkStore.image(for: item.playlistArtworkKey)
+        } else {
+            localImageID = nil
+            localImage = nil
+        }
 
-        guard let url = request.url else { return }
+        var rawURL = request.thumbnail.hasPrefix("//") ? "https:\(request.thumbnail)" : request.thumbnail
+        if request.kind == "artist" || request.kind == "artistBanner" {
+            rawURL = rawURL.replacingOccurrences(of: "-p-l90", with: "-l90")
+        }
+        guard var components = URLComponents(string: rawURL),
+              ["https", "http"].contains(components.scheme?.lowercased() ?? "") else { return }
+        components.scheme = "https"
+        guard let url = components.url else { return }
         let key = url as NSURL
         if let cached = Self.imageCache.object(forKey: key) {
             modelImage = cached
-            return
-        }
-        isLoadingImage = true
-        let generation = MuzzaArtworkDiskCache.shared.generation
-        let image = await Self.imageTask(for: url, generation: generation).value
-        guard !Task.isCancelled, displayedRequest == request else { return }
-        if let image, MuzzaArtworkDiskCache.shared.isCurrent(generation: generation) {
+        } else if let data = Self.readDisk(url), let image = UIImage(data: data) {
+            Self.imageCache.setObject(image, forKey: key)
             modelImage = image
+        } else {
+            isLoadingImage = true
+            await loadImage(from: url, cacheKey: key, request: request)
+            if !Task.isCancelled, displayedRequest == request {
+                isLoadingImage = false
+            }
         }
-        isLoadingImage = false
+    }
+
+    private static let diskDirectory: URL = {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Artwork", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    private static func diskURL(_ url: URL) -> URL {
+        var hash: UInt64 = 14695981039346656037
+        for byte in url.absoluteString.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
+        return diskDirectory.appendingPathComponent(String(hash, radix: 16))
+    }
+
+    private static func readDisk(_ url: URL) -> Data? { try? Data(contentsOf: diskURL(url)) }
+
+    private static func writeDisk(_ data: Data, for url: URL) {
+        try? data.write(to: diskURL(url), options: .atomic)
     }
 
     @MainActor
-    private static func imageTask(for url: URL, generation: UInt64) -> Task<UIImage?, Never> {
-        if let existing = inFlight[url] {
-            if existing.generation == generation { return existing.task }
-            existing.task.cancel()
+    private func loadImage(from url: URL, cacheKey: NSURL, request: ArtworkRequest) async {
+        do {
+            var urlRequest = URLRequest(url: url)
+            urlRequest.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+            urlRequest.setValue("image/avif,image/webp,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+            let (data, response) = try await URLSession.shared.data(for: urlRequest)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                throw MuzzaAPIError.requestFailed("The artwork image could not be loaded.")
+            }
+            guard !Task.isCancelled, displayedRequest == request, let image = UIImage(data: data) else { return }
+            Self.imageCache.setObject(image, forKey: cacheKey)
+            Self.writeDisk(data, for: url)
+            modelImage = image
+        } catch {
+            if !Task.isCancelled, displayedRequest == request { modelImage = nil }
         }
-        let id = UUID()
-        let task = Task { @MainActor () -> UIImage? in
-            defer {
-                if inFlight[url]?.id == id { inFlight[url] = nil }
-            }
-            let cached = await artworkWork {
-                guard let data = MuzzaArtworkDiskCache.shared.read(url), !Task.isCancelled,
-                      let image = UIImage(data: data) else { return nil as UIImage? }
-                return image.preparingForDisplay() ?? image
-            }
-            guard !Task.isCancelled, MuzzaArtworkDiskCache.shared.isCurrent(generation: generation) else { return nil }
-            if let cached {
-                cache(cached, for: url as NSURL)
-                return cached
-            }
-            do {
-                var urlRequest = URLRequest(url: url)
-                urlRequest.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-                urlRequest.setValue("image/avif,image/webp,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-                let (data, response) = try await URLSession.shared.data(for: urlRequest)
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                    throw MuzzaAPIError.requestFailed("The artwork image could not be loaded.")
-                }
-                guard !Task.isCancelled else { return nil }
-                let image = await artworkWork {
-                    guard !Task.isCancelled, let image = UIImage(data: data) else { return nil as UIImage? }
-                    let prepared = image.preparingForDisplay() ?? image
-                    guard !Task.isCancelled else { return nil }
-                    MuzzaArtworkDiskCache.shared.write(data, for: url, generation: generation)
-                    return prepared
-                }
-                guard !Task.isCancelled, MuzzaArtworkDiskCache.shared.isCurrent(generation: generation),
-                      let image else { return nil }
-                cache(image, for: url as NSURL)
-                return image
-            } catch {
-                return nil
-            }
-        }
-        inFlight[url] = InFlightArtwork(id: id, generation: generation, task: task)
-        return task
     }
 
     private var placeholder: some View {

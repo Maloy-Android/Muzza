@@ -2041,6 +2041,19 @@ struct MuzzaCollectionView: View {
                 size: UIScreen.main.bounds.width,
                 aspectRatio: 1.2
             )
+            .mask {
+                GeometryReader { geometry in
+                    let fadeStart = max(0, 1 - 200 / max(geometry.size.height, 1))
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: fadeStart),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            }
             Text(collection.title)
                 .font(.system(size: 32, weight: .bold))
                 .lineLimit(1)

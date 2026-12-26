@@ -278,27 +278,34 @@ struct MuzzaSongRecognitionView: View {
     @ViewBuilder
     private func artistLinks(_ song: MuzzaRecognizedSong) -> some View {
         if let artists = song.artists, !artists.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
-                        if let id = artist.id, !id.isEmpty {
-                            Button(artist.name) {
-                                navigationDestination = MuzzaCollectionRoute(id: id, kind: "artist", title: artist.name)
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            Text(artist.name)
-                        }
-                        if index < artists.count - 1 { Text(",") }
-                    }
+            ViewThatFits(in: .horizontal) {
+                artistRow(artists)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    artistRow(artists)
                 }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
             }
-            .fixedSize(horizontal: false, vertical: true)
         } else if let artist = song.artist {
             Text(artist).font(.subheadline).foregroundStyle(.secondary)
         }
+    }
+
+    private func artistRow(_ artists: [MuzzaArtistMetadata]) -> some View {
+        HStack(spacing: 4) {
+            ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
+                if let id = artist.id, !id.isEmpty {
+                    Button(artist.name) {
+                        navigationDestination = MuzzaCollectionRoute(id: id, kind: "artist", title: artist.name)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(artist.name)
+                }
+                if index < artists.count - 1 { Text(",") }
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func artwork(_ song: MuzzaRecognizedSong) -> some View {

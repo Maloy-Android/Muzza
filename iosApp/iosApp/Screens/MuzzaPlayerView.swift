@@ -695,7 +695,6 @@ private struct MuzzaQueueView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var playback: MuzzaPlayback
     @State private var confirmation: MuzzaConfirmationRequest?
-    @State private var draggedEntry: UUID?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -742,17 +741,9 @@ private struct MuzzaQueueView: View {
                                 .tint(MuzzaAccent.stored.effectiveColor)
                             }
                         }
-                        .onDrag {
-                            draggedEntry = entry.id
-                            return NSItemProvider(object: entry.id.uuidString as NSString)
-                        }
-                        .onDrop(
-                            of: [UTType.text],
-                            delegate: MuzzaQueueDropDelegate(
-                                targetID: entry.id, draggedID: $draggedEntry, playback: playback
-                            )
-                        )
+                        .onDrag { NSItemProvider() }
                     }
+                    .onMove { playback.moveQueue(from: $0, to: $1) }
                     if playback.isLoadingRadio {
                         ProgressView().frame(maxWidth: .infinity)
                     }
@@ -815,132 +806,6 @@ private struct MuzzaQueueView: View {
         .muzzaConfirmation(request: $confirmation)
     }
 
-    private struct MuzzaQueueDropDelegate: DropDelegate {
-        let targetID: UUID
-        @Binding var draggedID: UUID?
-        let playback: MuzzaPlayback
-
-        func validateDrop(info: DropInfo) -> Bool {
-            draggedID != nil
-        }
-
-        func dropEntered(info: DropInfo) {
-            guard let draggedID, draggedID != targetID else { return }
-            let entries = playback.queueEntries
-            guard let source = entries.firstIndex(where: { $0.id == draggedID }),
-                  let target = entries.firstIndex(where: { $0.id == targetID }) else { return }
-            withAnimation {
-                playback.moveQueue(from: IndexSet(integer: source), to: source < target ? target + 1 : target)
-            }
-        }
-
-        func dropUpdated(info: DropInfo) -> DropProposal? {
-            DropProposal(operation: .move)
-        }
-
-        func performDrop(info: DropInfo) -> Bool {
-            draggedID = nil
-            return true
-        }
-    }
-
-}
-
-private struct MuzzaArtworkCacheSettingsSection: View {
-    private enum Action {
-        case refresh
-        case setLimit(Int)
-        case clear
-    }
-
-    @Binding var confirmation: MuzzaConfirmationRequest?
-    @State private var limitMB = -1
-    @State private var sizeBytes: Int64?
-    @State private var isBusy = false
-    @State private var errorMessage: String?
-
-    init(confirmation: Binding<MuzzaConfirmationRequest?>) {
-        _confirmation = confirmation
-    }
-
-    var body: some View {
-        Section("Artwork cache") {
-            Picker("Artwork disk cache limit", selection: Binding(
-                get: { limitMB },
-                set: { value in Task { await update(.setLimit(value)) } }
-            )) {
-                Text("Off").tag(0)
-                Text("Unlimited").tag(-1)
-                Text("100 MB").tag(100)
-                Text("250 MB").tag(250)
-                Text("500 MB").tag(500)
-                Text("1 GB").tag(1024)
-            }
-            .disabled(isBusy || sizeBytes == nil)
-            if let sizeBytes {
-                LabeledContent(
-                    "Cached artwork size",
-                    value: ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .memory)
-                )
-            } else if isBusy {
-                ProgressView()
-            } else {
-                Button("Retry") { Task { await update(.refresh) } }
-            }
-            Button("Clear cached artwork", role: .destructive) {
-                confirmation = MuzzaConfirmationRequest(
-                    title: "Clear cached artwork?",
-                    message: Text("Custom playlist covers and downloaded songs will be kept."),
-                    confirmTitle: "Clear cached artwork"
-                ) {
-                    Task { await update(.clear) }
-                }
-            }
-            .disabled(isBusy || sizeBytes == nil)
-            Text("Only cached artwork is removed. Custom playlist covers and downloaded songs are kept. Artwork may be cached again as you browse.")
-                .font(.footnote).foregroundStyle(.secondary)
-        }
-        .task { await update(.refresh) }
-        .alert("Artwork cache error", isPresented: Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) { errorMessage = nil }
-        } message: {
-            Text(errorMessage ?? "")
-        }
-    }
-
-    @MainActor
-    private func update(_ action: Action) async {
-        guard !isBusy else { return }
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let (limit, size) = try await Task.detached(priority: .utility) {
-                let cache = MuzzaArtworkDiskCache.shared
-                switch action {
-                case .refresh:
-                    break
-                case .setLimit(let megabytes):
-                    let limit = megabytes < 0 ? Int64.max : Int64(megabytes) * 1024 * 1024
-                    try cache.setLimitBytes(limit)
-                case .clear:
-                    try cache.clear()
-                }
-                return (cache.limitBytes, try cache.sizeBytes())
-            }.value
-            if case .clear = action {
-                MuzzaArtwork.clearMemoryCache()
-                MuzzaPlayback.clearNowPlayingArtworkCache()
-            }
-            limitMB = limit == Int64.max ? -1 : Int(limit / (1024 * 1024))
-            sizeBytes = size
-        } catch {
-            sizeBytes = nil
-            errorMessage = error.localizedDescription
-        }
-    }
 }
 
 struct MuzzaSettingsView: View {
@@ -1161,7 +1026,6 @@ struct MuzzaSettingsView: View {
                         Text("This cache is separate from songs you explicitly download.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    MuzzaArtworkCacheSettingsSection(confirmation: $confirmation)
                     Section("Audio cache") {
                         Picker("Cached songs limit", selection: $audioCacheMB) {
                             Text("Off").tag(0)

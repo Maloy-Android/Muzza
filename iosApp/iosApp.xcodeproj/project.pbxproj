@@ -29,7 +29,6 @@
 		B00019 /* MuzzaPlaylistEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00021 /* MuzzaPlaylistEditorView.swift */; };
 		B00020 /* MuzzaMediaRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00022 /* MuzzaMediaRules.swift */; };
 		B00021 /* MuzzaPlaylistOverlayStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00023 /* MuzzaPlaylistOverlayStore.swift */; };
-		B00022 /* MuzzaArtworkDiskCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00024 /* MuzzaArtworkDiskCache.swift */; };
 		B00023 /* MuzzaSongRecognitionProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00025 /* MuzzaSongRecognitionProtocol.swift */; };
 		B00024 /* MuzzaSongRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00026 /* MuzzaSongRecognition.swift */; };
 		B00025 /* MuzzaSongRecognitionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00027 /* MuzzaSongRecognitionView.swift */; };
@@ -78,7 +77,6 @@
 		A00021 /* MuzzaPlaylistEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screens/MuzzaPlaylistEditorView.swift; sourceTree = "<group>"; };
 		A00022 /* MuzzaMediaRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Utils/MuzzaMediaRules.swift; sourceTree = "<group>"; };
 		A00023 /* MuzzaPlaylistOverlayStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Storage/MuzzaPlaylistOverlayStore.swift; sourceTree = "<group>"; };
-		A00024 /* MuzzaArtworkDiskCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Storage/MuzzaArtworkDiskCache.swift; sourceTree = "<group>"; };
 		A00025 /* MuzzaSongRecognitionProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Utils/MuzzaSongRecognitionProtocol.swift; sourceTree = "<group>"; };
 		A00026 /* MuzzaSongRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewModels/MuzzaSongRecognition.swift; sourceTree = "<group>"; };
 		A00027 /* MuzzaSongRecognitionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screens/MuzzaSongRecognitionView.swift; sourceTree = "<group>"; };
@@ -123,7 +121,6 @@
 				A00021,
 				A00022,
 				A00023,
-				A00024,
 				A00025,
 				A00026,
 				A00027,
@@ -212,7 +209,6 @@
 				B00019,
 				B00020,
 				B00021,
-				B00022,
 				B00023,
 				B00024,
 				B00025,

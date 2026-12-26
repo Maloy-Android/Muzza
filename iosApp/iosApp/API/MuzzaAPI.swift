@@ -126,17 +126,20 @@ struct MuzzaLiveSection: Codable {
     let items: [MuzzaLiveItem]
     let moreItem: MuzzaLiveItem?
     let sourceKey: String?
+    let watchEndpoint: MuzzaRadioEndpoint?
 
     init(
         title: String,
         items: [MuzzaLiveItem],
         moreItem: MuzzaLiveItem? = nil,
-        sourceKey: String? = nil
+        sourceKey: String? = nil,
+        watchEndpoint: MuzzaRadioEndpoint? = nil
     ) {
         self.title = title
         self.items = items
         self.moreItem = moreItem
         self.sourceKey = sourceKey
+        self.watchEndpoint = watchEndpoint
     }
 
     var stableIdentity: String {
@@ -236,15 +239,15 @@ enum MuzzaAPIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidResponse(let error):
-            return "Could not read the response: \(error.localizedDescription)"
+            return String.localizedStringWithFormat(NSLocalizedString("Could not read the response: %@", comment: ""), error.localizedDescription)
         case .requestFailed(let message):
-            return message
+            return NSLocalizedString(message, comment: "")
         case .invalidAudioURL:
-            return "YouTube did not return a valid audio URL."
+            return NSLocalizedString("YouTube did not return a valid audio URL.", comment: "")
         case .duplicateSong:
-            return "This song is already in the playlist."
+            return NSLocalizedString("This song is already in the playlist.", comment: "")
         case .playlistDuplicateCheckUnavailable:
-            return "Could not check the complete original playlist for duplicates."
+            return NSLocalizedString("Could not check the complete original playlist for duplicates.", comment: "")
         }
     }
 }
@@ -308,7 +311,7 @@ enum MuzzaAPI {
         _ route: MuzzaCollectionRoute,
         hideExplicit: Bool
     ) async throws -> MuzzaLiveResponse? {
-        guard ["album", "artist", "playlist"].contains(route.kind) else { return nil }
+        guard ["album", "artist", "playlist", "artistItems"].contains(route.kind) else { return nil }
         let response = try await request {
             IosBridgeKt.fetchIosCachedCollection(
                 kind: route.kind, id: route.resourceID, params: route.params,

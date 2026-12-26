@@ -99,6 +99,14 @@ func testArtworkCache() throws {
     expect(cache.read(first) == data, "writes resume after zero limit")
     try cache.clear()
     expect(try cache.sizeBytes() == 0, "clear removes entries")
+    let beforeClear = cache.generation
+    try cache.clear()
+    expect(!cache.isCurrent(generation: beforeClear), "clear invalidates outstanding loads")
+    cache.write(data, for: first, generation: beforeClear)
+    expect(cache.read(first) == nil, "pre-clear load cannot repopulate cache")
+    cache.write(data, for: first, generation: cache.generation)
+    expect(cache.read(first) == data, "post-clear load can populate cache")
+    try cache.clear()
     cache.write(data, for: outside)
     expect(try cache.sizeBytes() == 0, "local URL is not cached")
 

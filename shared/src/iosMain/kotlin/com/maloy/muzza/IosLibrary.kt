@@ -53,6 +53,7 @@ private fun savedIosAlbumArtists(albumID: String): List<IosArtistMetadata>? {
 
 internal fun hasSavedIosAlbumDetails(albumID: String): Boolean {
     if (iosCollectionStore.hasAlbumDetails(albumID)) return true
+    if (iosCollectionStore.albumDetailsInvalidated(albumID)) return false
     val key = IOS_ALBUM_DETAILS_KEY_PREFIX + albumID
     if (NSUserDefaults.standardUserDefaults.stringForKey(key) != "1") return false
     iosCollectionStore.markAlbumDetailsSaved(albumID)

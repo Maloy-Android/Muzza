@@ -7,9 +7,9 @@ enum MuzzaCookieError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidTarget: return "Invalid YouTube sign-in address."
-        case .invalidCookie: return "The YouTube session contains an invalid cookie."
-        case .missingSession: return "YouTube has not provided a complete sign-in session."
+        case .invalidTarget: return NSLocalizedString("Invalid YouTube sign-in address.", comment: "")
+        case .invalidCookie: return NSLocalizedString("The YouTube session contains an invalid cookie.", comment: "")
+        case .missingSession: return NSLocalizedString("YouTube has not provided a complete sign-in session.", comment: "")
         }
     }
 }

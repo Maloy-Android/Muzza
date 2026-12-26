@@ -221,7 +221,7 @@ struct ContentView: View {
         )) {
             Button("OK", role: .cancel) { playback.message = nil }
         } message: {
-            Text(playback.message ?? "")
+            Text(NSLocalizedString(playback.message ?? "", comment: ""))
         }
     }
 
@@ -359,7 +359,8 @@ private struct MuzzaHomeView: View {
                 title: section.title,
                 items: items,
                 moreItem: section.moreItem,
-                sourceKey: section.sourceKey
+                sourceKey: section.sourceKey,
+                watchEndpoint: section.watchEndpoint
             )
         }
     }
@@ -528,7 +529,8 @@ private struct MuzzaHomeView: View {
                                 title: "Forgotten favorites", items: forgottenFavoritesItems, moreItem: nil
                             ),
                             playback: playback,
-                            usesSongGrid: true
+                            usesSongGrid: true,
+                            songGridStartsRadio: true
                         )
                     }
                     if selectedParams == nil, !visibleDailyDiscoverItems.isEmpty {
@@ -775,7 +777,7 @@ private struct MuzzaHomeView: View {
             sections = mergeHomeSections(sections, response.sections)
             refreshSpeedDialItems()
             if response.continuation == token || response.continuation.map({ loadedContinuations.contains($0) }) == true {
-                pageError = "YouTube returned an invalid continuation."
+                pageError = NSLocalizedString("YouTube returned an invalid continuation.", comment: "")
                 continuation = nil
             } else {
                 continuation = response.continuation
@@ -804,7 +806,8 @@ private struct MuzzaHomeView: View {
                     title: current.title,
                     items: current.items + newItems,
                     moreItem: current.moreItem ?? section.moreItem,
-                    sourceKey: current.sourceKey ?? section.sourceKey
+                    sourceKey: current.sourceKey ?? section.sourceKey,
+                    watchEndpoint: current.watchEndpoint ?? section.watchEndpoint
                 )
             } else {
                 indicesByIdentity[key] = merged.count
@@ -812,7 +815,8 @@ private struct MuzzaHomeView: View {
                     title: section.title,
                     items: uniqueItems,
                     moreItem: section.moreItem,
-                    sourceKey: section.sourceKey
+                    sourceKey: section.sourceKey,
+                    watchEndpoint: section.watchEndpoint
                 ))
             }
         }

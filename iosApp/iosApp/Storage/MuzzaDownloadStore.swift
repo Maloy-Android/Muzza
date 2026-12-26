@@ -12,13 +12,14 @@ enum MuzzaDownloadError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidURL: return "The download URL is invalid."
-        case .invalidFilename: return "The downloaded audio has an invalid filename."
-        case .unavailableDirectory: return "The download directory is unavailable."
-        case .invalidResponse: return "The audio server did not return a complete download."
-        case .incompleteFile: return "The audio download is incomplete."
-        case .missingFile: return "The downloaded audio file is missing."
-        case .cleanupFailed(let message): return "Could not remove an invalid download: \(message)"
+        case .invalidURL: return NSLocalizedString("The download URL is invalid.", comment: "")
+        case .invalidFilename: return NSLocalizedString("The downloaded audio has an invalid filename.", comment: "")
+        case .unavailableDirectory: return NSLocalizedString("The download directory is unavailable.", comment: "")
+        case .invalidResponse: return NSLocalizedString("The audio server did not return a complete download.", comment: "")
+        case .incompleteFile: return NSLocalizedString("The audio download is incomplete.", comment: "")
+        case .missingFile: return NSLocalizedString("The downloaded audio file is missing.", comment: "")
+        case .cleanupFailed(let message):
+            return String.localizedStringWithFormat(NSLocalizedString("Could not remove an invalid download: %@", comment: ""), message)
         }
     }
 }

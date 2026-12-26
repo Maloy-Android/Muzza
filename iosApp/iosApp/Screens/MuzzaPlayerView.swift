@@ -539,13 +539,6 @@ private struct MuzzaPlayerActionsView: View {
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
-                    Toggle(
-                        "Autoplay",
-                        isOn: Binding(
-                            get: { playback.isAutoplayEnabled },
-                            set: { playback.setAutoplayEnabled($0) }
-                        )
-                    )
                     Button {
                         showSleepTimerOptions = true
                     } label: {
@@ -702,6 +695,7 @@ private struct MuzzaQueueView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var playback: MuzzaPlayback
     @State private var confirmation: MuzzaConfirmationRequest?
+    @State private var draggedEntry: UUID?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -748,6 +742,16 @@ private struct MuzzaQueueView: View {
                                 .tint(MuzzaAccent.stored.effectiveColor)
                             }
                         }
+                        .onDrag {
+                            draggedEntry = entry.id
+                            return NSItemProvider(object: entry.id.uuidString as NSString)
+                        }
+                        .onDrop(
+                            of: [UTType.text],
+                            delegate: MuzzaQueueDropDelegate(
+                                targetID: entry.id, draggedID: $draggedEntry, playback: playback
+                            )
+                        )
                     }
                     if playback.isLoadingRadio {
                         ProgressView().frame(maxWidth: .infinity)
@@ -809,6 +813,35 @@ private struct MuzzaQueueView: View {
             }
         }
         .muzzaConfirmation(request: $confirmation)
+    }
+
+    private struct MuzzaQueueDropDelegate: DropDelegate {
+        let targetID: UUID
+        @Binding var draggedID: UUID?
+        let playback: MuzzaPlayback
+
+        func validateDrop(info: DropInfo) -> Bool {
+            draggedID != nil
+        }
+
+        func dropEntered(info: DropInfo) {
+            guard let draggedID, draggedID != targetID else { return }
+            let entries = playback.queueEntries
+            guard let source = entries.firstIndex(where: { $0.id == draggedID }),
+                  let target = entries.firstIndex(where: { $0.id == targetID }) else { return }
+            withAnimation {
+                playback.moveQueue(from: IndexSet(integer: source), to: source < target ? target + 1 : target)
+            }
+        }
+
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            DropProposal(operation: .move)
+        }
+
+        func performDrop(info: DropInfo) -> Bool {
+            draggedID = nil
+            return true
+        }
     }
 
 }
@@ -925,6 +958,7 @@ struct MuzzaSettingsView: View {
     @AppStorage("muzza.audioQuality") private var audioQuality = "auto"
     @AppStorage("muzza.normalizeAudio") private var normalizeAudio = false
     @AppStorage("muzza.skipSilence") private var skipSilence = false
+    @AppStorage("muzza.autoplay") private var autoplay = true
     @AppStorage("muzza.autoplayBluetooth") private var autoplayBluetooth = false
     @AppStorage("muzza.autoSkipError") private var autoSkipError = false
     @AppStorage("muzza.pauseListenHistory") private var pauseListenHistory = false
@@ -1049,6 +1083,8 @@ struct MuzzaSettingsView: View {
                         }
                         Toggle("Normalize audio", isOn: $normalizeAudio)
                         Toggle("Skip silence", isOn: $skipSilence)
+                        Toggle("Autoplay", isOn: $autoplay)
+                            .onChange(of: autoplay) { playback.autoplayPreferenceChanged($0) }
                         Toggle("Autoplay on Bluetooth", isOn: $autoplayBluetooth)
                         Toggle("Skip playback errors", isOn: $autoSkipError)
                         Text("Quality applies to streamed songs. Normalization uses per-track loudness; silence skipping applies to downloaded and cached songs.")
@@ -1234,6 +1270,11 @@ struct MuzzaSettingsView: View {
                 Section {
                     LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
                     Link("GitHub", destination: URL(string: "https://github.com/Maloy-Android/Muzza")!)
+                    NavigationLink {
+                        MuzzaAboutView()
+                    } label: {
+                        Label("About", systemImage: "info.circle")
+                    }
                 }
             }
             .onChange(of: cacheMemoryMB) { _ in MuzzaCacheSettings.apply() }
@@ -1332,6 +1373,129 @@ struct MuzzaSettingsView: View {
         }
         .interactiveDismissDisabled(isBackupBusy)
         .muzzaConfirmation(request: $confirmation)
+    }
+
+    private struct MuzzaAboutView: View {
+        private var appIcon: UIImage? {
+            guard let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+                  let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+                  let names = primary["CFBundleIconFiles"] as? [String],
+                  let name = names.last else { return nil }
+            return UIImage(named: name)
+        }
+
+        var body: some View {
+            Form {
+                Section {
+                    VStack(spacing: 8) {
+                        Group {
+                            if let appIcon {
+                                Image(uiImage: appIcon)
+                                    .resizable()
+                                    .scaledToFit()
+                            } else {
+                                Image(systemName: "music.note")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .padding(22)
+                                    .foregroundStyle(Color.accentColor)
+                                    .background(Color.accentColor.opacity(0.12))
+                            }
+                        }
+                        .frame(width: 90, height: 90)
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .accessibilityHidden(true)
+                        Text("Muzza").font(.title2.bold())
+                        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, !version.isEmpty {
+                            Text(version).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Text("A music app for listening, discovering and collecting songs.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                }
+
+                Section {
+                    aboutLink("My Telegram channel", subtitle: "A channel about my life", icon: "person.crop.circle", url: "https://t.me/maloybegoniadev")
+                    aboutLink("Website", subtitle: "Official website", icon: "globe", url: "https://muzza.infinityfreeapp.com")
+                    aboutLink("Official channel", subtitle: "Muzza news and development", icon: "paperplane", url: "https://t.me/appmuzzaupdatesnews")
+                }
+
+                Section {
+                    DisclosureGroup {
+                        aboutLink("Boosty", subtitle: "Support Muzza development", icon: "heart", url: "https://boosty.to/maloybegonia/donate")
+                        aboutLink("T-BANK", subtitle: "Support Muzza development", icon: "creditcard", url: "https://www.tbank.ru/cf/1WDQfqCFiNn")
+                    } label: {
+                        aboutLabel("Donate", subtitle: "Support Muzza development", icon: "heart")
+                    }
+                    aboutLink("Source code", subtitle: "Explore the app's source code", icon: "chevron.left.forwardslash.chevron.right", url: "https://github.com/Maloy-Android/Muzza")
+                    aboutLink("Issues", subtitle: "Report bugs or problems", icon: "ladybug", url: "https://github.com/Maloy-Android/Muzza/issues")
+                    DisclosureGroup {
+                        aboutLink("Telegram", subtitle: "Contact the developer", icon: "paperplane", url: "https://t.me/MaloyBegonia")
+                        aboutLink("WhatsApp", subtitle: "Contact the developer", icon: "message", url: "https://wa.me/9022340312")
+                    } label: {
+                        aboutLabel("Help", subtitle: "Contact the developer", icon: "questionmark.circle")
+                    }
+                }
+
+                Section("Developer") {
+                    Link(destination: URL(string: "https://github.com/Maloy-Android")!) {
+                        HStack(spacing: 16) {
+                            AsyncImage(url: URL(string: "https://avatars.githubusercontent.com/u/177887593?s=400&u=f142ae1721c32c43c955bb53a46ab0e97e717148&v=4")) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: {
+                                Image(systemName: "person.crop.circle.fill")
+                                    .resizable()
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(width: 60, height: 60)
+                            .clipShape(Circle())
+                            .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Maloy-Android (@MaloyBegonia)")
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                Text("Beginner developer from Russia working with Java, Kotlin, Makefile, Linux, web design and ROM builds.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 8)
+                    }
+                }
+
+                Section {
+                    aboutLink("Contribute", subtitle: "Help improve Muzza", icon: "puzzlepiece.extension", url: "https://github.com/Maloy-Android/Muzza/pulls")
+                }
+            }
+            .navigationTitle("About")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
+        }
+
+        private func aboutLink(_ title: LocalizedStringKey, subtitle: LocalizedStringKey, icon: String, url: String) -> some View {
+            Link(destination: URL(string: url)!) {
+                aboutLabel(title, subtitle: subtitle, icon: icon)
+            }
+        }
+
+        private func aboutLabel(_ title: LocalizedStringKey, subtitle: LocalizedStringKey, icon: String) -> some View {
+            HStack(spacing: 16) {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 28)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline).foregroundStyle(.primary)
+                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 6)
+        }
     }
 
     private static var dateStamp: String {

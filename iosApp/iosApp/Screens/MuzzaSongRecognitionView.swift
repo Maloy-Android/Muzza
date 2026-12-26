@@ -10,6 +10,7 @@ struct MuzzaSongRecognitionView: View {
     @State private var pulse = false
     @State private var statusIndex = 0
     @State private var confirmation: MuzzaConfirmationRequest?
+    @State private var navigationDestination: MuzzaCollectionRoute?
 
     private let searchingMessages: [LocalizedStringKey] = [
         "Listening to music nearby", "Just a little longer…",
@@ -74,6 +75,9 @@ struct MuzzaSongRecognitionView: View {
                 if phase == .active { recognition.becameActive() } else { recognition.stop() }
             }
             .muzzaConfirmation(request: $confirmation)
+            .fullScreenCover(item: $navigationDestination) { destination in
+                MuzzaCollectionScreenCover(route: destination, playback: playback)
+            }
         }
     }
 
@@ -169,23 +173,42 @@ struct MuzzaSongRecognitionView: View {
         ScrollView {
             VStack(spacing: 20) {
                 if let song = songs.first {
-                    Text("Song found")
-                        .font(.headline)
-                        .foregroundStyle(MuzzaAccent.stored.effectiveColor)
                     MuzzaArtwork(item: liveItem(song), size: 220)
                         .shadow(color: .black.opacity(0.2), radius: 16, y: 8)
                     VStack(spacing: 6) {
-                        Text(song.title).font(.title2.bold()).multilineTextAlignment(.center)
-                        Text([song.artist, song.album].compactMap { $0 }.joined(separator: " · "))
-                            .font(.subheadline).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+                        if let album = song.albumMetadata, !album.id.isEmpty {
+                            Button {
+                                navigationDestination = MuzzaCollectionRoute(id: album.id, kind: "album", title: album.title)
+                            } label: {
+                                Text(song.title).font(.title2.bold()).multilineTextAlignment(.center)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text(song.title).font(.title2.bold()).multilineTextAlignment(.center)
+                        }
+                        artistLinks(song)
+                        if let album = song.album, !album.isEmpty {
+                            Text(album).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Button { open(song) } label: {
                         Label(song.youtubeVideoID == nil ? "Search in Muzza" : "Play",
                               systemImage: song.youtubeVideoID == nil ? "magnifyingglass" : "play.fill")
                             .frame(maxWidth: .infinity)
+                            .foregroundStyle(MuzzaAccent.stored.contrastColor)
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(MuzzaAccent.stored.effectiveColor)
+                    let item = liveItem(song)
+                    Button {
+                        playback.toggleSongLibrary(item)
+                    } label: {
+                        Label(playback.isInLibrary(item) ? "Saved on device" : "Add to library",
+                              systemImage: playback.isInLibrary(item) ? "checkmark" : "plus")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(song.youtubeVideoID == nil || playback.isInLibrary(item) ||
+                              !playback.libraryLoaded || playback.isLibraryBusy)
                     if songs.count > 1 {
                         songRows(Array(songs.dropFirst()))
                     }
@@ -237,11 +260,44 @@ struct MuzzaSongRecognitionView: View {
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
+                        if song.youtubeVideoID != nil {
+                            MuzzaSongMenuActions(
+                                item: liveItem(song), playback: playback, confirmation: $confirmation
+                            ) { destination in
+                                navigationDestination = destination
+                            }
+                        }
                         Button("Search in Muzza", systemImage: "magnifyingglass") {
                             onSearch(searchQuery(for: song))
                             dismiss()
                         }
                     }
+        }
+    }
+
+    @ViewBuilder
+    private func artistLinks(_ song: MuzzaRecognizedSong) -> some View {
+        if let artists = song.artists, !artists.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
+                        if let id = artist.id, !id.isEmpty {
+                            Button(artist.name) {
+                                navigationDestination = MuzzaCollectionRoute(id: id, kind: "artist", title: artist.name)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text(artist.name)
+                        }
+                        if index < artists.count - 1 { Text(",") }
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } else if let artist = song.artist {
+            Text(artist).font(.subheadline).foregroundStyle(.secondary)
         }
     }
 

@@ -8,6 +8,8 @@ final class MuzzaArtworkDiskCache {
     private static let defaultLimit = Int64.max
     private let defaults: UserDefaults
     private let files = FileManager.default
+    private let generationLock = NSLock()
+    private var clearGeneration: UInt64 = 0
 
     static let shared = MuzzaArtworkDiskCache(directory: FileManager.default.urls(
         for: .cachesDirectory, in: .userDomainMask
@@ -35,10 +37,23 @@ final class MuzzaArtworkDiskCache {
 
     func clear() throws {
         try locked {
+            generationLock.lock()
+            clearGeneration &+= 1
+            generationLock.unlock()
             for entry in try entries() {
                 try files.removeItem(at: entry.url)
             }
         }
+    }
+
+    var generation: UInt64 {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        return clearGeneration
+    }
+
+    func isCurrent(generation: UInt64) -> Bool {
+        self.generation == generation
     }
 
     func setLimitBytes(_ limit: Int64) throws {
@@ -139,10 +154,11 @@ final class MuzzaArtworkDiskCache {
         }
     }
 
-    func write(_ data: Data, for url: URL) {
+    func write(_ data: Data, for url: URL, generation: UInt64? = nil) {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
         locked {
             guard !withUnsafeCurrentTask(body: { $0?.isCancelled ?? false }) else { return }
+            guard generation.map({ isCurrent(generation: $0) }) ?? true else { return }
             do {
                 let file = fileURL(for: url)
                 let limit = limitBytes

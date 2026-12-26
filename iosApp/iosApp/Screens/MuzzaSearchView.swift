@@ -558,7 +558,7 @@ private struct MuzzaSearchResultsView: View {
             latest.items = uniqueItems(latest.items + response.items)
             if response.continuation == token
                 || response.continuation.map({ latest.loadedContinuations.contains($0) }) == true {
-                latest.pageError = "YouTube returned an invalid continuation."
+                latest.pageError = NSLocalizedString("YouTube returned an invalid continuation.", comment: "")
                 latest.continuation = nil
             } else {
                 latest.continuation = response.continuation

@@ -25,7 +25,7 @@ private func muzzaLocalizedCount(
     plural: String
 ) -> String {
     let wordKey: String
-    if Locale.current.languageCode == "ru" {
+    if Bundle.main.preferredLocalizations.first?.hasPrefix("ru") == true {
         let lastTwo = abs(count) % 100
         let last = lastTwo % 10
         if (11...14).contains(lastTwo) {
@@ -345,7 +345,7 @@ private struct MuzzaLibraryCategoryView: View {
                                     .font(.caption.weight(.semibold))
                             }
                             if [.songs, .downloads, .history].contains(category) {
-                                Button(isSelecting ? "Done" : "Select") {
+                                Button(LocalizedStringKey(isSelecting ? "Done" : "Select")) {
                                     isSelecting.toggle()
                                     if !isSelecting { selectedIDs.removeAll() }
                                 }
@@ -958,9 +958,9 @@ private struct MuzzaPlaylistFormView: View {
                     if account.profile != nil {
                         Toggle("Sync with YouTube Music", isOn: $syncPlaylist)
                     }
-                    Text(syncPlaylist && account.profile != nil
+                    Text(LocalizedStringKey(syncPlaylist && account.profile != nil
                          ? "This playlist will be created in your YouTube Music account."
-                         : "The playlist is stored on this device.")
+                         : "The playlist is stored on this device."))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -1867,6 +1867,7 @@ struct MuzzaCollectionView: View {
                             hidesArtistNavigation: route.kind == "artist",
                             usesSongGrid: route.kind == "artist"
                                 || ["genre", "browse", "youtubeBrowse"].contains(route.kind),
+                            songGridStartsRadio: route.kind == "artist",
                             fallbackArtistName: route.kind == "artist" ? resolvedCollection?.title : nil,
                             showsAlbumReleaseYearForLibrarySection: route.kind == "artist"
                         )
@@ -2298,9 +2299,9 @@ struct MuzzaCollectionView: View {
         var details = subtitleDetails
         if route.kind == "album" {
             if let releaseDate = collection.releaseDate, !releaseDate.isEmpty {
-                details.append("Released \(releaseDate)")
+                details.append(String.localizedStringWithFormat(NSLocalizedString("Released %@", comment: ""), releaseDate))
             } else if let year = collection.year {
-                details.append("Released \(year)")
+                details.append(String.localizedStringWithFormat(NSLocalizedString("Released %@", comment: ""), String(year)))
             }
         }
         if ["playlist", "likedPlaylist"].contains(route.kind), let songCount = collection.songCountText, !songCount.isEmpty {
@@ -2409,7 +2410,15 @@ struct MuzzaCollectionView: View {
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             loadError = error.localizedDescription
-            if loadedKey != key, route.kind == "playlist" {
+            if loadedKey != key, route.kind == "album" {
+                resolvedCollection = playback.albums.first { $0.id == route.resourceID }
+            } else if loadedKey != key, route.kind == "artist" {
+                resolvedCollection = playback.artists.first { $0.id == route.resourceID }
+                artistLikedCount = playback.liked.filter { song in
+                    (!hideExplicit || !(song.explicit ?? false))
+                        && song.artists?.contains { $0.id == route.resourceID } == true
+                }.count
+            } else if loadedKey != key, route.kind == "playlist" {
                 resolvedCollection = playback.playlists.first {
                     $0.kind == "playlist" &&
                         MuzzaPlaylistOverlayStore<MuzzaLiveItem>.canonicalID($0.id) ==
@@ -2439,7 +2448,7 @@ struct MuzzaCollectionView: View {
         }
         if response.continuation == "" {
             continuation = nil
-            pageError = "YouTube returned an invalid continuation."
+            pageError = NSLocalizedString("YouTube returned an invalid continuation.", comment: "")
         } else {
             continuation = response.continuation
         }
@@ -2472,7 +2481,7 @@ struct MuzzaCollectionView: View {
             if response.continuation == "" ||
                 response.continuation == token ||
                 response.continuation.map({ loadedContinuations.contains($0) }) == true {
-                pageError = "YouTube returned an invalid continuation."
+                pageError = NSLocalizedString("YouTube returned an invalid continuation.", comment: "")
                 continuation = nil
             } else {
                 isLoading = false
@@ -2504,7 +2513,7 @@ struct MuzzaCollectionView: View {
             sections = mergedSections(response.sections, preserving: sections)
             if response.relatedContinuation == token {
                 relatedContinuation = nil
-                relatedError = "YouTube returned a repeated related-playlist continuation."
+                relatedError = NSLocalizedString("YouTube returned a repeated related-playlist continuation.", comment: "")
             } else {
                 relatedContinuation = response.relatedContinuation
             }

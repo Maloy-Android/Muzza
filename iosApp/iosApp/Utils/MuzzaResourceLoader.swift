@@ -10,10 +10,10 @@ private enum MuzzaMediaError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidURL: return "The audio URL is invalid."
-        case .invalidResponse: return "The audio server returned an invalid response."
-        case .unsupportedRange: return "The audio server does not support seeking."
-        case .incompleteResponse: return "The audio download ended unexpectedly."
+        case .invalidURL: return NSLocalizedString("The audio URL is invalid.", comment: "")
+        case .invalidResponse: return NSLocalizedString("The audio server returned an invalid response.", comment: "")
+        case .unsupportedRange: return NSLocalizedString("The audio server does not support seeking.", comment: "")
+        case .incompleteResponse: return NSLocalizedString("The audio download ended unexpectedly.", comment: "")
         }
     }
 }

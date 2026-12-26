@@ -107,6 +107,7 @@ data class IosMediaSection(
     val items: List<IosMediaItem>,
     val moreItem: IosMediaItem? = null,
     val sourceKey: String? = null,
+    val watchEndpoint: IosPlayableRadioEndpoint? = null,
 )
 
 @Serializable
@@ -290,6 +291,7 @@ internal fun YTItem.toIosMediaItem(): IosMediaItem {
         isEditable = (this as? PlaylistItem)?.isEditable ?: false,
         isVideoSong = song?.isVideoSong ?: false,
         radioEndpoint = when (this) {
+            is SongItem -> endpoint?.toIosPlayableEndpoint()
             is AlbumItem -> radioEndpoint?.toIosPlayableEndpoint()
             is PlaylistItem -> radioEndpoint?.toIosPlayableEndpoint()
             is ArtistItem -> radioEndpoint?.toIosPlayableEndpoint()
@@ -364,7 +366,7 @@ private fun BrowseEndpoint.sectionIdentityKey(): String =
 private fun WatchEndpoint.sectionIdentityKey(): String =
     "watch:${videoId.orEmpty()}:${playlistId.orEmpty()}:${playlistSetVideoId.orEmpty()}:${params.orEmpty()}:${index ?: ""}"
 
-private fun HomePage.Section.toIosMediaSection(hideExplicit: Boolean): IosMediaSection {
+internal fun HomePage.Section.toIosMediaSection(hideExplicit: Boolean): IosMediaSection {
     val sourceKey = endpoint?.sectionIdentityKey()
         ?: watchEndpoint?.sectionIdentityKey()
         ?: "home:$title:${label.orEmpty()}:${thumbnail.orEmpty()}:${sectionType.name}"
@@ -373,6 +375,7 @@ private fun HomePage.Section.toIosMediaSection(hideExplicit: Boolean): IosMediaS
         items = items.iosItems(hideExplicit),
         moreItem = endpoint?.toIosBrowseItem(title),
         sourceKey = sourceKey,
+        watchEndpoint = watchEndpoint?.toIosPlayableEndpoint(),
     )
 }
 
@@ -1105,7 +1108,7 @@ fun fetchIosCachedCollection(
     hideExplicit: Boolean,
     completion: (String) -> Unit,
 ) = iosLocalRequest(completion) {
-    require(kind in setOf("album", "artist", "playlist") && id.isNotBlank()) {
+    require(kind in setOf("album", "artist", "playlist", "artistItems") && id.isNotBlank()) {
         "Invalid collection identifier."
     }
     val key = iosCollectionKey(kind, id, params)
@@ -1248,11 +1251,11 @@ fun fetchIosCollection(
         }
         kind == "artistItems" && continuation != null -> {
             val page = YouTube.artistItemsContinuation(continuation).getOrThrow()
-            IosBridgeResponse(items = page.items.iosItems(hideExplicit), continuation = page.continuation)
+            IosBridgeResponse(items = page.items.iosItems(fetchHideExplicit), continuation = page.continuation)
         }
         kind == "artistItems" -> {
             val page = YouTube.artistItems(BrowseEndpoint(id, params)).getOrThrow()
-            val items = page.items.iosItems(hideExplicit)
+            val items = page.items.iosItems(fetchHideExplicit)
             if (items.all { it.kind == "song" }) {
                 IosBridgeResponse(items = items, continuation = page.continuation)
             } else {

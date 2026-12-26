@@ -66,6 +66,7 @@ struct MuzzaSavedQueue: Codable {
     let shuffled: Bool?
     let radioEndpoint: MuzzaRadioEndpoint?
     let radioContinuation: String?
+    let isAutoplayQueue: Bool?
 }
 
 private struct MuzzaBackupSnapshot: Codable {
@@ -206,6 +207,7 @@ final class MuzzaPlayback: ObservableObject {
     }
     private var radioEndpoint: MuzzaRadioEndpoint?
     private var radioContinuation: String?
+    private var isAutoplayQueue = false
     private var pendingRadioAdvance: UUID?
     private var radioRequestID = UUID()
     private var libraryRevision = 0 {
@@ -275,7 +277,7 @@ final class MuzzaPlayback: ObservableObject {
             do {
                 try await ensureListeningMigration()
             } catch {
-                message = "Could not migrate listening history: \(error.localizedDescription)"
+                message = String.localizedStringWithFormat(NSLocalizedString("Could not migrate listening history: %@", comment: ""), error.localizedDescription)
             }
         }
         Task { await refreshLibrary() }
@@ -395,7 +397,9 @@ final class MuzzaPlayback: ObservableObject {
         )
     }
 
-    var isAutoplayEnabled: Bool { radioEndpoint != nil || hasRadioContinuation || isLoadingRadio }
+    private var isAutoplayEnabled: Bool {
+        UserDefaults.standard.object(forKey: "muzza.autoplay") as? Bool ?? true
+    }
 
     var queueEntries: [MuzzaQueueEntry] {
         zip(queueTokens, queue).enumerated().map { index, entry in
@@ -612,7 +616,7 @@ final class MuzzaPlayback: ObservableObject {
                     try await ensureListeningMigration()
                 } catch {
                     guard !Task.isCancelled else { return }
-                    message = "Could not migrate listening history: \(error.localizedDescription)"
+                    message = String.localizedStringWithFormat(NSLocalizedString("Could not migrate listening history: %@", comment: ""), error.localizedDescription)
                 }
                 do {
                     let response = try await MuzzaAPI.recordPlay(pending.play)
@@ -626,7 +630,7 @@ final class MuzzaPlayback: ObservableObject {
                     guard !Task.isCancelled else { return }
                     let description = error.localizedDescription
                     if listeningWriteError != description {
-                        message = "Could not save listening history: \(description)"
+                        message = String.localizedStringWithFormat(NSLocalizedString("Could not save listening history: %@", comment: ""), description)
                     }
                     listeningWriteError = description
                     libraryError = description
@@ -727,7 +731,7 @@ final class MuzzaPlayback: ObservableObject {
             "muzza.themeMode", "muzza.accentColor", "muzza.pureBlack", "muzza.hideExplicit",
             "muzza.persistentQueue", "muzza.contentLanguage", "muzza.contentCountry",
             "muzza.audioQuality", "muzza.normalizeAudio", "muzza.skipSilence",
-            "muzza.autoplayBluetooth", "muzza.autoSkipError", "muzza.pauseListenHistory",
+            "muzza.autoplay", "muzza.autoplayBluetooth", "muzza.autoSkipError", "muzza.pauseListenHistory",
             "muzza.pauseSearchHistory", "muzza.cacheMemoryMB", "muzza.cacheDiskMB",
             MuzzaArtworkDiskCache.limitKey,
             "muzza.syncLikes", "muzza.shuffle", "muzza.playbackRate", "muzza.repeatMode",
@@ -749,7 +753,8 @@ final class MuzzaPlayback: ObservableObject {
             originalTokens: originalTokens,
             shuffled: isShuffling,
             radioEndpoint: radioEndpoint,
-            radioContinuation: radioContinuation
+            radioContinuation: radioContinuation,
+            isAutoplayQueue: isAutoplayQueue
         )
         let snapshot = MuzzaBackupSnapshot(
             formatVersion: 1,
@@ -830,7 +835,7 @@ final class MuzzaPlayback: ObservableObject {
             message = "Library backup restored."
             return true
         } catch {
-            message = "Could not restore the backup: \(error.localizedDescription)"
+            message = String.localizedStringWithFormat(NSLocalizedString("Could not restore the backup: %@", comment: ""), error.localizedDescription)
             return false
         }
     }
@@ -883,7 +888,7 @@ final class MuzzaPlayback: ObservableObject {
             return false
         }
         play(first, in: songs)
-        message = "Imported \(songs.count) of \(queries.count) exported playlist tracks."
+        message = String.localizedStringWithFormat(NSLocalizedString("Imported %lld of %lld exported playlist tracks.", comment: ""), Int64(songs.count), Int64(queries.count))
         return true
     }
 
@@ -995,7 +1000,7 @@ final class MuzzaPlayback: ObservableObject {
         }
         importedM3USongs = songs
         showImportPlaylistDialog = true
-        message = "Matched \(songs.count) of \(queries.count) M3U entries. Choose a playlist. "
+        message = String.localizedStringWithFormat(NSLocalizedString("Matched %lld of %lld M3U entries. Choose a playlist. ", comment: ""), Int64(songs.count), Int64(queries.count))
             + NSLocalizedString(
                 "Duplicate checks may reuse a recent snapshot during this batch. Changes elsewhere may not be detected.",
                 comment: ""
@@ -1007,14 +1012,8 @@ final class MuzzaPlayback: ObservableObject {
         await changeLibrary { try await MuzzaAPI.createPlaylist(name, syncToYouTube: syncToYouTube) }
     }
 
-    func setAutoplayEnabled(_ enabled: Bool) {
-        if enabled {
-            guard let current else {
-                message = "Start a song before enabling autoplay."
-                return
-            }
-            startRadio(current)
-        } else {
+    func autoplayPreferenceChanged(_ enabled: Bool) {
+        if !enabled && isAutoplayQueue {
             cancelRadio()
             persistQueue()
         }
@@ -1394,6 +1393,83 @@ final class MuzzaPlayback: ObservableObject {
         start(queue[queueIndex])
     }
 
+    func playYouTubeQueue(
+        _ item: MuzzaLiveItem,
+        in items: [MuzzaLiveItem],
+        endpoint: MuzzaRadioEndpoint,
+        queueTitle: String? = nil
+    ) {
+        guard item.kind == "song" else {
+            message = "This item is not a playable song."
+            return
+        }
+        play(item, in: items, queueTitle: queueTitle)
+        extendQueue(endpoint: endpoint, advance: false)
+    }
+
+    private func extendQueue(endpoint: MuzzaRadioEndpoint, advance: Bool) {
+        guard queueTokens.indices.contains(queueIndex) else { return }
+        isAutoplayQueue = advance
+        let currentToken = queueTokens[queueIndex]
+        let identity = queueIdentity
+        let requestID = UUID()
+        radioRequestID = requestID
+        let request = radioRequestSnapshot
+        if advance { pendingRadioAdvance = currentToken }
+        isLoadingRadio = true
+        radioTask = Task {
+            defer {
+                if queueIdentity == identity && radioRequestID == requestID {
+                    isLoadingRadio = false
+                    radioTask = nil
+                }
+            }
+            do {
+                let response = try await MuzzaAPI.radio(
+                    endpoint: endpoint, continuation: nil,
+                    hideExplicit: UserDefaults.standard.bool(forKey: "muzza.hideExplicit")
+                )
+                guard isRadioRequestCurrent(request, reportQueueChange: false) else { return }
+                if advance && !isAutoplayEnabled {
+                    pendingRadioAdvance = nil
+                    return
+                }
+                var existing = Set(queue.map(\.id))
+                let additions = response.items.filter {
+                    $0.kind == "song" && !$0.id.isEmpty && existing.insert($0.id).inserted
+                }
+                let tokens = additions.map { _ in UUID() }
+                originalQueue.append(contentsOf: additions)
+                originalTokens.append(contentsOf: tokens)
+                var appended = Array(zip(additions, tokens))
+                if isShuffling { appended.shuffle() }
+                queue.append(contentsOf: appended.map(\.0))
+                queueTokens.append(contentsOf: appended.map(\.1))
+                radioEndpoint = response.radioEndpoint ?? endpoint
+                radioContinuation = response.continuation
+                hasRadioContinuation = response.continuation != nil
+                queueRevision += 1
+                persistQueue()
+                let shouldAdvance = pendingRadioAdvance == currentToken
+                    && queueTokens.indices.contains(queueIndex) && queueTokens[queueIndex] == currentToken
+                pendingRadioAdvance = nil
+                isLoadingRadio = false
+                if shouldAdvance {
+                    if additions.isEmpty && response.continuation == nil {
+                        player.pause()
+                        message = "YouTube did not return radio tracks."
+                    } else {
+                        next()
+                    }
+                }
+            } catch {
+                guard isRadioRequestCurrent(request, reportQueueChange: false) else { return }
+                pendingRadioAdvance = nil
+                message = String.localizedStringWithFormat(NSLocalizedString("Could not start radio: %@", comment: ""), error.localizedDescription)
+            }
+        }
+    }
+
     func playQueued(at index: Int) {
         guard queue.indices.contains(index) else {
             message = NSLocalizedString("The selected queue item is unavailable.", comment: "")
@@ -1509,7 +1585,7 @@ final class MuzzaPlayback: ObservableObject {
             } catch {
                 guard isRadioRequestCurrent(request, reportQueueChange: false) else { return }
                 pendingRadioAdvance = nil
-                message = "Could not start radio: \(error.localizedDescription)"
+                message = String.localizedStringWithFormat(NSLocalizedString("Could not start radio: %@", comment: ""), error.localizedDescription)
             }
         }
     }
@@ -1698,7 +1774,7 @@ final class MuzzaPlayback: ObservableObject {
             } catch {
                 guard isRadioRequestCurrent(request, reportQueueChange: false) else { return }
                 pendingRadioAdvance = nil
-                message = "Could not start radio: \(error.localizedDescription)"
+                message = String.localizedStringWithFormat(NSLocalizedString("Could not start radio: %@", comment: ""), error.localizedDescription)
             }
         }
     }
@@ -1789,7 +1865,7 @@ final class MuzzaPlayback: ObservableObject {
             } catch {
                 guard !Task.isCancelled, queueIdentity == identity else { return }
                 pendingRadioAdvance = nil
-                message = "Could not load more radio tracks: \(error.localizedDescription)"
+                message = String.localizedStringWithFormat(NSLocalizedString("Could not load more radio tracks: %@", comment: ""), error.localizedDescription)
             }
         }
     }
@@ -1803,6 +1879,7 @@ final class MuzzaPlayback: ObservableObject {
         radioContinuation = nil
         hasRadioContinuation = false
         pendingRadioAdvance = nil
+        isAutoplayQueue = false
     }
 
     func enqueue(_ item: MuzzaLiveItem, playNext: Bool) {
@@ -2058,6 +2135,16 @@ final class MuzzaPlayback: ObservableObject {
         guard let index = MuzzaQueueRules.nextIndex(
             current: queueIndex, count: queue.count, repeatMode: repeatMode, automatic: finishedNaturally
         ) else {
+            if finishedNaturally, isAutoplayEnabled, let item = current,
+               !MuzzaLocalLibrary.isLocal(item), !item.id.isEmpty {
+                extendQueue(
+                    endpoint: item.radioEndpoint ?? MuzzaRadioEndpoint(
+                        videoId: item.id, playlistId: nil, playlistSetVideoId: nil, params: nil, index: nil
+                    ),
+                    advance: true
+                )
+                return
+            }
             player.pause()
             return
         }
@@ -2186,7 +2273,7 @@ final class MuzzaPlayback: ObservableObject {
                     do {
                         try MuzzaDownloadStore.removeFileIfPresent(filename)
                     } catch let cleanupError {
-                        message = "Could not remove an unfinished download: \(cleanupError.localizedDescription)"
+                        message = String.localizedStringWithFormat(NSLocalizedString("Could not remove an unfinished download: %@", comment: ""), cleanupError.localizedDescription)
                         return
                     }
                 }
@@ -2585,7 +2672,7 @@ final class MuzzaPlayback: ObservableObject {
                     if UserDefaults.standard.bool(forKey: "muzza.autoSkipError") {
                         self.next()
                     } else {
-                        self.playbackError = item.error?.localizedDescription ?? "The audio could not be played."
+                        self.playbackError = item.error?.localizedDescription ?? NSLocalizedString("The audio could not be played.", comment: "")
                     }
                 default:
                     break
@@ -2615,7 +2702,7 @@ final class MuzzaPlayback: ObservableObject {
                 if UserDefaults.standard.bool(forKey: "muzza.autoSkipError") {
                     self.next()
                 } else {
-                    self.playbackError = error?.localizedDescription ?? "Playback stopped unexpectedly."
+                    self.playbackError = error?.localizedDescription ?? NSLocalizedString("Playback stopped unexpectedly.", comment: "")
                 }
             }
         }
@@ -2857,11 +2944,12 @@ final class MuzzaPlayback: ObservableObject {
                 originalTokens: originalTokens,
                 shuffled: isShuffling,
                 radioEndpoint: radioEndpoint,
-                radioContinuation: radioContinuation
+                radioContinuation: radioContinuation,
+                isAutoplayQueue: isAutoplayQueue
             ))
             UserDefaults.standard.set(data, forKey: "muzza.queue")
         } catch {
-            message = "Could not save the queue: \(error.localizedDescription)"
+            message = String.localizedStringWithFormat(NSLocalizedString("Could not save the queue: %@", comment: ""), error.localizedDescription)
         }
     }
 
@@ -2912,6 +3000,8 @@ final class MuzzaPlayback: ObservableObject {
             radioEndpoint = saved.radioEndpoint
             radioContinuation = saved.radioContinuation
             hasRadioContinuation = saved.radioContinuation != nil
+            isAutoplayQueue = saved.isAutoplayQueue ?? false
+            if isAutoplayQueue && !isAutoplayEnabled { cancelRadio() }
             current = queue[queueIndex]
         } catch {
             queue = []
@@ -2923,7 +3013,7 @@ final class MuzzaPlayback: ObservableObject {
             originalTokens = []
             current = nil
             cancelRadio()
-            message = "Could not restore the queue: \(error.localizedDescription)"
+            message = String.localizedStringWithFormat(NSLocalizedString("Could not restore the queue: %@", comment: ""), error.localizedDescription)
         }
     }
 }

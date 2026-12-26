@@ -168,7 +168,9 @@ private extension MuzzaSongRecognitionProtocol {
             throw MuzzaSongRecognitionError.invalidResponse
         }
         guard response.statusCode == 200 else {
-            throw MuzzaSongRecognitionError.service("Recognition service returned HTTP \(response.statusCode).")
+            throw MuzzaSongRecognitionError.service(String.localizedStringWithFormat(
+                NSLocalizedString("Recognition service returned HTTP %d.", comment: ""), response.statusCode
+            ))
         }
         return try parseResponse(data)
     }

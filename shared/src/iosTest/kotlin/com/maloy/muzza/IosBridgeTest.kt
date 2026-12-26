@@ -11,14 +11,43 @@ import com.maloy.innertube.models.Run
 import com.maloy.innertube.models.Runs
 import com.maloy.innertube.models.response.BrowseResponse
 import com.maloy.innertube.pages.NextResult
+import com.maloy.innertube.pages.HomePage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class IosBridgeTest {
+    @Test
+    fun homeSectionPreservesWatchEndpointAndVisibleInitialSongs() {
+        val endpoint = WatchEndpoint(
+            videoId = "seed", playlistId = "playlist", playlistSetVideoId = "entry",
+            params = "params", index = 3,
+        )
+        val section = HomePage.Section(
+            title = "Home", label = null, thumbnail = null, endpoint = null,
+            items = listOf(
+                SongItem("visible", "Visible", emptyList(), thumbnail = "", endpoint = endpoint),
+                SongItem("hidden", "Hidden", emptyList(), thumbnail = "", explicit = true),
+            ),
+            sectionType = HomePage.SectionType.GRID, watchEndpoint = endpoint,
+        ).toIosMediaSection(hideExplicit = true)
+
+        assertEquals(endpoint.toIosPlayableEndpoint(), section.watchEndpoint)
+        assertEquals(listOf("visible"), section.items.map { it.id })
+        assertEquals(endpoint.toIosPlayableEndpoint(), section.items.single().radioEndpoint)
+        val decoded = iosJson.decodeFromString<IosMediaSection>(iosJson.encodeToString(section))
+        assertEquals(section, decoded)
+        val withoutEndpoint = iosJson.decodeFromString<IosMediaSection>(
+            """{"title":"Old","items":[]}"""
+        )
+        assertEquals(null, withoutEndpoint.watchEndpoint)
+    }
+
     @Test
     fun libraryContinuationReadsAppendedItemsAndRejectsInvalidPages() {
         val title = MusicResponsiveListItemRenderer.FlexColumn(

@@ -191,7 +191,7 @@ final class MuzzaListenTogether: ObservableObject {
 
     var effectiveName: String {
         let name = username.trimmingCharacters(in: .whitespaces)
-        return name.isEmpty ? "Muzza user" : name
+        return name.isEmpty ? NSLocalizedString("Muzza user", comment: "") : name
     }
 
     // MARK: Host
@@ -379,7 +379,7 @@ struct MuzzaListenTogetherView: View {
         NavigationStack {
             Form {
                 if let notice = manager.notice {
-                    Section { Text(notice).foregroundStyle(.orange) }
+                    Section { Text(NSLocalizedString(notice, comment: "")).foregroundStyle(.orange) }
                 }
                 if manager.isActive { room } else { lobby }
             }
@@ -426,7 +426,10 @@ struct MuzzaListenTogetherView: View {
         Group {
             Section("Room") {
                 HStack {
-                    Text(displayRoomCode).font(.title2.monospaced().bold())
+                    Text(displayRoomCode == "Waiting for room code…"
+                         ? NSLocalizedString("Waiting for room code…", comment: "")
+                         : displayRoomCode)
+                        .font(.title2.monospaced().bold())
                     Spacer()
                     Button {
                         UIPasteboard.general.string = manager.state.roomCode

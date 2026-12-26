@@ -184,6 +184,8 @@ internal class IosCollectionStore(private val driver: SqlDriver) {
             val unexpectedlyEmpty = when (key.kind) {
                 "album", "playlist" -> existing.itemCount > 0 && page.items.isEmpty() && !explicitlyEmptyPlaylist
                 "artist" -> existing.sectionCount > 0 && page.sections.isEmpty()
+                "artistItems" -> (existing.itemCount > 0 || existing.sectionCount > 0) &&
+                    page.items.isEmpty() && page.sections.isEmpty() && page.continuation == null
                 else -> false
             }
             check(!unexpectedlyEmpty) { "YouTube returned an empty collection. Try again." }
@@ -342,6 +344,22 @@ internal class IosCollectionStore(private val driver: SqlDriver) {
         1,
     ) { bindString(0, id) }.value
 
+    fun albumDetailsInvalidated(id: String): Boolean = driver.executeQuery(
+        null,
+        "SELECT detailsSynced FROM iosAlbumMetadata WHERE albumId = ?",
+        { cursor -> QueryResult.Value(cursor.next().value && cursor.getLong(0) == -1L) },
+        1,
+    ) { bindString(0, id) }.value
+
+    fun invalidateAlbumDetails(id: String) {
+        driver.execute(null, "INSERT OR IGNORE INTO iosAlbumMetadata(albumId) VALUES (?)", 1) {
+            bindString(0, id)
+        }.value
+        driver.execute(null, "UPDATE iosAlbumMetadata SET detailsSynced = -1 WHERE albumId = ?", 1) {
+            bindString(0, id)
+        }.value
+    }
+
     fun markAlbumDetailsSaved(id: String) {
         driver.execute(null, "INSERT OR IGNORE INTO iosAlbumMetadata(albumId) VALUES (?)", 1) {
             bindString(0, id)
@@ -478,6 +496,7 @@ internal fun MuzzaDatabase.saveIosCollectionPage(
             playlistSongMapQueries.deleteByPlaylist(key.id)
         }
         if (continuation == null && key.kind == "album") {
+            store.invalidateAlbumDetails(key.id)
             driver.execute(null, "DELETE FROM songAlbumMap WHERE albumId = ?", 1) {
                 bindString(0, key.id)
             }.value

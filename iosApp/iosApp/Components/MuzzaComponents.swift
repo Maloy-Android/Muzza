@@ -602,8 +602,10 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
     private func play(_ item: MuzzaLiveItem) {
         if playback.current?.id == item.id {
             if playback.isPlaying { playback.pause() } else { playback.resume() }
+        } else if !MuzzaLocalLibrary.isLocal(item) {
+            playback.startRadio(item, endpoint: item.radioEndpoint)
         } else {
-            playback.play(item, in: [item], queueTitle: item.title)
+            playback.play(item)
         }
     }
 
@@ -627,6 +629,7 @@ struct MuzzaSongGrid: View {
     let items: [MuzzaLiveItem]
     @ObservedObject var playback: MuzzaPlayback
     let queueTitle: String?
+    var startsRadio = false
 
     var body: some View {
         let columns = stride(from: 0, to: items.count, by: 4).map { Array(items[$0..<min($0 + 4, items.count)]) }
@@ -638,7 +641,14 @@ struct MuzzaSongGrid: View {
                             MuzzaSongRow(
                                 item: item, playback: playback, queue: items,
                                 queueIndex: columnIndex * 4 + offset, queueTitle: queueTitle,
-                                compact: true
+                                compact: true,
+                                onPlay: startsRadio ? {
+                                    if playback.current?.id == item.id {
+                                        playback.toggle()
+                                    } else {
+                                        playback.startRadio(item, endpoint: item.radioEndpoint)
+                                    }
+                                } : nil
                             )
                             .padding(.vertical, 4)
                         }
@@ -715,6 +725,57 @@ struct MuzzaSongGrid: View {
     }
 }
 
+private final class MuzzaLocalArtworkMemoryCache {
+    static let shared = MuzzaLocalArtworkMemoryCache()
+    private let images = NSCache<NSString, UIImage>()
+    private let lock = NSLock()
+    private var revisions: [String: UInt64] = [:]
+    private var observer: NSObjectProtocol?
+
+    private init() {
+        images.totalCostLimit = 64 * 1024 * 1024
+        images.countLimit = 128
+        observer = NotificationCenter.default.addObserver(
+            forName: MuzzaLocalPlaylistArtworkStore.didChange, object: nil, queue: nil
+        ) { [weak self] notification in
+            guard let self, let id = notification.object as? String else { return }
+            self.lock.lock()
+            self.revisions[id, default: 0] &+= 1
+            self.images.removeObject(forKey: id as NSString)
+            self.lock.unlock()
+        }
+    }
+
+    func image(for id: String) -> UIImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        return images.object(forKey: id as NSString)
+    }
+
+    func revision(for id: String) -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return revisions[id, default: 0]
+    }
+
+    func store(_ image: UIImage?, for id: String, revision: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard revisions[id, default: 0] == revision else { return false }
+        if let image {
+            let cost: Int
+            if let cgImage = image.cgImage {
+                let result = cgImage.bytesPerRow.multipliedReportingOverflow(by: cgImage.height)
+                cost = result.overflow ? 0 : result.partialValue
+            } else {
+                cost = 0
+            }
+            images.setObject(image, forKey: id as NSString, cost: cost)
+        }
+        return true
+    }
+}
+
 struct MuzzaArtwork: View {
     let item: MuzzaLiveItem
     let size: CGFloat
@@ -732,8 +793,23 @@ struct MuzzaArtwork: View {
         return cache
     }()
 
+    private struct InFlightArtwork {
+        let id: UUID
+        let generation: UInt64
+        let task: Task<UIImage?, Never>
+    }
+
+    @MainActor private static var inFlight: [URL: InFlightArtwork] = [:]
+
+    @MainActor
     static func clearMemoryCache() {
         imageCache.removeAllObjects()
+        let generation = MuzzaArtworkDiskCache.shared.generation
+        let stale = inFlight.filter { $0.value.generation != generation }
+        for (url, entry) in stale {
+            entry.task.cancel()
+            inFlight[url] = nil
+        }
     }
 
     private static func cache(_ image: UIImage, for key: NSURL) {
@@ -748,9 +824,7 @@ struct MuzzaArtwork: View {
     }
 
     private struct ArtworkRequest: Hashable {
-        let id: String
-        let kind: String
-        let thumbnail: String
+        let url: URL?
     }
 
     private struct LocalArtworkRequest: Hashable {
@@ -759,7 +833,16 @@ struct MuzzaArtwork: View {
     }
 
     private var artworkRequest: ArtworkRequest {
-        ArtworkRequest(id: item.id, kind: item.kind, thumbnail: item.thumbnail)
+        var rawURL = item.thumbnail.hasPrefix("//") ? "https:\(item.thumbnail)" : item.thumbnail
+        if item.kind == "artist" || item.kind == "artistBanner" {
+            rawURL = rawURL.replacingOccurrences(of: "-p-l90", with: "-l90")
+        }
+        guard var components = URLComponents(string: rawURL),
+              ["https", "http"].contains(components.scheme?.lowercased() ?? "") else {
+            return ArtworkRequest(url: nil)
+        }
+        components.scheme = "https"
+        return ArtworkRequest(url: components.url)
     }
 
     var body: some View {
@@ -769,10 +852,14 @@ struct MuzzaArtwork: View {
             revision: localArtworkRevision
         )
         Group {
-            if ["localPlaylist", "playlist"].contains(request.kind), localImageID == item.playlistArtworkKey, let localImage {
+            if localRequest.playlistID != nil, localImageID == localRequest.playlistID, let localImage {
                 Image(uiImage: localImage).resizable().scaledToFill()
+            } else if let id = localRequest.playlistID, let image = MuzzaLocalArtworkMemoryCache.shared.image(for: id) {
+                Image(uiImage: image).resizable().scaledToFill()
             } else if displayedRequest == request, let modelImage {
                 Image(uiImage: modelImage).resizable().scaledToFill()
+            } else if let url = request.url, let image = Self.imageCache.object(forKey: url as NSURL) {
+                Image(uiImage: image).resizable().scaledToFill()
             } else if displayedRequest == request && isLoadingImage {
                 placeholder.muzzaShimmer()
             } else {
@@ -815,12 +902,19 @@ struct MuzzaArtwork: View {
             localImage = nil
             return
         }
+        let cache = MuzzaLocalArtworkMemoryCache.shared
+        if let image = cache.image(for: playlistID) {
+            localImageID = playlistID
+            localImage = image
+            return
+        }
+        let revision = cache.revision(for: playlistID)
         let image = await Self.artworkWork {
             guard !Task.isCancelled,
                   let image = MuzzaLocalPlaylistArtworkStore.image(for: playlistID) else { return nil as UIImage? }
             return image.preparingForDisplay() ?? image
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, cache.store(image, for: playlistID, revision: revision) else { return }
         localImageID = playlistID
         localImage = image
     }
@@ -828,65 +922,74 @@ struct MuzzaArtwork: View {
     @MainActor
     private func loadImage(for request: ArtworkRequest) async {
         guard !Task.isCancelled else { return }
+        if displayedRequest == request, modelImage != nil { return }
         displayedRequest = request
         modelImage = nil
         isLoadingImage = false
 
-        var rawURL = request.thumbnail.hasPrefix("//") ? "https:\(request.thumbnail)" : request.thumbnail
-        if request.kind == "artist" || request.kind == "artistBanner" {
-            rawURL = rawURL.replacingOccurrences(of: "-p-l90", with: "-l90")
-        }
-        guard var components = URLComponents(string: rawURL),
-              ["https", "http"].contains(components.scheme?.lowercased() ?? "") else { return }
-        components.scheme = "https"
-        guard let url = components.url else { return }
+        guard let url = request.url else { return }
         let key = url as NSURL
         if let cached = Self.imageCache.object(forKey: key) {
             modelImage = cached
             return
         }
         isLoadingImage = true
-        let image = await Self.artworkWork {
-            guard let data = MuzzaArtworkDiskCache.shared.read(url), !Task.isCancelled,
-                  let image = UIImage(data: data) else { return nil as UIImage? }
-            return image.preparingForDisplay() ?? image
-        }
+        let generation = MuzzaArtworkDiskCache.shared.generation
+        let image = await Self.imageTask(for: url, generation: generation).value
         guard !Task.isCancelled, displayedRequest == request else { return }
-        if let image {
-            Self.cache(image, for: key)
+        if let image, MuzzaArtworkDiskCache.shared.isCurrent(generation: generation) {
             modelImage = image
-        } else {
-            await loadImage(from: url, cacheKey: key, request: request)
         }
-        if !Task.isCancelled, displayedRequest == request {
-            isLoadingImage = false
-        }
+        isLoadingImage = false
     }
 
     @MainActor
-    private func loadImage(from url: URL, cacheKey: NSURL, request: ArtworkRequest) async {
-        do {
-            var urlRequest = URLRequest(url: url)
-            urlRequest.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-            urlRequest.setValue("image/avif,image/webp,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-            let (data, response) = try await URLSession.shared.data(for: urlRequest)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                throw MuzzaAPIError.requestFailed("The artwork image could not be loaded.")
-            }
-            guard !Task.isCancelled, displayedRequest == request else { return }
-            let image = await Self.artworkWork {
-                guard !Task.isCancelled, let image = UIImage(data: data) else { return nil as UIImage? }
-                let prepared = image.preparingForDisplay() ?? image
-                guard !Task.isCancelled else { return nil }
-                MuzzaArtworkDiskCache.shared.write(data, for: url)
-                return prepared
-            }
-            guard !Task.isCancelled, displayedRequest == request, let image else { return }
-            Self.cache(image, for: cacheKey)
-            modelImage = image
-        } catch {
-            if !Task.isCancelled, displayedRequest == request { modelImage = nil }
+    private static func imageTask(for url: URL, generation: UInt64) -> Task<UIImage?, Never> {
+        if let existing = inFlight[url] {
+            if existing.generation == generation { return existing.task }
+            existing.task.cancel()
         }
+        let id = UUID()
+        let task = Task { @MainActor () -> UIImage? in
+            defer {
+                if inFlight[url]?.id == id { inFlight[url] = nil }
+            }
+            let cached = await artworkWork {
+                guard let data = MuzzaArtworkDiskCache.shared.read(url), !Task.isCancelled,
+                      let image = UIImage(data: data) else { return nil as UIImage? }
+                return image.preparingForDisplay() ?? image
+            }
+            guard !Task.isCancelled, MuzzaArtworkDiskCache.shared.isCurrent(generation: generation) else { return nil }
+            if let cached {
+                cache(cached, for: url as NSURL)
+                return cached
+            }
+            do {
+                var urlRequest = URLRequest(url: url)
+                urlRequest.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+                urlRequest.setValue("image/avif,image/webp,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+                let (data, response) = try await URLSession.shared.data(for: urlRequest)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                    throw MuzzaAPIError.requestFailed("The artwork image could not be loaded.")
+                }
+                guard !Task.isCancelled else { return nil }
+                let image = await artworkWork {
+                    guard !Task.isCancelled, let image = UIImage(data: data) else { return nil as UIImage? }
+                    let prepared = image.preparingForDisplay() ?? image
+                    guard !Task.isCancelled else { return nil }
+                    MuzzaArtworkDiskCache.shared.write(data, for: url, generation: generation)
+                    return prepared
+                }
+                guard !Task.isCancelled, MuzzaArtworkDiskCache.shared.isCurrent(generation: generation),
+                      let image else { return nil }
+                cache(image, for: url as NSURL)
+                return image
+            } catch {
+                return nil
+            }
+        }
+        inFlight[url] = InFlightArtwork(id: id, generation: generation, task: task)
+        return task
     }
 
     private var placeholder: some View {
@@ -1254,6 +1357,7 @@ struct MuzzaMediaSectionView: View {
     var showsSeeAll = true
     var hidesArtistNavigation = false
     var usesSongGrid = false
+    var songGridStartsRadio = false
     var isSimilar = false
     var homeExtraStyle: HomeExtraStyle? = nil
     var homeNavigation: HomeNavigation? = nil
@@ -1313,7 +1417,8 @@ struct MuzzaMediaSectionView: View {
                     }
                 }
                 .buttonStyle(.plain)
-            } else if (showsTitle && !section.title.isEmpty) || hasSeeAll {
+            } else if (showsTitle && !section.title.isEmpty) || hasSeeAll
+                        || (homeNavigation != nil && section.watchEndpoint != nil) {
                 HStack {
                     if showsTitle && !section.title.isEmpty {
                         sectionTitle
@@ -1323,6 +1428,17 @@ struct MuzzaMediaSectionView: View {
                     }
                     if hasSeeAll, let moreItem = section.moreItem {
                         seeAll(for: moreItem)
+                    }
+                    if homeNavigation != nil, let endpoint = section.watchEndpoint {
+                        let songs = section.items.filter { $0.kind == "song" && !$0.id.isEmpty }
+                        if let first = songs.first {
+                            Button {
+                                playback.playYouTubeQueue(first, in: songs, endpoint: endpoint, queueTitle: section.title)
+                            } label: {
+                                Image(systemName: "play.fill")
+                            }
+                            .accessibilityLabel("Play all")
+                        }
                     }
                 }
             }
@@ -1409,7 +1525,10 @@ struct MuzzaMediaSectionView: View {
             } else if usesSongGrid && layout == .horizontal
                         && mediaItems.allSatisfy({ $0.kind == "song" && $0.isVideoSong != true })
                         && !(section.moreItem?.id.hasPrefix("MPLAUC") ?? false) {
-                MuzzaSongGrid(items: mediaItems, playback: playback, queueTitle: section.title)
+                MuzzaSongGrid(
+                    items: mediaItems, playback: playback, queueTitle: section.title,
+                    startsRadio: songGridStartsRadio
+                )
             } else if layout == .grid {
                 LazyVGrid(
                     columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
@@ -1444,6 +1563,8 @@ struct MuzzaMediaSectionView: View {
     private func playSong(_ item: MuzzaLiveItem) {
         if playback.current?.id == item.id {
             if playback.isPlaying { playback.pause() } else { playback.resume() }
+        } else if (homeNavigation != nil || songGridStartsRadio) && !MuzzaLocalLibrary.isLocal(item) {
+            playback.startRadio(item, endpoint: item.radioEndpoint)
         } else {
             playback.play(item, in: mediaItems, queueTitle: section.title)
         }
@@ -2024,10 +2145,7 @@ private struct MuzzaHomeExtraCard: View {
                         if playback.current?.id == song.id {
                             if playback.isPlaying { playback.pause() } else { playback.resume() }
                         } else {
-                            playback.play(
-                                song, in: communityTracks, startingAt: index,
-                                queueTitle: item.title, playlistID: item.playlistId ?? item.id
-                            )
+                            playback.startRadio(song, endpoint: song.radioEndpoint)
                         }
                     }
                 )
@@ -2126,7 +2244,7 @@ private struct MuzzaHomeExtraCard: View {
 
     private func activate() {
         if style == .dailyDiscover {
-            playback.play(item, in: [item], startingAt: 0, queueTitle: item.title)
+            playback.startRadio(item, endpoint: item.radioEndpoint)
         } else {
             open()
         }
@@ -2207,7 +2325,7 @@ func muzzaCollectionItem(
     )
 }
 
-private struct MuzzaSongMenuActions: View {
+struct MuzzaSongMenuActions: View {
     let item: MuzzaLiveItem
     @ObservedObject var playback: MuzzaPlayback
     var playlist: MuzzaLiveItem? = nil

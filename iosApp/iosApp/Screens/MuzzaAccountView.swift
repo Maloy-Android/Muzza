@@ -82,7 +82,7 @@ struct MuzzaAccountView: View {
             }
             if let error = account.error {
                 Section {
-                    Text(error).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(NSLocalizedString(error, comment: "")).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
             Section {
@@ -132,7 +132,7 @@ private struct MuzzaCookieLoginView: View {
                 }
                 if account.isBusy { ProgressView() }
                 if let error = account.error {
-                    Text(error).font(.footnote).foregroundStyle(.secondary)
+                    Text(NSLocalizedString(error, comment: "")).font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Session cookie")
@@ -190,7 +190,7 @@ private struct MuzzaWebLoginView: View {
             .safeAreaInset(edge: .bottom) {
                 if let webError {
                     HStack {
-                        Text(webError).font(.footnote).foregroundStyle(.secondary)
+                        Text(NSLocalizedString(webError, comment: "")).font(.footnote).foregroundStyle(.secondary)
                         Spacer()
                         Button("Retry") {
                             self.webError = nil

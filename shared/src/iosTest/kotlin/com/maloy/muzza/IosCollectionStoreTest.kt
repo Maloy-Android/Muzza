@@ -209,6 +209,60 @@ class IosCollectionStoreTest {
     }
 
     @Test
+    fun incompleteAlbumReplacementInvalidatesDatabaseFallbackUntilLastPage() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            val store = IosCollectionStore(driver)
+            val albumKey = key.copy(kind = "album", id = "album-1")
+            val album = IosMediaItem("album-1", "Album", "Artist", "", "album")
+            db.saveIosCollectionPage(
+                driver, store, albumKey, IosBridgeResponse(collection = album, items = listOf(song)),
+                continuation = null, fetchedAt = 100,
+            )
+            assertTrue(store.hasAlbumDetails(albumKey.id))
+            val otherLocale = albumKey.copy(locale = "RU:ru")
+            db.saveIosCollectionPage(
+                driver, store, otherLocale,
+                IosBridgeResponse(collection = album, items = listOf(song), continuation = "next"),
+                continuation = null, fetchedAt = 200,
+            )
+            assertFalse(store.hasAlbumDetails(albumKey.id))
+            assertTrue(store.albumDetailsInvalidated(albumKey.id))
+            db.saveIosCollectionPage(
+                driver, store, otherLocale, IosBridgeResponse(items = listOf(song.copy(id = "song-2"))),
+                continuation = "next", fetchedAt = 300,
+            )
+            assertTrue(store.hasAlbumDetails(albumKey.id))
+            assertFalse(store.albumDetailsInvalidated(albumKey.id))
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun artistItemsCacheKeepsExplicitItemsAndRejectsUnexpectedEmptyRefresh() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            val store = IosCollectionStore(driver)
+            val artistKey = key.copy(kind = "artistItems", id = "artist-more", params = "albums")
+            val explicit = song.copy(id = "explicit", explicit = true)
+            val page = IosBridgeResponse(sections = listOf(IosMediaSection("Songs", listOf(song, explicit))))
+            db.saveIosCollectionPage(driver, store, artistKey, page, null, 100)
+            assertEquals(listOf(song), store.load(artistKey)?.filterIosExplicit(true)?.sections?.single()?.items)
+            assertEquals(listOf(song, explicit), store.load(artistKey)?.sections?.single()?.items)
+            assertNull(store.load(artistKey.copy(params = "other")))
+            assertFailsWith<IllegalStateException> {
+                db.saveIosCollectionPage(driver, store, artistKey, IosBridgeResponse(), null, 200)
+            }
+            assertEquals(page.sections, store.load(artistKey)?.sections)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun incompleteSongMetadataDoesNotReplaceAlbumTitleOrArtwork() {
         val driver = inMemoryDriver(MuzzaDatabase.Schema)
         try {

@@ -15,8 +15,9 @@ private enum MuzzaKeychainError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .status(let status): return "Could not access the iPhone Keychain (error \(status))."
-        case .invalidData: return "The saved YouTube session could not be read."
+        case .status(let status):
+            return String.localizedStringWithFormat(NSLocalizedString("Could not access the iPhone Keychain (error %d).", comment: ""), status)
+        case .invalidData: return NSLocalizedString("The saved YouTube session could not be read.", comment: "")
         }
     }
 }

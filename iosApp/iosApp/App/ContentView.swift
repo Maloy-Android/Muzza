@@ -121,6 +121,7 @@ struct ContentView: View {
     @State private var selectedTab = 0
     @State private var bottomOverlayInset: CGFloat = 0
     @State private var showSearch = false
+    @State private var searchInitialQuery = ""
     @State private var showSettings = false
     @State private var showPlayer = false
     @StateObject private var playback = MuzzaPlayback()
@@ -140,6 +141,7 @@ struct ContentView: View {
                     account: account,
                     selectedTab: $selectedTab,
                     showSearch: $showSearch,
+                    searchInitialQuery: $searchInitialQuery,
                     showSettings: $showSettings
                 )
                     .opacity(selectedTab == 0 ? 1 : 0)
@@ -197,7 +199,9 @@ struct ContentView: View {
         .tint(accentTint)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
         .onAppear { MuzzaCacheSettings.apply(); MuzzaListenTogether.shared.attach(playback) }
-        .fullScreenCover(isPresented: $showSearch) { MuzzaSearchView(playback: playback).tint(accentTint) }
+        .fullScreenCover(isPresented: $showSearch) {
+            MuzzaSearchView(playback: playback, initialQuery: searchInitialQuery).tint(accentTint)
+        }
         .fullScreenCover(isPresented: $showSettings) { MuzzaSettingsView(playback: playback, account: account).tint(accentTint) }
         .fullScreenCover(isPresented: $showPlayer) {
             MuzzaPlayerView(playback: playback).tint(accentTint)
@@ -299,6 +303,7 @@ private struct MuzzaHomeView: View {
     @ObservedObject var account: MuzzaAccount
     @Binding var selectedTab: Int
     @Binding var showSearch: Bool
+    @Binding var searchInitialQuery: String
     @Binding var showSettings: Bool
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @State private var sections: [MuzzaLiveSection] = []
@@ -322,18 +327,23 @@ private struct MuzzaHomeView: View {
     @State private var loadedParams: String?
     @State private var loadedExplicit: Bool?
     @State private var loadedAccountScope: String?
+    @State private var showSongRecognition = false
+    @State private var recognitionButtonVisible = true
+    @Environment(\.muzzaBottomOverlayInset) private var bottomOverlayInset
 
     init(
         playback: MuzzaPlayback,
         account: MuzzaAccount,
         selectedTab: Binding<Int>,
         showSearch: Binding<Bool>,
+        searchInitialQuery: Binding<String>,
         showSettings: Binding<Bool>
     ) {
         _playback = ObservedObject(wrappedValue: playback)
         _account = ObservedObject(wrappedValue: account)
         _selectedTab = selectedTab
         _showSearch = showSearch
+        _searchInitialQuery = searchInitialQuery
         _showSettings = showSettings
     }
 
@@ -466,7 +476,18 @@ private struct MuzzaHomeView: View {
 
     var body: some View {
         NavigationStack {
-            MuzzaCollapsingScrollView(title: "Home", playback: playback, account: account, search: { showSearch = true }, settings: { showSettings = true }, onRefresh: { await reload() }) {
+            MuzzaCollapsingScrollView(
+                title: "Home",
+                playback: playback,
+                account: account,
+                search: {
+                    searchInitialQuery = ""
+                    showSearch = true
+                },
+                settings: { showSettings = true },
+                onRefresh: { await reload() },
+                onScrollVisibilityChange: { recognitionButtonVisible = $0 }
+            ) {
                 LazyVStack(alignment: .leading, spacing: 26) {
                     if !chips.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -562,9 +583,40 @@ private struct MuzzaHomeView: View {
                 }
                 .padding(.horizontal, 16).padding(.top, 12)
             }
+            .overlay(alignment: .bottomTrailing) {
+                if recognitionButtonVisible {
+                    Button {
+                        showSongRecognition = true
+                    } label: {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 56, height: 56)
+                            .background(MuzzaAccent.stored.effectiveColor, in: Circle())
+                            .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Recognize song")
+                    .padding(.trailing, 20)
+                    .padding(.bottom, bottomOverlayInset + 16)
+                    .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: recognitionButtonVisible)
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
+            .fullScreenCover(isPresented: $showSongRecognition) {
+                MuzzaSongRecognitionView(playback: playback) { query in
+                    searchInitialQuery = query
+                    showSongRecognition = false
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        showSearch = true
+                    }
+                }
+                .muzzaTint()
+            }
             .task(id: "\(hideExplicit)-\(selectedParams ?? "")-\(account.hasRestoredSession)-\(account.cacheScope ?? "")") {
                 guard account.hasRestoredSession else { return }
                 if loadedAccountScope != account.cacheScope {

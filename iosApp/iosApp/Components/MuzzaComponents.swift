@@ -299,6 +299,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
     let search: () -> Void
     let settings: () -> Void
     var onRefresh: (() async -> Void)? = nil
+    var onScrollVisibilityChange: ((Bool) -> Void)? = nil
     @ViewBuilder let content: () -> Content
     @State private var isRefreshing = false
     @State private var pull: CGFloat = 0
@@ -348,6 +349,11 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                 pull = max(0, y)
                 if y >= 0 {
                     offset = 0
+                    onScrollVisibilityChange?(true)
+                } else if y < lastY - 2 {
+                    onScrollVisibilityChange?(false)
+                } else if y > lastY + 2 {
+                    onScrollVisibilityChange?(true)
                 } else {
                     let hide = headerHeight + topInset
                     offset = min(0, max(-hide, offset + (y - lastY)))

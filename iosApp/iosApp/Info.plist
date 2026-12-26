@@ -18,6 +18,8 @@
     <string>0.7.7</string>
     <key>CFBundleVersion</key>
     <string>49</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Muzza uses the microphone to identify songs playing nearby.</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UIApplicationSceneManifest</key>

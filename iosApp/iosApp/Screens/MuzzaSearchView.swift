@@ -46,8 +46,9 @@ struct MuzzaSearchView: View {
     @State private var suggestionsVisible = false
     @State private var isDeletingHistory = false
 
-    init(playback: MuzzaPlayback) {
+    init(playback: MuzzaPlayback, initialQuery: String = "") {
         _playback = ObservedObject(wrappedValue: playback)
+        _query = State(initialValue: initialQuery)
     }
 
     var body: some View {

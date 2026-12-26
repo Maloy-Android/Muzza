@@ -917,7 +917,7 @@ fun fetchIosHome(
         // Local-only "Keep listening" row, first page only so pagination cannot repeat it.
         // Speed dial and similar recommendations are rendered by Swift from their own
         // sources (like Android's separate flows), not injected into the home sections.
-        val recent = withIosDatabase { it.libraryResponse().recent }
+        val recent = withIosDatabase { it.recentHistory(100) }
         if (recent.isNotEmpty()) {
             resultSections.add(0, IosMediaSection("Keep listening", recent))
         }
@@ -930,11 +930,16 @@ fun fetchIosHome(
 }
 
 fun fetchIosExplore(hideExplicit: Boolean, completion: (String) -> Unit) = iosRequest(completion) {
-    val page = YouTube.explore().getOrThrow()
-    val newMixes = YouTube.newReleasesMixesPlaylists().getOrThrow().newMixesPlaylists
-    val moodsAndGenres = fetchIosMoodAndGenresSections()
-        .flatMap { it.items }
-        .distinctBy { it.id to it.params }
+    val (page, newMixes, moodsAndGenres) = coroutineScope {
+        val page = async { YouTube.explore().getOrThrow() }
+        val mixes = async { YouTube.newReleasesMixesPlaylists().getOrThrow().newMixesPlaylists }
+        val moods = async {
+            fetchIosMoodAndGenresSections()
+                .flatMap { it.items }
+                .distinctBy { it.id to it.params }
+        }
+        Triple(page.await(), mixes.await(), moods.await())
+    }
     IosBridgeResponse(
         sections = buildList {
             newMixes.iosItems(hideExplicit).takeIf { it.isNotEmpty() }?.let {

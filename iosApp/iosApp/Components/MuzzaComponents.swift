@@ -20,12 +20,16 @@ struct MuzzaAddToPlaylistDialog: View {
     @ObservedObject var playback: MuzzaPlayback
     @State private var errorMessage: String?
     @State private var isAdding = false
+    @State private var activePlaylist: MuzzaLiveItem?
+    @State private var activeScope: String?
+    @State private var activeUsesLocalOverlay = false
+    @State private var addSession = MuzzaPlaylistAddSession()
+    @State private var nextItemIndex = 0
+    @State private var confirmationMessage = ""
+    @State private var showAddConfirmation = false
 
     private var playlists: [MuzzaLiveItem] {
-        playback.playlists.filter {
-            $0.kind == "localPlaylist" ||
-                ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-        }
+        playback.playlists
     }
 
     var body: some View {
@@ -36,6 +40,17 @@ struct MuzzaAddToPlaylistDialog: View {
                         Text(errorMessage)
                             .font(.footnote)
                             .foregroundStyle(.red)
+                    }
+                    if playback.addToPlaylistItems.count > 1 && playlists.contains(where: {
+                        MuzzaPlaylistOverlayRules.usesLocalOverlay(
+                            kind: $0.kind, isEditable: $0.isEditable, canSync: playback.canSyncPlaylists
+                        )
+                    }) {
+                        Section {
+                            Text("Duplicate checks may reuse a recent snapshot during this batch. Changes elsewhere may not be detected.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 if playlists.isEmpty {
@@ -50,7 +65,16 @@ struct MuzzaAddToPlaylistDialog: View {
                 } else {
                     ForEach(playlists) { playlist in
                         Button {
-                            add(to: playlist)
+                            if activePlaylist?.libraryPlaylistIdentity != playlist.libraryPlaylistIdentity {
+                                activePlaylist = playlist
+                                activeScope = playback.accountScope
+                                activeUsesLocalOverlay = MuzzaPlaylistOverlayRules.usesLocalOverlay(
+                                    kind: playlist.kind, isEditable: playlist.isEditable, canSync: playback.canSyncPlaylists
+                                )
+                                addSession = MuzzaPlaylistAddSession()
+                                nextItemIndex = 0
+                            }
+                            add(to: playlist, allowFirstDuplicate: false)
                         } label: {
                             HStack(spacing: 12) {
                                 MuzzaArtwork(item: playlist, size: 52)
@@ -85,11 +109,22 @@ struct MuzzaAddToPlaylistDialog: View {
                 if isAdding { ProgressView() }
             }
         }
+        .confirmationDialog(confirmationMessage, isPresented: $showAddConfirmation, titleVisibility: .visible) {
+            if let playlist = activePlaylist {
+                Button("Add anyway") { add(to: playlist, allowFirstDuplicate: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .interactiveDismissDisabled(isAdding)
     }
 
     private func playlistMetadata(_ playlist: MuzzaLiveItem) -> String {
         var details = [String]()
+        if MuzzaPlaylistOverlayRules.usesLocalOverlay(
+            kind: playlist.kind, isEditable: playlist.isEditable, canSync: playback.canSyncPlaylists
+        ) {
+            details.append(NSLocalizedString("Changes are stored on this device", comment: ""))
+        }
         let subtitle = playlist.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !subtitle.isEmpty && !["Playlist", "Local playlist"].contains(where: {
             $0.caseInsensitiveCompare(subtitle) == .orderedSame
@@ -105,20 +140,41 @@ struct MuzzaAddToPlaylistDialog: View {
             : details.joined(separator: " · ")
     }
 
-    private func add(to playlist: MuzzaLiveItem) {
+    private func add(to playlist: MuzzaLiveItem, allowFirstDuplicate: Bool) {
         guard !isAdding else { return }
         isAdding = true
         errorMessage = nil
         Task {
+            defer { isAdding = false }
+            var allowDuplicate = allowFirstDuplicate
             do {
-                for item in playback.addToPlaylistItems {
-                    try await playback.add(item, to: playlist, allowDuplicate: false)
+                while nextItemIndex < playback.addToPlaylistItems.count {
+                    guard playback.accountScope == activeScope,
+                          activeUsesLocalOverlay == MuzzaPlaylistOverlayRules.usesLocalOverlay(
+                            kind: playlist.kind, isEditable: playlist.isEditable, canSync: playback.canSyncPlaylists
+                          ) else {
+                        activePlaylist = nil
+                        throw MuzzaAPIError.requestFailed(
+                            NSLocalizedString("Playlist access changed. Choose the playlist again.", comment: "")
+                        )
+                    }
+                    let item = playback.addToPlaylistItems[nextItemIndex]
+                    try await playback.add(item, to: playlist, allowDuplicate: allowDuplicate, session: addSession)
+                    nextItemIndex += 1
+                    allowDuplicate = false
                 }
                 dismissScreen()
+            } catch MuzzaAPIError.duplicateSong {
+                confirmationMessage = NSLocalizedString("This song is already in the playlist.", comment: "")
+                showAddConfirmation = true
+            } catch MuzzaAPIError.playlistDuplicateCheckUnavailable {
+                confirmationMessage = NSLocalizedString(
+                    "Could not check the complete original playlist for duplicates. Add this song anyway?", comment: ""
+                )
+                showAddConfirmation = true
             } catch {
                 errorMessage = error.localizedDescription
             }
-            isAdding = false
         }
     }
 }
@@ -468,10 +524,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
                     Label(playback.isDownloaded(item) ? "Remove download" : "Download", systemImage: "arrow.down.circle")
                 }
             }
-            if playback.playlists.contains(where: {
-                $0.kind == "localPlaylist" ||
-                    ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-            }) {
+            if !playback.playlists.isEmpty {
                 MuzzaAddToPlaylistMenuButton(item: item, playback: playback)
             }
         }
@@ -618,7 +671,15 @@ struct MuzzaArtwork: View {
     @State private var displayedRequest: ArtworkRequest?
     @State private var localImage: UIImage?
     @State private var localImageID: String?
-    private static let imageCache = NSCache<NSURL, UIImage>()
+    private static let imageCache: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    static func clearMemoryCache() {
+        imageCache.removeAllObjects()
+    }
 
     private struct ArtworkRequest: Hashable {
         let id: String
@@ -633,7 +694,7 @@ struct MuzzaArtwork: View {
     var body: some View {
         let request = artworkRequest
         Group {
-            if request.kind == "localPlaylist", localImageID == request.id, let localImage {
+            if ["localPlaylist", "playlist"].contains(request.kind), localImageID == item.playlistArtworkKey, let localImage {
                 Image(uiImage: localImage).resizable().scaledToFill()
             } else if displayedRequest == request, let modelImage {
                 Image(uiImage: modelImage).resizable().scaledToFill()
@@ -652,9 +713,9 @@ struct MuzzaArtwork: View {
             NotificationCenter.default.publisher(for: MuzzaLocalPlaylistArtworkStore.didChange)
                 .receive(on: DispatchQueue.main)
         ) { notification in
-            guard item.kind == "localPlaylist",
+            guard ["localPlaylist", "playlist"].contains(item.kind),
                   let playlistID = notification.object as? String,
-                  playlistID == item.id else { return }
+                  playlistID == item.playlistArtworkKey else { return }
             localImageID = playlistID
             localImage = MuzzaLocalPlaylistArtworkStore.image(for: playlistID)
         }
@@ -666,9 +727,10 @@ struct MuzzaArtwork: View {
         displayedRequest = request
         modelImage = nil
         isLoadingImage = false
-        if request.kind == "localPlaylist" {
-            localImageID = request.id
-            localImage = MuzzaLocalPlaylistArtworkStore.image(for: request.id)
+        if ["localPlaylist", "playlist"].contains(request.kind) {
+            let key = item.playlistArtworkKey
+            localImageID = key
+            localImage = MuzzaLocalPlaylistArtworkStore.image(for: key)
         } else {
             localImageID = nil
             localImage = nil
@@ -685,35 +747,33 @@ struct MuzzaArtwork: View {
         let key = url as NSURL
         if let cached = Self.imageCache.object(forKey: key) {
             modelImage = cached
-        } else if let data = Self.readDisk(url), let image = UIImage(data: data) {
-            Self.imageCache.setObject(image, forKey: key)
-            modelImage = image
         } else {
             isLoadingImage = true
-            await loadImage(from: url, cacheKey: key, request: request)
+            let data = await Task.detached(priority: .utility) {
+                MuzzaArtworkDiskCache.shared.read(url)
+            }.value
+            guard !Task.isCancelled, displayedRequest == request else { return }
+            if let data, let image = UIImage(data: data) {
+                Self.cache(image, for: key)
+                modelImage = image
+            } else {
+                await loadImage(from: url, cacheKey: key, request: request)
+            }
             if !Task.isCancelled, displayedRequest == request {
                 isLoadingImage = false
             }
         }
     }
 
-    private static let diskDirectory: URL = {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Artwork", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }()
-
-    private static func diskURL(_ url: URL) -> URL {
-        var hash: UInt64 = 14695981039346656037
-        for byte in url.absoluteString.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
-        return diskDirectory.appendingPathComponent(String(hash, radix: 16))
-    }
-
-    private static func readDisk(_ url: URL) -> Data? { try? Data(contentsOf: diskURL(url)) }
-
-    private static func writeDisk(_ data: Data, for url: URL) {
-        try? data.write(to: diskURL(url), options: .atomic)
+    private static func cache(_ image: UIImage, for key: NSURL) {
+        let cost: Int
+        if let cgImage = image.cgImage {
+            let (bytes, overflow) = cgImage.bytesPerRow.multipliedReportingOverflow(by: cgImage.height)
+            cost = overflow ? Int.max : bytes
+        } else {
+            cost = 64 * 1024 * 1024
+        }
+        imageCache.setObject(image, forKey: key, cost: cost)
     }
 
     @MainActor
@@ -722,14 +782,16 @@ struct MuzzaArtwork: View {
             var urlRequest = URLRequest(url: url)
             urlRequest.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
             urlRequest.setValue("image/avif,image/webp,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-            let (data, response) = try await URLSession.shared.data(for: urlRequest)
+            let (data, response) = try await MuzzaArtworkDiskCache.imageSession.data(for: urlRequest)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 throw MuzzaAPIError.requestFailed("The artwork image could not be loaded.")
             }
             guard !Task.isCancelled, displayedRequest == request, let image = UIImage(data: data) else { return }
-            Self.imageCache.setObject(image, forKey: cacheKey)
-            Self.writeDisk(data, for: url)
+            Self.cache(image, for: cacheKey)
             modelImage = image
+            Task.detached(priority: .utility) {
+                MuzzaArtworkDiskCache.shared.write(data, for: url)
+            }
         } catch {
             if !Task.isCancelled, displayedRequest == request { modelImage = nil }
         }
@@ -1441,10 +1503,7 @@ struct MuzzaMediaSectionView: View {
                         }
                     }
                 }
-                if playback.playlists.contains(where: {
-                    $0.kind == "localPlaylist" ||
-                        ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-                }) {
+                if !playback.playlists.isEmpty {
                     MuzzaAddToPlaylistMenuButton(item: item, playback: playback)
                 }
                 let navigationTargets = muzzaNavigationTargets(for: item)
@@ -1482,10 +1541,7 @@ struct MuzzaMediaSectionView: View {
                               systemImage: playback.isSaved(item) ? "bookmark.slash" : "bookmark")
                     }
                     .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-                    if playback.playlists.contains(where: {
-                        $0.kind == "localPlaylist" ||
-                            ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-                    }) {
+                    if !playback.playlists.isEmpty {
                         MuzzaAddToPlaylistMenuButton(item: item, playback: playback)
                     }
                     // Album menus keep "Go to artist" generally, but not inside
@@ -2115,10 +2171,7 @@ private struct MuzzaSongMenuActions: View {
             }
         }
 
-        if playback.playlists.contains(where: {
-            $0.kind == "localPlaylist" ||
-                ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-        }) {
+        if !playback.playlists.isEmpty {
             MuzzaAddToPlaylistMenuButton(item: item, playback: playback)
         }
         if !MuzzaLocalLibrary.isLocal(item) {
@@ -2214,6 +2267,7 @@ struct MuzzaSongRow: View {
     var onPlay: (() -> Void)? = nil
     @State private var duplicatePlaylist: MuzzaLiveItem?
     @State private var showDuplicate = false
+    @State private var duplicateMessage = ""
     @State private var navigationDestination: MuzzaCollectionRoute?
 
     private var isCurrent: Bool {
@@ -2305,7 +2359,7 @@ struct MuzzaSongRow: View {
                 .tint(.red)
             }
         }
-        .confirmationDialog("This song is already in the playlist.", isPresented: $showDuplicate, titleVisibility: .visible) {
+        .confirmationDialog(duplicateMessage, isPresented: $showDuplicate, titleVisibility: .visible) {
             if let target = duplicatePlaylist {
                 Button("Add anyway") { add(to: target, allowDuplicate: true) }
             }
@@ -2366,6 +2420,13 @@ struct MuzzaSongRow: View {
                 try await playback.add(item, to: playlist, allowDuplicate: allowDuplicate)
             } catch MuzzaAPIError.duplicateSong {
                 duplicatePlaylist = playlist
+                duplicateMessage = NSLocalizedString("This song is already in the playlist.", comment: "")
+                showDuplicate = true
+            } catch MuzzaAPIError.playlistDuplicateCheckUnavailable {
+                duplicatePlaylist = playlist
+                duplicateMessage = NSLocalizedString(
+                    "Could not check the complete original playlist for duplicates. Add this song anyway?", comment: ""
+                )
                 showDuplicate = true
             } catch {
                 playback.message = error.localizedDescription

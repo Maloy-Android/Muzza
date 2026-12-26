@@ -159,11 +159,6 @@ struct MuzzaPlayerView: View {
     private var playerForeground: Color { .primary }
     private var playerSecondaryForeground: Color { .secondary }
     private var playerContainer: Color { Color(.secondarySystemFill) }
-    @GestureState private var artworkDragX: CGFloat = 0
-    @State private var artworkSwipeOffset: CGFloat = 0
-    @State private var artworkSwipePreview: MuzzaLiveItem?
-    @State private var artworkPreviewIsPrevious = false
-    @State private var artworkSwipeTask: Task<Void, Never>?
 
     init(playback: MuzzaPlayback) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -188,83 +183,8 @@ struct MuzzaPlayerView: View {
                             .accessibilityLabel("Queue")
                         }
                         if let item = playback.current {
-                            let artworkSize = max(0, min(geometry.size.width - 48, 420))
-                            let dragPreview = artworkDragX == 0 ? nil : adjacentArtwork(for: artworkDragX)
-                            let preview = artworkSwipePreview ?? dragPreview
-                            let previewIsPrevious = artworkSwipePreview == nil
-                                ? artworkDragX > 0 : artworkPreviewIsPrevious
-                            Group {
-                                if let preview {
-                                    HStack(spacing: 0) {
-                                        if previewIsPrevious {
-                                            MuzzaArtwork(item: preview, size: artworkSize)
-                                            MuzzaArtwork(item: item, size: artworkSize)
-                                        } else {
-                                            MuzzaArtwork(item: item, size: artworkSize)
-                                            MuzzaArtwork(item: preview, size: artworkSize)
-                                        }
-                                    }
-                                    .fixedSize(horizontal: true, vertical: false)
-                                    .frame(width: artworkSize, alignment: .leading)
-                                    .offset(
-                                        x: (previewIsPrevious ? -artworkSize : 0)
-                                            + (artworkSwipePreview == nil ? artworkDragX * 0.35 : artworkSwipeOffset)
-                                    )
-                                } else {
-                                    MuzzaArtwork(item: item, size: artworkSize)
-                                }
-                            }
-                                .frame(width: artworkSize, height: artworkSize)
-                                .clipped()
+                            MuzzaArtwork(item: item, size: max(0, min(geometry.size.width - 48, 420)))
                                 .padding(.vertical, 12)
-                                .contentShape(Rectangle())
-                                .simultaneousGesture(
-                                    DragGesture(minimumDistance: 28)
-                                        .updating($artworkDragX) { value, state, _ in
-                                            guard artworkSwipeTask == nil,
-                                                  abs(value.translation.width) > abs(value.translation.height) else { return }
-                                            state = value.translation.width
-                                        }
-                                        .onEnded { value in
-                                            let horizontal = value.translation.width
-                                            guard artworkSwipeTask == nil,
-                                                  abs(horizontal) > 60,
-                                                  abs(horizontal) > abs(value.translation.height),
-                                                  let preview = adjacentArtwork(for: horizontal) else { return }
-                                            let direction: CGFloat = horizontal < 0 ? -1 : 1
-                                            let initialIndex = playback.queueIndex
-                                            let initialID = item.id
-                                            var transaction = Transaction()
-                                            transaction.disablesAnimations = true
-                                            withTransaction(transaction) {
-                                                artworkSwipePreview = preview
-                                                artworkPreviewIsPrevious = direction > 0
-                                                artworkSwipeOffset = horizontal * 0.35
-                                            }
-                                            withAnimation(.easeOut(duration: 0.18)) {
-                                                artworkSwipeOffset = direction * artworkSize
-                                            }
-                                            artworkSwipeTask = Task { @MainActor in
-                                                do {
-                                                    try await Task.sleep(nanoseconds: 180_000_000)
-                                                } catch {
-                                                    return
-                                                }
-                                                if playback.queueIndex == initialIndex,
-                                                   playback.current?.id == initialID,
-                                                   adjacentArtwork(for: horizontal)?.id == preview.id {
-                                                    if direction < 0 {
-                                                        if playback.canAdvance { playback.next() }
-                                                    } else {
-                                                        playback.previous()
-                                                    }
-                                                }
-                                                resetArtworkSwipe()
-                                            }
-                                        }
-                                )
-                                .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.84), value: artworkDragX)
-                                .animation(.easeOut(duration: 0.18), value: artworkSwipeOffset)
                                 .accessibilityAction(named: "Previous track") { playback.previous() }
                                 .accessibilityAction(named: "Next track") {
                                     if playback.canAdvance { playback.next() }
@@ -494,40 +414,12 @@ struct MuzzaPlayerView: View {
         .fullScreenCover(isPresented: $showPlayerMenu) {
             MuzzaCurrentPlayerActionsView(playback: playback).muzzaTint()
         }
-        .onChange(of: playback.queueIndex) { _ in resetArtworkSwipe() }
-        .onChange(of: playback.current?.id) { _ in resetArtworkSwipe() }
-        .onDisappear { resetArtworkSwipe() }
-    }
-
-    private func resetArtworkSwipe() {
-        artworkSwipeTask?.cancel()
-        artworkSwipeTask = nil
-        artworkSwipePreview = nil
-        artworkSwipeOffset = 0
     }
 
     private func timeText(_ value: Double) -> String {
         guard value.isFinite, value > 0 else { return "0:00" }
         let seconds = Int(value)
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
-    }
-
-    private func adjacentArtwork(for horizontal: CGFloat) -> MuzzaLiveItem? {
-        guard playback.queue.indices.contains(playback.queueIndex) else { return nil }
-        let currentIndex = playback.queueIndex
-
-        if horizontal < 0 {
-            if currentIndex + 1 < playback.queue.count {
-                return playback.queue[currentIndex + 1]
-            }
-            return playback.repeatMode == .all ? playback.queue.first : nil
-        }
-
-        guard playback.position <= 3 else { return nil }
-        if currentIndex > 0 {
-            return playback.queue[currentIndex - 1]
-        }
-        return playback.repeatMode == .all ? playback.queue.last : nil
     }
 
     @ViewBuilder
@@ -719,10 +611,7 @@ private struct MuzzaPlayerActionsView: View {
                     }
                 }
 
-                if playback.playlists.contains(where: {
-                    $0.kind == "localPlaylist" ||
-                        ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-                }) {
+                if !playback.playlists.isEmpty {
                     Section("Playlist") {
                         Button {
                             playback.presentAddToPlaylist(for: [item])
@@ -855,6 +744,97 @@ private struct MuzzaQueueView: View {
         }
     }
 
+}
+
+private struct MuzzaArtworkCacheSettingsSection: View {
+    private enum Action {
+        case refresh
+        case setLimit(Int)
+        case clear
+    }
+
+    @State private var limitMB = 250
+    @State private var sizeBytes: Int64?
+    @State private var isBusy = false
+    @State private var showClearConfirmation = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Section("Artwork cache") {
+            Picker("Artwork disk cache limit", selection: Binding(
+                get: { limitMB },
+                set: { value in Task { await update(.setLimit(value)) } }
+            )) {
+                Text("Off").tag(0)
+                Text("100 MB").tag(100)
+                Text("250 MB").tag(250)
+                Text("500 MB").tag(500)
+                Text("1 GB").tag(1024)
+            }
+            .disabled(isBusy || sizeBytes == nil)
+            if let sizeBytes {
+                LabeledContent(
+                    "Cached artwork size",
+                    value: ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .memory)
+                )
+            } else if isBusy {
+                ProgressView()
+            } else {
+                Button("Retry") { Task { await update(.refresh) } }
+            }
+            Button("Clear cached artwork", role: .destructive) {
+                showClearConfirmation = true
+            }
+            .disabled(isBusy || sizeBytes == nil)
+            Text("Only cached artwork is removed. Custom playlist covers and downloaded songs are kept. Artwork may be cached again as you browse.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .task { await update(.refresh) }
+        .confirmationDialog("Clear cached artwork?", isPresented: $showClearConfirmation, titleVisibility: .visible) {
+            Button("Clear cached artwork", role: .destructive) {
+                Task { await update(.clear) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Artwork cache error", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    @MainActor
+    private func update(_ action: Action) async {
+        guard !isBusy else { return }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let (limit, size) = try await Task.detached(priority: .utility) {
+                let cache = MuzzaArtworkDiskCache.shared
+                switch action {
+                case .refresh:
+                    try cache.setLimitBytes(cache.limitBytes)
+                case .setLimit(let megabytes):
+                    try cache.setLimitBytes(Int64(megabytes) * 1024 * 1024)
+                case .clear:
+                    try cache.clear()
+                }
+                return (cache.limitBytes, try cache.sizeBytes())
+            }.value
+            if case .clear = action {
+                MuzzaArtwork.clearMemoryCache()
+                MuzzaPlayback.clearNowPlayingArtworkCache()
+            }
+            limitMB = Int(limit / (1024 * 1024))
+            sizeBytes = size
+        } catch {
+            sizeBytes = nil
+            errorMessage = error.localizedDescription
+        }
+    }
 }
 
 struct MuzzaSettingsView: View {
@@ -1059,6 +1039,7 @@ struct MuzzaSettingsView: View {
                         Text("This cache is separate from songs you explicitly download.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    MuzzaArtworkCacheSettingsSection()
                     Section("Audio cache") {
                         Picker("Cached songs limit", selection: $audioCacheMB) {
                             Text("Off").tag(0)
@@ -1263,12 +1244,14 @@ struct MuzzaImportPlaylistDialog: View {
     let onDismiss: () -> Void
     @State private var showCreateDialog = false
     @State private var isSaving = false
+    @State private var selectedPlaylist: MuzzaLiveItem?
+    @State private var nextSongIndex = 0
+    @State private var activeScope: String?
+    @State private var showAddConfirmation = false
+    @State private var confirmationMessage = ""
 
     var addablePlaylists: [MuzzaLiveItem] {
-        playback.playlists.filter {
-            $0.kind == "localPlaylist" ||
-                ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-        }
+        playback.playlists
     }
 
     var body: some View {
@@ -1296,19 +1279,10 @@ struct MuzzaImportPlaylistDialog: View {
                         ForEach(addablePlaylists) { playlist in
                             Button {
                                 guard !isSaving else { return }
-                                isSaving = true
-                                Task {
-                                    defer { isSaving = false }
-                                    do {
-                                        for song in songs {
-                                            try await playback.add(song, to: playlist, allowDuplicate: false)
-                                        }
-                                        dismissScreen()
-                                        onDismiss()
-                                    } catch {
-                                        playback.message = error.localizedDescription
-                                    }
-                                }
+                                selectedPlaylist = playlist
+                                nextSongIndex = 0
+                                activeScope = playback.accountScope
+                                addSongs(allowFirstDuplicate: false)
                             } label: {
                                 HStack {
                                     MuzzaArtwork(item: playlist, size: 32)
@@ -1352,8 +1326,43 @@ struct MuzzaImportPlaylistDialog: View {
                     }
                 )
             }
+            .confirmationDialog(confirmationMessage, isPresented: $showAddConfirmation, titleVisibility: .visible) {
+                Button("Add anyway") { addSongs(allowFirstDuplicate: true) }
+                Button("Cancel", role: .cancel) {}
+            }
         }
         .interactiveDismissDisabled(isSaving)
+    }
+
+    private func addSongs(allowFirstDuplicate: Bool) {
+        guard let playlist = selectedPlaylist, !isSaving else { return }
+        isSaving = true
+        Task {
+            defer { isSaving = false }
+            var allowDuplicate = allowFirstDuplicate
+            do {
+                while nextSongIndex < songs.count {
+                    guard playback.accountScope == activeScope else {
+                        throw MuzzaAPIError.requestFailed("The account changed while updating the playlist.")
+                    }
+                    try await playback.add(songs[nextSongIndex], to: playlist, allowDuplicate: allowDuplicate)
+                    nextSongIndex += 1
+                    allowDuplicate = false
+                }
+                dismissScreen()
+                onDismiss()
+            } catch MuzzaAPIError.duplicateSong {
+                confirmationMessage = NSLocalizedString("This song is already in the playlist.", comment: "")
+                showAddConfirmation = true
+            } catch MuzzaAPIError.playlistDuplicateCheckUnavailable {
+                confirmationMessage = NSLocalizedString(
+                    "Could not check the complete original playlist for duplicates. Add this song anyway?", comment: ""
+                )
+                showAddConfirmation = true
+            } catch {
+                playback.message = error.localizedDescription
+            }
+        }
     }
 }
 

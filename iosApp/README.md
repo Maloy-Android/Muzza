@@ -10,12 +10,32 @@ If saving a play fails, Muzza reports the error and retries while it remains ope
 
 Use macOS on Apple silicon with Xcode, an iOS simulator, and JDK 21. Open `iosApp.xcodeproj` and build the `iosApp` scheme; its build phase compiles the shared Kotlin framework. The iOS GitHub Actions workflow runs the shared iOS simulator tests and Swift media checks, then builds a signed IPA when signing credentials are configured.
 
+Run the focused playlist overlay storage tests from the repository root with:
+
+```sh
+swiftc iosApp/iosApp/Storage/MuzzaPlaylistOverlayStore.swift iosApp/Tests/PlaylistOverlay/main.swift -o iosApp/Tests/playlist-overlay-tests
+iosApp/Tests/playlist-overlay-tests iosApp/Tests/playlist-overlay-data
+rm iosApp/Tests/playlist-overlay-tests
+```
+
+For the artwork disk cache, run:
+
+```sh
+swiftc iosApp/iosApp/Storage/MuzzaArtworkDiskCache.swift iosApp/Tests/ArtworkCache/main.swift -o iosApp/Tests/artwork-cache-tests
+iosApp/Tests/artwork-cache-tests iosApp/Tests/artwork-cache-data
+rm iosApp/Tests/artwork-cache-tests
+```
+
 ## Account and offline audio
 
 YouTube sign-in uses an isolated web view; the session is verified and stored in the device Keychain. A previously verified profile can be restored without a network connection. Google may reject sign-in in an embedded web view, in which case a session cookie from the user's own account can be entered on the device. Never put cookies in source code or share them with another person.
 
 The YouTube Music library can be browsed separately from the on-device library. Liked-song changes can be sent to YouTube when the account sync setting is enabled. Album, artist, and playlist saves currently remain on the device.
 
+Tracks added to a non-editable YouTube playlist, or to an editable YouTube playlist while signed out, are stored on this device and shown alongside the original tracks; they do not change the original playlist. Duplicate checks load the original playlist, including continuation pages. Batch additions can reuse a complete snapshot for up to 30 seconds from the start of its fetch; changes elsewhere during that time may not be detected. If the original cannot be checked, adding anyway requires confirmation. Custom playlist covers are also stored on this device. These local changes are not synced to other devices.
+
 Stored collection metadata is available offline; audio requires a downloaded or cached file. Home recommendations, search, streaming, radio, and synchronization still require a network connection. Downloads are stored in the app's Application Support directory. Keep the app open during a download; background download scheduling is not implemented. Lyrics are requested from LRCLIB or KuGou when needed and stored locally.
+
+Settings > Storage controls the artwork disk-cache limit and lets you clear cached artwork. Custom playlist covers and downloaded songs are stored separately and are not removed.
 
 The iOS version does not yet include every Android feature, including background downloads, full two-way library synchronization, ListenTogether, Spotify import, Discord integration, and advanced audio effects.

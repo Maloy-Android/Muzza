@@ -174,6 +174,13 @@
 "Storage" = "Хранилище";
 "Privacy" = "Конфиденциальность";
 "Audio cache" = "Кэш аудио";
+"Artwork cache" = "Кэш обложек";
+"Artwork disk cache limit" = "Лимит кэша обложек на диске";
+"Cached artwork size" = "Размер кэша обложек";
+"Clear cached artwork" = "Очистить кэш обложек";
+"Clear cached artwork?" = "Очистить кэш обложек?";
+"Artwork cache error" = "Ошибка кэша обложек";
+"Only cached artwork is removed. Custom playlist covers and downloaded songs are kept. Artwork may be cached again as you browse." = "Удаляются только кэшированные обложки. Пользовательские обложки плейлистов и загруженные треки сохраняются. При просмотре обложки могут снова кэшироваться.";
 "Cached songs limit" = "Лимит кэша треков";
 "Cached songs" = "Кэшированные треки";
 "Cached audio size" = "Размер кэшированных файлов";
@@ -317,3 +324,9 @@
 "Forgotten favorites" = "Забытое избранное";
 "Your daily discover" = "Ваша ежедневная подборка";
 "From the community" = "От сообщества";
+"Changes are stored on this device" = "Изменения сохраняются на этом устройстве";
+"Only locally added songs are available." = "Доступны только добавленные на этом устройстве треки.";
+"Could not check the complete original playlist for duplicates. Add this song anyway?" = "Не удалось проверить весь исходный плейлист на дубликаты. Всё равно добавить этот трек?";
+"Could not load the complete playlist; playing available tracks." = "Не удалось загрузить весь плейлист; воспроизводятся доступные треки.";
+"Playlist access changed. Choose the playlist again." = "Доступ к плейлисту изменился. Выберите плейлист заново.";
+"Duplicate checks may reuse a recent snapshot during this batch. Changes elsewhere may not be detected." = "При добавлении нескольких треков проверка дубликатов может использовать недавний снимок плейлиста. Изменения на других устройствах могут остаться незамеченными.";

@@ -225,12 +225,20 @@ private struct MuzzaLibraryCategoryView: View {
         let counts = Dictionary(uniqueKeysWithValues: (activeFilterSnapshot?.artists ?? []).map {
             ($0.item.id, $0.songCount)
         })
-        return sortedArtists.filter {
+        let artists = sortedArtists.filter {
             MuzzaMediaRules.searchMatches(query: librarySearchText, title: $0.title, subtitle: $0.subtitle)
-        }.map { artist in
-            let count = counts[artist.id] ?? liked.filter { song in
-                song.artists?.contains { $0.id == artist.id } == true
-            }.count
+        }
+        let missingIDs = Set(artists.lazy.map(\.id).filter { counts[$0] == nil })
+        var likedCounts: [String: Int] = [:]
+        if !missingIDs.isEmpty {
+            for song in liked {
+                for id in Set(song.artists?.compactMap(\.id) ?? []) where missingIDs.contains(id) {
+                    likedCounts[id, default: 0] += 1
+                }
+            }
+        }
+        return artists.map { artist in
+            let count = counts[artist.id] ?? likedCounts[artist.id] ?? 0
             return artist.withSubtitle(
                 muzzaLocalizedCount(count, singular: "song", few: "songs few", plural: "songs")
             )
@@ -356,10 +364,7 @@ private struct MuzzaLibraryCategoryView: View {
                                 .buttonStyle(.bordered)
                             }
                             if category == .songs || category == .downloads || category == .history {
-                                let addablePlaylists = playback.playlists.filter {
-                                    $0.kind == "localPlaylist" ||
-                                        ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-                                }
+                                let addablePlaylists = playback.playlists
                                 if !addablePlaylists.isEmpty {
                                     Button {
                                         let items = (category == .songs ? sortedSongs
@@ -676,15 +681,16 @@ private struct MuzzaLibraryCategoryView: View {
                 }
             }
         case .songs:
+            let items = sortedSongs
             filterChips(MuzzaSongFilter.allCases, selection: $songFilter)
-            if sortedSongs.isEmpty {
+            if items.isEmpty {
                 MuzzaEmptyView(
                     symbol: songFilter == .liked ? "heart" : "music.note",
                     message: songFilter == .liked ? "No liked songs yet." : "No songs in your library yet."
                 )
             } else {
-                ForEach(Array(sortedSongs.enumerated()), id: \.offset) { index, item in
-                    selectableSongRow(item: item, queue: sortedSongs, index: index)
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    selectableSongRow(item: item, queue: items, index: index)
                 }
             }
         case .albums:
@@ -718,6 +724,7 @@ private struct MuzzaLibraryCategoryView: View {
                 }
             }
         case .history:
+            let items = filteredRecent
             if let historyError, !historyLoaded {
                 MuzzaErrorView(message: historyError) {
                     Task { await loadHistory() }
@@ -729,14 +736,14 @@ private struct MuzzaLibraryCategoryView: View {
             } else {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     searchField(placeholder: "Search in history", text: $historySearchText)
-                    if filteredRecent.isEmpty {
+                    if items.isEmpty {
                         MuzzaEmptyView(symbol: "magnifyingglass", message: "No matching songs.")
                     } else {
                         ForEach(groupedHistory) { group in
                             Text(LocalizedStringKey(group.title)).font(.title2.bold()).foregroundStyle(Color.accentColor)
                                 .padding(.top, 8)
                             ForEach(group.entries) { entry in
-                                selectableSongRow(item: entry.item, queue: filteredRecent, index: entry.index)
+                                selectableSongRow(item: entry.item, queue: items, index: entry.index)
                             }
                         }
                     }
@@ -1683,6 +1690,7 @@ struct MuzzaCollectionView: View {
     @Environment(\.muzzaBottomOverlayInset) private var bottomOverlayInset
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @State private var songs: [MuzzaLiveItem] = []
+    @State private var remoteSongs: [MuzzaLiveItem] = []
     @State private var sections: [MuzzaLiveSection] = []
     @State private var resolvedCollection: MuzzaLiveItem?
     @State private var headerTitleVisible = true
@@ -1883,7 +1891,15 @@ struct MuzzaCollectionView: View {
                         .onAppear { Task { await loadRelated() } }
                 }
                 if !isSearchingPlaylist, let pageError {
-                    MuzzaErrorView(message: pageError) { Task { await loadMore() } }
+                    MuzzaErrorView(message: pageError) {
+                        Task {
+                            if continuation == nil {
+                                await reload(forceRemote: true)
+                            } else {
+                                await loadMore()
+                            }
+                        }
+                    }
                 } else if !isSearchingPlaylist, continuation != nil && !isLoading && !isRefreshingCollection {
                     MuzzaSongRowsSkeleton(count: 2)
                         .onAppear { Task { await loadMore() } }
@@ -2105,7 +2121,11 @@ struct MuzzaCollectionView: View {
                     Spacer()
                 }
                 .padding(.top, 8)
-            } else if route.kind == "localPlaylist" {
+            } else if route.kind == "localPlaylist" || (route.kind == "playlist" && playback.playlists.contains(where: {
+                $0.kind == "playlist" &&
+                    MuzzaPlaylistOverlayStore<MuzzaLiveItem>.canonicalID($0.id) ==
+                    MuzzaPlaylistOverlayStore<MuzzaLiveItem>.canonicalID(route.resourceID)
+            })) {
                 HStack {
                     Spacer()
                     MuzzaLocalPlaylistArtwork(item: collection, size: 220)
@@ -2331,6 +2351,7 @@ struct MuzzaCollectionView: View {
         relatedError = nil
         if !canPreserveItems {
             songs = []
+            remoteSongs = []
             sections = []
             resolvedCollection = nil
             continuation = nil
@@ -2346,7 +2367,7 @@ struct MuzzaCollectionView: View {
         do {
             if let cached = try await MuzzaAPI.cachedCollection(route, hideExplicit: hideExplicit) {
                 guard !Task.isCancelled, requestID == id else { return }
-                applyCollection(cached, key: key)
+                try applyCollection(cached, key: key)
                 isLoading = false
                 if !forceRemote, let cachedAt = cached.cachedAt {
                     let age = Date().timeIntervalSince1970 - Double(cachedAt)
@@ -2356,15 +2377,28 @@ struct MuzzaCollectionView: View {
             }
             let response = try await MuzzaAPI.collection(route, hideExplicit: hideExplicit, forceRemote: true)
             guard !Task.isCancelled, requestID == id else { return }
-            applyCollection(response, key: key)
+            try applyCollection(response, key: key)
         } catch {
             guard !Task.isCancelled, requestID == id else { return }
             loadError = error.localizedDescription
+            if loadedKey != key, route.kind == "playlist" {
+                resolvedCollection = playback.playlists.first {
+                    $0.kind == "playlist" &&
+                        MuzzaPlaylistOverlayStore<MuzzaLiveItem>.canonicalID($0.id) ==
+                        MuzzaPlaylistOverlayStore<MuzzaLiveItem>.canonicalID(route.resourceID)
+                }
+                do {
+                    songs = try playback.playlistTracks([], kind: route.kind, id: route.resourceID, hideExplicit: hideExplicit)
+                } catch {
+                    loadError = error.localizedDescription
+                }
+            }
         }
     }
 
-    private func applyCollection(_ response: MuzzaLiveResponse, key: String) {
-        songs = albumTracks(visible(response.items))
+    private func applyCollection(_ response: MuzzaLiveResponse, key: String) throws {
+        remoteSongs = albumTracks(visible(response.items))
+        songs = try playback.playlistTracks(remoteSongs, kind: route.kind, id: route.resourceID, hideExplicit: hideExplicit)
         sections = response.sections
         if let collection = response.collection {
             resolvedCollection = collection
@@ -2375,7 +2409,12 @@ struct MuzzaCollectionView: View {
                 }.count
             }
         }
-        continuation = response.continuation
+        if response.continuation == "" {
+            continuation = nil
+            pageError = "YouTube returned an invalid continuation."
+        } else {
+            continuation = response.continuation
+        }
         relatedContinuation = response.relatedContinuation
         loadedContinuations.removeAll()
         loadedKey = key
@@ -2396,10 +2435,15 @@ struct MuzzaCollectionView: View {
                 playlistId: resolvedCollection?.playlistId
             )
             guard !Task.isCancelled, requestID == id else { return }
+            let updatedRemote = albumTracks(remoteSongs + visible(response.items))
+            let updatedSongs = try playback.playlistTracks(updatedRemote, kind: route.kind, id: route.resourceID, hideExplicit: hideExplicit)
             loadedContinuations.insert(token)
-            songs = albumTracks(songs + visible(response.items))
+            remoteSongs = updatedRemote
+            songs = updatedSongs
             sections = mergedSections(response.sections, preserving: sections)
-            if response.continuation == token || response.continuation.map({ loadedContinuations.contains($0) }) == true {
+            if response.continuation == "" ||
+                response.continuation == token ||
+                response.continuation.map({ loadedContinuations.contains($0) }) == true {
                 pageError = "YouTube returned an invalid continuation."
                 continuation = nil
             } else {
@@ -2570,7 +2614,7 @@ private struct MuzzaLocalPlaylistArtwork: View {
         .confirmationDialog("Remove custom cover?", isPresented: $showRemoveConfirmation) {
             Button("Remove", role: .destructive) {
                 do {
-                    try MuzzaLocalPlaylistArtworkStore.remove(for: item.id)
+                    try MuzzaLocalPlaylistArtworkStore.remove(for: item.playlistArtworkKey)
                     customArtwork = nil
                 } catch {
                     artworkError = error.localizedDescription
@@ -2588,15 +2632,15 @@ private struct MuzzaLocalPlaylistArtwork: View {
         } message: {
             Text(artworkError ?? "")
         }
-        .task(id: item.id) {
-            customArtwork = MuzzaLocalPlaylistArtworkStore.image(for: item.id)
+        .task(id: item.playlistArtworkKey) {
+            customArtwork = MuzzaLocalPlaylistArtworkStore.image(for: item.playlistArtworkKey)
         }
         .onReceive(
             NotificationCenter.default.publisher(for: MuzzaLocalPlaylistArtworkStore.didChange)
                 .receive(on: DispatchQueue.main)
         ) { notification in
-            guard notification.object as? String == item.id else { return }
-            customArtwork = MuzzaLocalPlaylistArtworkStore.image(for: item.id)
+            guard notification.object as? String == item.playlistArtworkKey else { return }
+            customArtwork = MuzzaLocalPlaylistArtworkStore.image(for: item.playlistArtworkKey)
         }
         .onChange(of: photoSelection) { selection in
             guard let selection else { return }
@@ -2605,7 +2649,7 @@ private struct MuzzaLocalPlaylistArtwork: View {
                     guard let data = try await selection.loadTransferable(type: Data.self) else {
                         throw MuzzaAPIError.requestFailed("No image was selected.")
                     }
-                    customArtwork = try MuzzaLocalPlaylistArtworkStore.save(data, for: item.id)
+                    customArtwork = try MuzzaLocalPlaylistArtworkStore.save(data, for: item.playlistArtworkKey)
                 } catch {
                     artworkError = error.localizedDescription
                 }

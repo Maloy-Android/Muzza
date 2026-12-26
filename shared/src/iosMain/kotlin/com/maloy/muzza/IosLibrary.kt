@@ -91,9 +91,17 @@ internal fun MuzzaDatabase.songToIosMediaItem(song: SongEntity): IosMediaItem {
         }
     }
     val album = song.albumId?.let { id ->
+        val savedAlbum = albumQueries.selectById(id).executeAsOneOrNull()
+        val albumArtists = artists.ifEmpty {
+            song.artistName?.takeIf(String::isNotBlank)?.let { listOf(IosArtistMetadata(name = it)) }.orEmpty()
+        }
         IosAlbumMetadata(
             id = id,
-            title = albumQueries.selectById(id).executeAsOneOrNull()?.title ?: song.albumName.orEmpty(),
+            title = savedAlbum?.title?.takeUnless(::isGenericIosAlbumTitle)
+                ?: song.albumName?.takeUnless(::isGenericIosAlbumTitle)
+                ?: savedAlbum?.title ?: song.albumName.orEmpty(),
+            thumbnail = savedAlbum?.thumbnailUrl?.takeIf(String::isNotBlank) ?: song.thumbnailUrl,
+            artists = albumArtists,
         )
     }
     return song.toIosMediaItem().copy(artists = artists, album = album)
@@ -133,7 +141,8 @@ internal fun MuzzaDatabase.saveSong(item: IosMediaItem, liked: Boolean? = null) 
                 lastUpdateTime = now(),
             )).copy(
                 title = albumTitle,
-                thumbnailUrl = album?.thumbnailUrl?.takeIf(String::isNotBlank)
+                thumbnailUrl = albumMetadata.thumbnail?.takeIf(String::isNotBlank)
+                    ?: album?.thumbnailUrl?.takeIf(String::isNotBlank)
                     ?: item.thumbnail.takeIf(String::isNotBlank),
                 lastUpdateTime = now(),
             ).toDb(),
@@ -164,20 +173,28 @@ internal fun MuzzaDatabase.saveSong(item: IosMediaItem, liked: Boolean? = null) 
 }
 
 internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
-    val liked = songQueries.selectLiked().executeAsList().map { songToIosMediaItem(it.toModel()) }
-    val librarySongs = songQueries.selectAll().executeAsList()
+    val songCache = mutableMapOf<String, IosMediaItem>()
+    fun mediaItem(song: SongEntity): IosMediaItem =
+        songCache.getOrPut(song.id) { songToIosMediaItem(song) }
+    val allSongs = songQueries.selectAll().executeAsList()
+    val liked = songQueries.selectLiked().executeAsList().map { mediaItem(it.toModel()) }
+    val librarySongs = allSongs
         .filter { it.inLibrary != null }
         .sortedByDescending { it.inLibrary }
-        .map { songToIosMediaItem(it.toModel()) }
+        .map { mediaItem(it.toModel()) }
     val playlists = playlistQueries.selectAll().executeAsList()
         .sortedByDescending { it.bookmarkedAt ?: it.lastUpdateTime ?: it.createdAt.orEmpty() }
         .filter { it.isLocal != 0L || it.bookmarkedAt != null }.map { playlist ->
-        val count = playlistSongMapQueries.countByPlaylist(playlist.id).executeAsOne()
+        val subtitle = if (playlist.isLocal != 0L) {
+            val count = playlistSongMapQueries.countByPlaylist(playlist.id).executeAsOne()
+            "$count ${if (count == 1L) "song" else "songs"}"
+        } else {
+            playlist.playlistAuthorName?.takeIf(String::isNotBlank) ?: "Playlist"
+        }
         IosMediaItem(
             id = if (playlist.isLocal != 0L) playlist.id else playlist.browseId ?: playlist.id,
             title = playlist.name,
-            subtitle = if (playlist.isLocal != 0L) "$count ${if (count == 1L) "song" else "songs"}"
-            else playlist.playlistAuthorName?.takeIf(String::isNotBlank) ?: "Playlist",
+            subtitle = subtitle,
             thumbnail = playlist.thumbnailUrl.orEmpty(),
             kind = if (playlist.isLocal != 0L) "localPlaylist" else "playlist",
             isEditable = playlist.isEditable != 0L,
@@ -227,10 +244,10 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
             artists = listOf(IosArtistMetadata(artist.id, artist.name, artist.thumbnailUrl, artist.isProfile != 0L)),
         )
     }
-    val downloads = songQueries.selectAll().executeAsList()
+    val downloads = allSongs
         .filter { it.dateDownload != null }
         .sortedByDescending { it.dateDownload }
-        .map { songToIosMediaItem(it.toModel()) }
+        .map { mediaItem(it.toModel()) }
     return IosBridgeResponse(
         items = liked,
         playlists = playlists,
@@ -238,15 +255,19 @@ internal fun MuzzaDatabase.libraryResponse(): IosBridgeResponse {
         artists = artists,
         downloads = downloads,
         librarySongs = librarySongs,
-        recent = recentHistory(100),
+        recent = recentHistory(100, songCache),
     )
 }
 
-private fun MuzzaDatabase.recentHistory(limit: Long): List<IosMediaItem> =
+internal fun MuzzaDatabase.recentHistory(
+    limit: Long,
+    cachedSongs: Map<String, IosMediaItem> = emptyMap(),
+): List<IosMediaItem> =
     eventQueries.selectRecentBySong(limit).executeAsList()
         .mapNotNull { event ->
-            songQueries.selectById(event.songId).executeAsOneOrNull()?.toModel()
-                ?.let { songToIosMediaItem(it).copy(playedAt = event.timestamp) }
+            val song = cachedSongs[event.songId]
+                ?: songQueries.selectById(event.songId).executeAsOneOrNull()?.toModel()?.let { songToIosMediaItem(it) }
+            song?.copy(playedAt = event.timestamp)
         }
 
 internal fun MuzzaDatabase.localPlaylistResponse(id: String): IosBridgeResponse {

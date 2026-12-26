@@ -671,10 +671,7 @@ private struct MuzzaSearchItemRow: View {
     }
 
     private var hasEditablePlaylist: Bool {
-        playback.playlists.contains {
-            $0.kind == "localPlaylist" ||
-                ($0.kind == "playlist" && $0.isEditable == true && playback.canSyncPlaylists)
-        }
+        !playback.playlists.isEmpty
     }
 
     private func addCollectionToPlaylist() {
@@ -706,6 +703,9 @@ private struct MuzzaSearchItemRow: View {
                 guard playback.accountScope == scope else {
                     throw MuzzaAPIError.requestFailed(NSLocalizedString("The account changed while loading the collection.", comment: ""))
                 }
+                songs = try playback.playlistTracks(
+                    songs, kind: item.kind, id: item.id, hideExplicit: explicit
+                )
                 guard !songs.isEmpty else {
                     throw MuzzaAPIError.requestFailed(NSLocalizedString("This collection has no playable songs.", comment: ""))
                 }

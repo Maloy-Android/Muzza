@@ -160,7 +160,14 @@ final class MuzzaPlayback: ObservableObject {
     @Published var message: String?
     @Published var playbackError: String?
     @Published var importedM3USongs: [MuzzaLiveItem] = []
-    @Published var showImportPlaylistDialog = false
+    private var importPlaylistAddSession: MuzzaPlaylistAddSession?
+    @Published var showImportPlaylistDialog = false {
+        didSet {
+            if showImportPlaylistDialog != oldValue {
+                importPlaylistAddSession = showImportPlaylistDialog ? MuzzaPlaylistAddSession() : nil
+            }
+        }
+    }
     @Published private(set) var addToPlaylistItems: [MuzzaLiveItem] = []
     @Published var showAddToPlaylistDialog = false
 
@@ -226,6 +233,10 @@ final class MuzzaPlayback: ObservableObject {
     private var audioRouteObserver: NSObjectProtocol?
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private static let nowPlayingArtworkCache = NSCache<NSString, UIImage>()
+
+    static func clearNowPlayingArtworkCache() {
+        nowPlayingArtworkCache.removeAllObjects()
+    }
     private static let playEventsKey = "muzza.playEvents"
     private static let recentPlayedAtKey = "muzza.recentPlayedAt"
     private var nowPlayingArtworkTask: Task<Void, Never>?
@@ -313,6 +324,68 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     var canSyncPlaylists: Bool { hasSignedInAccount }
+
+    private var playlistOverlayStore: MuzzaPlaylistOverlayStore<MuzzaLiveItem> {
+        MuzzaPlaylistOverlayStore(directory: FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask
+        )[0].appendingPathComponent("Muzza/PlaylistAdditions", isDirectory: true))
+    }
+
+    func playlistTracks(_ tracks: [MuzzaLiveItem], kind: String, id: String, hideExplicit: Bool) throws -> [MuzzaLiveItem] {
+        guard kind == "playlist" else { return tracks }
+        let additions = try playlistOverlayStore.items(for: id)
+            .filter { !hideExplicit || !($0.explicit ?? false) }
+        return MuzzaPlaylistOverlayRules.merge(tracks, additions: additions)
+    }
+
+    private func originalPlaylistContains(
+        _ item: MuzzaLiveItem, playlist: MuzzaLiveItem, session: MuzzaPlaylistAddSession?
+    ) async throws -> Bool {
+        let route = MuzzaCollectionRoute(item: playlist)
+        let scope = accountScope
+        let playlistID = MuzzaPlaylistOverlayStore<MuzzaLiveItem>.canonicalID(playlist.id)
+        if let trackIDs = session?.trackIDs(playlistID: playlistID, params: playlist.params, scope: scope) {
+            return trackIDs.contains(item.id)
+        }
+        let capturedAt = Date()
+        let capturedUptime = ProcessInfo.processInfo.systemUptime
+        do {
+            var response = try await MuzzaAPI.collection(route, hideExplicit: false, forceRemote: true)
+            var scan = MuzzaPlaylistDuplicateScan(trackID: item.id)
+            var trackIDs = Set<String>()
+            while true {
+                guard accountScope == scope else {
+                    throw MuzzaAPIError.requestFailed("The account changed while updating the playlist.")
+                }
+                let pageIDs = response.items.filter { $0.kind == "song" }.map(\.id)
+                trackIDs.formUnion(pageIDs)
+                switch scan.consume(
+                    trackIDs: pageIDs, continuation: response.continuation, stopWhenFound: session == nil
+                ) {
+                case .found:
+                    return true
+                case .complete:
+                    session?.save(
+                        trackIDs: trackIDs, playlistID: playlistID, params: playlist.params,
+                        scope: scope, capturedAt: capturedAt, capturedUptime: capturedUptime
+                    )
+                    return trackIDs.contains(item.id)
+                case .invalid:
+                    throw MuzzaAPIError.playlistDuplicateCheckUnavailable
+                case .next(let token):
+                    response = try await MuzzaAPI.collection(
+                        route, hideExplicit: false, continuation: token, playlistId: playlist.playlistId
+                    )
+                }
+            }
+        } catch {
+            try Task.checkCancellation()
+            guard accountScope == scope else {
+                throw MuzzaAPIError.requestFailed("The account changed while updating the playlist.")
+            }
+            throw MuzzaAPIError.playlistDuplicateCheckUnavailable
+        }
+    }
 
     func listeningPlaylistID(id: String, kind: String) -> String? {
         MuzzaMediaRules.listeningPlaylistID(
@@ -656,6 +729,7 @@ final class MuzzaPlayback: ObservableObject {
             "muzza.audioQuality", "muzza.normalizeAudio", "muzza.skipSilence",
             "muzza.autoplayBluetooth", "muzza.autoSkipError", "muzza.pauseListenHistory",
             "muzza.pauseSearchHistory", "muzza.cacheMemoryMB", "muzza.cacheDiskMB",
+            MuzzaArtworkDiskCache.limitKey,
             "muzza.syncLikes", "muzza.shuffle", "muzza.playbackRate", "muzza.repeatMode",
             "muzza.librarySort"
         ]
@@ -921,7 +995,11 @@ final class MuzzaPlayback: ObservableObject {
         }
         importedM3USongs = songs
         showImportPlaylistDialog = true
-        message = "Matched \(songs.count) of \(queries.count) M3U entries. Choose a playlist."
+        message = "Matched \(songs.count) of \(queries.count) M3U entries. Choose a playlist. "
+            + NSLocalizedString(
+                "Duplicate checks may reuse a recent snapshot during this batch. Changes elsewhere may not be detected.",
+                comment: ""
+            )
         return true
     }
 
@@ -1045,9 +1123,41 @@ final class MuzzaPlayback: ObservableObject {
         await changeLibrary { try await MuzzaAPI.renamePlaylist(playlist, name: name) }
     }
 
-    func add(_ item: MuzzaLiveItem, to playlist: MuzzaLiveItem, allowDuplicate: Bool) async throws {
+    func add(
+        _ item: MuzzaLiveItem, to playlist: MuzzaLiveItem, allowDuplicate: Bool,
+        session: MuzzaPlaylistAddSession? = nil
+    ) async throws {
         guard libraryLoaded, !isLibraryBusy else {
             throw MuzzaAPIError.requestFailed("The library is not ready.")
+        }
+        if MuzzaPlaylistOverlayRules.usesLocalOverlay(
+            kind: playlist.kind, isEditable: playlist.isEditable, canSync: canSyncPlaylists
+        ) {
+            guard item.kind == "song", !item.id.isEmpty else {
+                throw MuzzaAPIError.requestFailed("Only songs can be added to a playlist.")
+            }
+            isLibraryBusy = true
+            let scope = accountScope
+            defer { finishLibraryOperation() }
+            if !allowDuplicate {
+                let additions = try playlistOverlayStore.items(for: playlist.id)
+                if additions.contains(where: { $0.id == item.id && $0.kind == "song" }) {
+                    throw MuzzaAPIError.duplicateSong
+                }
+                let batchSession = session ?? (showImportPlaylistDialog ? importPlaylistAddSession : nil)
+                let found = try await originalPlaylistContains(item, playlist: playlist, session: batchSession)
+                guard accountScope == scope else {
+                    throw MuzzaAPIError.requestFailed("The account changed while updating the playlist.")
+                }
+                if found { throw MuzzaAPIError.duplicateSong }
+            }
+            try Task.checkCancellation()
+            let added = try playlistOverlayStore.append(item, to: playlist.id) {
+                !allowDuplicate && $0.mediaIdentity == item.mediaIdentity
+            }
+            guard added else { throw MuzzaAPIError.duplicateSong }
+            collectionsChangeToken += 1
+            return
         }
         isLibraryBusy = true
         libraryRevision += 1
@@ -1062,11 +1172,7 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     func presentAddToPlaylist(for items: [MuzzaLiveItem]) {
-        let addablePlaylists = playlists.contains {
-            $0.kind == "localPlaylist" ||
-                ($0.kind == "playlist" && $0.isEditable == true && canSyncPlaylists)
-        }
-        guard !items.isEmpty, addablePlaylists else { return }
+        guard !items.isEmpty, !playlists.isEmpty else { return }
         addToPlaylistItems = items
         showAddToPlaylistDialog = true
     }
@@ -1397,19 +1503,53 @@ final class MuzzaPlayback: ObservableObject {
         isLoadingCollection = true
         let queueIdentityAtRequest = queueIdentity
         let queueRevisionAtRequest = queueRevision
+        let scopeAtRequest = accountScope
+        let hideExplicit = UserDefaults.standard.bool(forKey: "muzza.hideExplicit")
         Task {
             defer { isLoadingCollection = false }
             do {
                 let response = try await MuzzaAPI.collection(
                     MuzzaCollectionRoute(item: item),
-                    hideExplicit: UserDefaults.standard.bool(forKey: "muzza.hideExplicit")
+                    hideExplicit: hideExplicit
                 )
                 guard queueIdentity == queueIdentityAtRequest,
-                      queueRevision == queueRevisionAtRequest else { return }
+                      queueRevision == queueRevisionAtRequest,
+                      accountScope == scopeAtRequest else { return }
+                let additions = try playlistTracks([], kind: item.kind, id: item.id, hideExplicit: hideExplicit)
+                var baseItems = response.items + response.sections.flatMap(\.items)
+                var incomplete = false
+                if MuzzaPlaylistOverlayRules.needsCompletePlayback(
+                    kind: item.kind, radio: radio, hasVisibleAdditions: !additions.isEmpty
+                ) {
+                    var continuation = response.continuation
+                    var tokens = Set<String>()
+                    while let token = continuation {
+                        guard !token.isEmpty, tokens.insert(token).inserted else {
+                            incomplete = true
+                            break
+                        }
+                        do {
+                            let page = try await MuzzaAPI.collection(
+                                MuzzaCollectionRoute(item: item), hideExplicit: hideExplicit,
+                                continuation: token, playlistId: response.collection?.playlistId ?? item.playlistId
+                            )
+                            guard queueIdentity == queueIdentityAtRequest,
+                                  queueRevision == queueRevisionAtRequest,
+                                  accountScope == scopeAtRequest else { return }
+                            baseItems += page.items
+                            continuation = page.continuation
+                        } catch {
+                            try Task.checkCancellation()
+                            incomplete = true
+                            break
+                        }
+                    }
+                }
                 var seen = Set<String>()
-                let songs = (response.items + response.sections.flatMap(\.items)).filter {
+                let baseSongs = baseItems.filter {
                     $0.kind == "song" && seen.insert($0.id).inserted
                 }
+                let songs = MuzzaPlaylistOverlayRules.merge(baseSongs, additions: additions)
                 let playlistID = listeningPlaylistID(
                     id: item.playlistId.flatMap { $0.isEmpty ? nil : $0 } ?? item.id,
                     kind: item.kind
@@ -1424,7 +1564,8 @@ final class MuzzaPlayback: ObservableObject {
                         throw MuzzaAPIError.requestFailed("YouTube did not provide a radio endpoint for this collection.")
                     }
                     guard queueIdentity == queueIdentityAtRequest,
-                          queueRevision == queueRevisionAtRequest else { return }
+                          queueRevision == queueRevisionAtRequest,
+                          accountScope == scopeAtRequest else { return }
                     startCollectionRadio(
                         endpoint: endpoint,
                         excludingTrackID: songs.first?.id,
@@ -1440,10 +1581,33 @@ final class MuzzaPlayback: ObservableObject {
                     } else {
                         play(first, in: songs, startingAt: 0, queueTitle: item.title, playlistID: playlistID)
                     }
+                    if incomplete { message = "Could not load the complete playlist; playing available tracks." }
                 }
             } catch {
-                guard queueIdentity == queueIdentityAtRequest,
-                      queueRevision == queueRevisionAtRequest else { return }
+                guard !Task.isCancelled, queueIdentity == queueIdentityAtRequest,
+                      queueRevision == queueRevisionAtRequest,
+                      accountScope == scopeAtRequest else { return }
+                if item.kind == "playlist" && !radio {
+                    do {
+                        let tracks = try playlistTracks(
+                            [], kind: item.kind, id: item.id,
+                            hideExplicit: hideExplicit
+                        )
+                        if let first = tracks.first {
+                            let playlistID = listeningPlaylistID(id: item.id, kind: item.kind)
+                            if shuffled {
+                                playShuffled(tracks, queueTitle: item.title, playlistID: playlistID)
+                            } else {
+                                play(first, in: tracks, startingAt: 0, queueTitle: item.title, playlistID: playlistID)
+                            }
+                            message = "Only locally added songs are available."
+                            return
+                        }
+                    } catch {
+                        message = error.localizedDescription
+                        return
+                    }
+                }
                 message = error.localizedDescription
             }
         }
@@ -2595,7 +2759,7 @@ final class MuzzaPlayback: ObservableObject {
         }
         nowPlayingArtworkTask = Task {
             do {
-                let (data, _) = try await URLSession.shared.data(from: url)
+                let (data, _) = try await MuzzaArtworkDiskCache.imageSession.data(from: url)
                 guard !Task.isCancelled,
                       self.current?.id == item.id,
                       self.nowPlayingArtworkKey == key else { return }

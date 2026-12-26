@@ -28,6 +28,8 @@
 		B00018 /* MuzzaQueueRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00020 /* MuzzaQueueRules.swift */; };
 		B00019 /* MuzzaPlaylistEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00021 /* MuzzaPlaylistEditorView.swift */; };
 		B00020 /* MuzzaMediaRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00022 /* MuzzaMediaRules.swift */; };
+		B00021 /* MuzzaPlaylistOverlayStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00023 /* MuzzaPlaylistOverlayStore.swift */; };
+		B00022 /* MuzzaArtworkDiskCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00024 /* MuzzaArtworkDiskCache.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -70,6 +72,8 @@
 		A00020 /* MuzzaQueueRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Utils/MuzzaQueueRules.swift; sourceTree = "<group>"; };
 		A00021 /* MuzzaPlaylistEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screens/MuzzaPlaylistEditorView.swift; sourceTree = "<group>"; };
 		A00022 /* MuzzaMediaRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Utils/MuzzaMediaRules.swift; sourceTree = "<group>"; };
+		A00023 /* MuzzaPlaylistOverlayStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Storage/MuzzaPlaylistOverlayStore.swift; sourceTree = "<group>"; };
+		A00024 /* MuzzaArtworkDiskCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Storage/MuzzaArtworkDiskCache.swift; sourceTree = "<group>"; };
 		PROD001 /* iosApp.app */       = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -108,6 +112,8 @@
 				A00020,
 				A00021,
 				A00022,
+				A00023,
+				A00024,
 			);
 			path = iosApp;
 			sourceTree = "<group>";
@@ -190,6 +196,8 @@
 				B00018,
 				B00019,
 				B00020,
+				B00021,
+				B00022,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

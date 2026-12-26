@@ -61,6 +61,73 @@ class IosLibraryTest {
     }
 
     @Test
+    fun librarySongIncludesAlbumArtworkAndArtistMetadata() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            db.saveSong(
+                item.copy(
+                    album = IosAlbumMetadata(id = "album-1", title = "Album"),
+                    artists = listOf(IosArtistMetadata(id = "artist-1", name = "Artist")),
+                ),
+                liked = true,
+            )
+
+            val album = db.libraryResponse().librarySongs!!.single().album!!
+            assertEquals("Album", album.title)
+            assertEquals("https://example.org/cover", album.thumbnail)
+            assertEquals(listOf("Artist"), album.artists.map { it.name })
+
+            db.saveSong(item.copy(
+                album = IosAlbumMetadata(id = "album-1", title = "Real title", thumbnail = "album-art"),
+            ))
+            val updated = db.libraryResponse().librarySongs!!.single().album!!
+            assertEquals("Real title", updated.title)
+            assertEquals("album-art", updated.thumbnail)
+            assertEquals(listOf("Artist"), updated.artists.map { it.name })
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun libraryAlbumFallsBackToTrackArtistWhenArtistHasNoId() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            db.saveSong(item.copy(album = IosAlbumMetadata("album-1", "Record")), liked = true)
+
+            val album = db.libraryResponse().librarySongs!!.single().album!!
+            assertEquals("Record", album.title)
+            assertEquals(item.thumbnail, album.thumbnail)
+            assertEquals(listOf("Artist"), album.artists.map { it.name })
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun recentHistoryMatchesLibraryResponseForSavedAndUnsavedSongs() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            db.saveSong(item, liked = true)
+            db.saveSong(item.copy(id = "song-2", title = "Other"))
+            db.eventQueries.insert(item.id, "2001-01-01T00:00:01", 0)
+            db.eventQueries.insert("song-2", "2001-01-01T00:00:02", 0)
+            db.eventQueries.insert(item.id, "2001-01-01T00:00:03", 0)
+            db.eventQueries.insert("missing", "2001-01-01T00:00:04", 0)
+
+            val recent = db.recentHistory(100)
+            assertEquals(listOf(item.id, "song-2"), recent.map { it.id })
+            assertEquals("2001-01-01T00:00:03", recent.first().playedAt)
+            assertEquals(recent, db.libraryResponse().recent)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun librarySongsCanBeSavedWithoutLikingAndLikesEnterTheLibrary() {
         val driver = inMemoryDriver(MuzzaDatabase.Schema)
         try {
@@ -156,7 +223,13 @@ class IosLibraryTest {
             )
 
             val saved = db.libraryResponse().items.single()
-            assertEquals(IosAlbumMetadata("album-1", "Album"), saved.album)
+            assertEquals(
+                IosAlbumMetadata(
+                    "album-1", "Album", thumbnail = item.thumbnail,
+                    artists = listOf(IosArtistMetadata("artist-1", "Artist")),
+                ),
+                saved.album,
+            )
             assertEquals(listOf(IosArtistMetadata("artist-1", "Artist")), saved.artists)
         } finally {
             driver.close()

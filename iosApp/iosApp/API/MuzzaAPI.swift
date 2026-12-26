@@ -56,6 +56,12 @@ extension MuzzaLiveItem {
     var libraryPlaylistIdentity: MuzzaLibraryPlaylistIdentity {
         MuzzaLibraryPlaylistIdentity(id: id, kind: kind)
     }
+
+    var playlistArtworkKey: String {
+        kind == "playlist"
+            ? "remote:" + MuzzaPlaylistOverlayStore<MuzzaLiveItem>.canonicalID(id)
+            : id
+    }
 }
 
 struct MuzzaCollectionRoute: Identifiable, Hashable {
@@ -225,6 +231,7 @@ enum MuzzaAPIError: LocalizedError {
     case requestFailed(String)
     case invalidAudioURL
     case duplicateSong
+    case playlistDuplicateCheckUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -236,6 +243,8 @@ enum MuzzaAPIError: LocalizedError {
             return "YouTube did not return a valid audio URL."
         case .duplicateSong:
             return "This song is already in the playlist."
+        case .playlistDuplicateCheckUnavailable:
+            return "Could not check the complete original playlist for duplicates."
         }
     }
 }

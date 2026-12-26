@@ -441,16 +441,21 @@ private struct MuzzaHomeView: View {
                     id: id, kind: "browse", params: params, title: section.title
                 ))
             }
-            if !section.items.isEmpty && section.items.allSatisfy({
-                $0.kind == "playlist" && $0.id.hasPrefix("RDCLAK5")
-            }) {
-                return .route(MuzzaCollectionRoute(
-                    id: "moodAndGenres", kind: "moodAndGenres",
-                    title: NSLocalizedString("Moods and genres", comment: "")
-                ))
-            }
+        }
+        let title = section.title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        if (!section.items.isEmpty && section.items.allSatisfy({
+            $0.kind == "playlist" && $0.id.hasPrefix("RDCLAK5")
+        })) || ["community playlists", "user playlists", "from the community"].contains(title) {
+            return .route(moodAndGenresRoute)
         }
         return .route(MuzzaCollectionRoute(id: id, kind: "youtubeBrowse", params: params))
+    }
+
+    private var moodAndGenresRoute: MuzzaCollectionRoute {
+        MuzzaCollectionRoute(
+            id: "moodAndGenres", kind: "moodAndGenres",
+            title: NSLocalizedString("Moods and genres", comment: "")
+        )
     }
 
     private func refreshSpeedDialItems() {
@@ -537,13 +542,25 @@ private struct MuzzaHomeView: View {
                         )
                     }
                     if selectedParams == nil, !visibleCommunityPlaylistItems.isEmpty {
-                        MuzzaMediaSectionView(
-                            section: MuzzaLiveSection(
-                                title: "From the community", items: visibleCommunityPlaylistItems, moreItem: nil
-                            ),
-                            playback: playback,
-                            homeExtraStyle: .community
-                        )
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("From the community").font(.title2.bold())
+                                Spacer()
+                                NavigationLink(value: moodAndGenresRoute) {
+                                    Label("Browse", systemImage: "chevron.right")
+                                        .labelStyle(.titleAndIcon)
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                            }
+                            MuzzaMediaSectionView(
+                                section: MuzzaLiveSection(
+                                    title: "From the community", items: visibleCommunityPlaylistItems, moreItem: nil
+                                ),
+                                playback: playback,
+                                showsTitle: false,
+                                homeExtraStyle: .community
+                            )
+                        }
                     }
                     if selectedParams == nil {
                         ForEach(visibleSimilarSections, id: \.stableIdentity) { section in
@@ -590,7 +607,7 @@ private struct MuzzaHomeView: View {
                     } label: {
                         Image(systemName: "waveform")
                             .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(MuzzaAccent.stored.contrastColor)
                             .frame(width: 56, height: 56)
                             .background(MuzzaAccent.stored.effectiveColor, in: Circle())
                             .shadow(color: .black.opacity(0.2), radius: 8, y: 4)

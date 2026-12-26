@@ -7,11 +7,14 @@ struct MuzzaSongRecognitionView: View {
     @ObservedObject var playback: MuzzaPlayback
     let onSearch: (String) -> Void
     @StateObject private var recognition = MuzzaSongRecognitionViewModel()
+    @State private var pulse = false
 
     var body: some View {
         NavigationStack {
             Group {
                 switch recognition.state {
+                case .idle:
+                    ready
                 case .matches(let songs):
                     results(songs)
                 case .failed(let message):
@@ -39,13 +42,7 @@ struct MuzzaSongRecognitionView: View {
                         action: recognition.start
                     )
                 case .requestingPermission:
-                    status(
-                        symbol: "mic",
-                        title: "Ready to listen",
-                        detail: "Allow microphone access to identify the music around you.",
-                        buttonTitle: "Listen",
-                        action: recognition.start
-                    )
+                    ProgressView("Requesting microphone access…")
                 case .listening:
                     listening
                 case .recognizing:
@@ -65,48 +62,91 @@ struct MuzzaSongRecognitionView: View {
                     }
                 }
             }
-            .onAppear { recognition.start() }
+            .onAppear { recognition.refreshRecentMetadata() }
             .onDisappear { recognition.stop() }
             .onChange(of: scenePhase) { phase in
-                if phase == .active, recognition.state == .permissionDenied,
-                   recognition.hasMicrophonePermission {
-                    recognition.start()
+                if phase == .active { recognition.becameActive() } else { recognition.stop() }
+            }
+        }
+    }
+
+    private var ready: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 24) {
+                    listenButton(isListening: false)
+                        .padding(.top, recognition.recentSongs.isEmpty ? 0 : 48)
+                    Text("Tap to recognize a song").font(.title3.weight(.semibold))
+                    if !recognition.recentSongs.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Recently recognized").font(.headline)
+                            songRows(recognition.recentSongs)
+                        }
+                        .padding(.top, 20)
+                    }
                 }
+                .padding(20)
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height,
+                       alignment: recognition.recentSongs.isEmpty ? .center : .top)
             }
         }
     }
 
     private var listening: some View {
         VStack(spacing: 24) {
-            Spacer()
-            Image(systemName: "waveform")
-                .font(.system(size: 56, weight: .medium))
-                .foregroundStyle(MuzzaAccent.stored.effectiveColor)
-                .scaleEffect(1 + CGFloat(recognition.inputLevel) * 0.28)
-                .animation(.easeOut(duration: 0.15), value: recognition.inputLevel)
-                .frame(width: 180, height: 180)
-                .background(MuzzaAccent.stored.effectiveColor.opacity(0.12), in: Circle())
-            Text("Listening to music nearby")
-                .font(.title3.weight(.semibold))
-            Text("Keep this screen open while Muzza listens.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button {
-                recognition.stop()
-            } label: {
-                Label("Stop listening", systemImage: "stop.fill")
-            }
-            .buttonStyle(.bordered)
-            Spacer()
+            listenButton(isListening: true)
+            Text("Listening to music nearby").font(.title3.weight(.semibold))
+            Text("Tap to stop listening.").font(.subheadline).foregroundStyle(.secondary)
         }
         .padding(28)
+    }
+
+    private func listenButton(isListening: Bool) -> some View {
+        Button {
+            if isListening { recognition.stop() } else { recognition.start() }
+        } label: {
+            Image(systemName: isListening ? "stop.fill" : "waveform")
+                .font(.system(size: 56, weight: .bold))
+                .foregroundStyle(MuzzaAccent.stored.contrastColor)
+                .frame(width: 160, height: 160)
+                .background(MuzzaAccent.stored.effectiveColor, in: Circle())
+                .overlay {
+                    Circle()
+                        .stroke(MuzzaAccent.stored.effectiveColor.opacity(0.3), lineWidth: 12)
+                        .scaleEffect(isListening && pulse ? 1.3 : 1.05)
+                        .opacity(isListening && pulse ? 0 : 1)
+                }
+                .scaleEffect(isListening ? 1 + CGFloat(recognition.inputLevel) * 0.08 : 1)
+                .animation(.easeOut(duration: 0.15), value: recognition.inputLevel)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isListening ? "Stop listening" : "Recognize song")
+        .onAppear {
+            pulse = false
+            if isListening {
+                withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) { pulse = true }
+            }
+        }
     }
 
     private func results(_ songs: [MuzzaRecognizedSong]) -> some View {
         ScrollView {
             LazyVStack(spacing: 12) {
-                ForEach(songs) { song in
+                songRows(songs)
+                Button {
+                    recognition.start()
+                } label: {
+                    Label("Recognize another song", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .padding(.vertical, 12)
+            }
+            .padding(16)
+        }
+    }
+
+    private func songRows(_ songs: [MuzzaRecognizedSong]) -> some View {
+        ForEach(songs) { song in
                     Button {
                         open(song)
                     } label: {
@@ -144,42 +184,11 @@ struct MuzzaSongRecognitionView: View {
                             dismiss()
                         }
                     }
-                }
-                Button {
-                    recognition.start()
-                } label: {
-                    Label("Recognize another song", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .padding(.vertical, 12)
-            }
-            .padding(16)
         }
     }
 
-    @ViewBuilder
     private func artwork(_ song: MuzzaRecognizedSong) -> some View {
-        if let rawURL = song.artworkURL, let url = URL(string: rawURL) {
-            AsyncImage(url: url) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                artworkPlaceholder
-            }
-            .frame(width: 68, height: 68)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-        } else {
-            artworkPlaceholder
-        }
-    }
-
-    private var artworkPlaceholder: some View {
-        RoundedRectangle(cornerRadius: 10)
-            .fill(Color(.tertiarySystemFill))
-            .overlay {
-                Image(systemName: "music.note")
-                    .foregroundStyle(.secondary)
-            }
-            .frame(width: 68, height: 68)
+        MuzzaArtwork(item: liveItem(song), size: 68)
     }
 
     private func status(
@@ -209,8 +218,13 @@ struct MuzzaSongRecognitionView: View {
             dismiss()
             return
         }
-        let item = MuzzaLiveItem(
-            id: videoID,
+        playback.play(liveItem(song, videoID: videoID))
+        dismiss()
+    }
+
+    private func liveItem(_ song: MuzzaRecognizedSong, videoID: String? = nil) -> MuzzaLiveItem {
+        MuzzaLiveItem(
+            id: videoID ?? song.youtubeVideoID ?? song.id,
             title: song.title,
             subtitle: song.artist ?? "Song",
             thumbnail: song.artworkURL ?? "",
@@ -222,8 +236,6 @@ struct MuzzaSongRecognitionView: View {
             downloadPath: nil,
             remoteLiked: nil
         )
-        playback.play(item)
-        dismiss()
     }
 
     private func searchQuery(for song: MuzzaRecognizedSong) -> String {

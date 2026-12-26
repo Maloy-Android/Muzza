@@ -34,6 +34,7 @@
 		B00024 /* MuzzaSongRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00026 /* MuzzaSongRecognition.swift */; };
 		B00025 /* MuzzaSongRecognitionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00027 /* MuzzaSongRecognitionView.swift */; };
 		B00026 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A00028 /* InfoPlist.strings */; };
+		B00027 /* MuzzaConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00029 /* MuzzaConfirmation.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -82,6 +83,7 @@
 		A00026 /* MuzzaSongRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewModels/MuzzaSongRecognition.swift; sourceTree = "<group>"; };
 		A00027 /* MuzzaSongRecognitionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screens/MuzzaSongRecognitionView.swift; sourceTree = "<group>"; };
 		A00028 /* InfoPlist.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; path = ru.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		A00029 /* MuzzaConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Utils/MuzzaConfirmation.swift; sourceTree = "<group>"; };
 		PROD001 /* iosApp.app */       = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -126,6 +128,7 @@
 				A00026,
 				A00027,
 				A00028,
+				A00029,
 			);
 			path = iosApp;
 			sourceTree = "<group>";
@@ -213,6 +216,7 @@
 				B00023,
 				B00024,
 				B00025,
+				B00027,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

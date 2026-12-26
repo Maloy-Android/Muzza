@@ -1,6 +1,6 @@
 import Foundation
 
-struct MuzzaRecognizedSong: Identifiable, Equatable {
+struct MuzzaRecognizedSong: Identifiable, Equatable, Codable {
     let title: String
     let artist: String?
     let album: String?

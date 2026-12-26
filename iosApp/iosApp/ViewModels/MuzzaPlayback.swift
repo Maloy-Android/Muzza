@@ -1202,6 +1202,9 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     func reorder(_ playlist: MuzzaLiveItem, items: [MuzzaLiveItem]) async throws -> [MuzzaLiveItem] {
+        guard playlist.kind == "localPlaylist", playlist.isEditable == true else {
+            throw MuzzaAPIError.requestFailed("This playlist cannot be reordered.")
+        }
         guard !isLibraryBusy else { throw MuzzaAPIError.requestFailed("The library is busy.") }
         isLibraryBusy = true
         libraryRevision += 1
@@ -1209,9 +1212,22 @@ final class MuzzaPlayback: ObservableObject {
         let recentAtStart = recentRevision
         defer { finishLibraryOperation() }
         let updated = try await MuzzaAPI.reorderPlaylist(playlist, items: items)
-        let library = try await MuzzaAPI.library()
-        if revision == libraryRevision {
-            applyLibrary(library, includeRecent: recentAtStart == recentRevision)
+        do {
+            let library = try await MuzzaAPI.library()
+            if revision == libraryRevision {
+                applyLibrary(library, includeRecent: recentAtStart == recentRevision)
+            }
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            if revision == libraryRevision {
+                message = String(
+                    format: NSLocalizedString(
+                        "Playlist order saved, but the library refresh failed: %@",
+                        comment: ""
+                    ),
+                    error.localizedDescription
+                )
+            }
         }
         return updated.items
     }
@@ -1885,6 +1901,33 @@ final class MuzzaPlayback: ObservableObject {
         }
         queueRevision += 1
         persistQueue()
+    }
+
+    func promoteQueueEntry(id: UUID) {
+        guard queue.count == queueTokens.count, originalQueue.count == originalTokens.count,
+              queueTokens.indices.contains(queueIndex),
+              let index = queueTokens.firstIndex(of: id),
+              let originalIndex = originalTokens.firstIndex(of: id),
+              let originalCurrent = originalTokens.firstIndex(of: queueTokens[queueIndex]),
+              index != queueIndex, originalIndex != originalCurrent else { return }
+        let item = queue.remove(at: index)
+        queueTokens.remove(at: index)
+        if index < queueIndex { queueIndex -= 1 }
+        queue.insert(item, at: queueIndex + 1)
+        queueTokens.insert(id, at: queueIndex + 1)
+
+        let originalItem = originalQueue.remove(at: originalIndex)
+        originalTokens.remove(at: originalIndex)
+        let insertion = originalIndex < originalCurrent ? originalCurrent : originalCurrent + 1
+        originalQueue.insert(originalItem, at: insertion)
+        originalTokens.insert(id, at: insertion)
+        queueRevision += 1
+        persistQueue()
+    }
+
+    func removeQueuedEntryUnlessCurrent(id: UUID) {
+        guard let index = queueTokens.firstIndex(of: id), index != queueIndex else { return }
+        removeFromQueue(at: IndexSet(integer: index))
     }
 
     func removeFromQueue(at offsets: IndexSet) {

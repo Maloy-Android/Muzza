@@ -480,6 +480,7 @@ private struct MuzzaPlayerActionsView: View {
     let item: MuzzaLiveItem
     @ObservedObject var playback: MuzzaPlayback
     @State private var showSleepTimerOptions = false
+    @State private var confirmation: MuzzaConfirmationRequest?
     @State private var navigationDestination: MuzzaCollectionRoute?
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
 
@@ -569,7 +570,17 @@ private struct MuzzaPlayerActionsView: View {
                             }
                         }
                         Button {
-                            playback.toggleSongLibrary(item)
+                            if playback.isInLibrary(item) {
+                                confirmation = MuzzaConfirmationRequest(
+                                    title: "Remove from library?",
+                                    message: Text(item.title),
+                                    confirmTitle: "Remove"
+                                ) {
+                                    if playback.isInLibrary(item) { playback.toggleSongLibrary(item) }
+                                }
+                            } else {
+                                playback.toggleSongLibrary(item)
+                            }
                         } label: {
                             Label(
                                 playback.isInLibrary(item) ? "Remove from library" : "Add to library",
@@ -579,7 +590,13 @@ private struct MuzzaPlayerActionsView: View {
                         .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
                         if playback.isDownloaded(item) {
                             Button(role: .destructive) {
-                                Task { _ = await playback.removeDownload(item) }
+                                confirmation = MuzzaConfirmationRequest(
+                                    title: "Remove download?",
+                                    message: Text(item.title),
+                                    confirmTitle: "Remove"
+                                ) {
+                                    Task { _ = await playback.removeDownload(item) }
+                                }
                             } label: {
                                 Label("Remove download", systemImage: "arrow.down.circle")
                             }
@@ -644,6 +661,7 @@ private struct MuzzaPlayerActionsView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
+            .muzzaConfirmation(request: $confirmation)
         }
     }
 
@@ -669,7 +687,7 @@ private struct MuzzaPlayerActionsView: View {
 private struct MuzzaQueueView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var playback: MuzzaPlayback
-    @State private var showClearConfirmation = false
+    @State private var confirmation: MuzzaConfirmationRequest?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -678,8 +696,7 @@ private struct MuzzaQueueView: View {
                     ForEach(playback.queueEntries) { entry in
                         MuzzaSongRow(
                             item: entry.item, playback: playback, queue: playback.queue,
-                            queueIndex: entry.index, usesCurrentQueue: true,
-                            onRemoveFromQueue: { playback.removeFromQueue(id: entry.id) }
+                            queueIndex: entry.index, usesCurrentQueue: true
                         )
                         .padding(.trailing, entry.index == playback.queueIndex ? 24 : 0)
                         .overlay(alignment: .trailing) {
@@ -689,9 +706,32 @@ private struct MuzzaQueueView: View {
                             }
                         }
                         .onAppear { playback.loadMoreRadioIfNeeded(appearingAt: entry.index) }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            if entry.index != playback.queueIndex {
+                                Button(role: .destructive) {
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Remove from queue?",
+                                        message: Text("Remove “\(entry.item.title)” from the queue?"),
+                                        confirmTitle: "Remove"
+                                    ) {
+                                        playback.removeQueuedEntryUnlessCurrent(id: entry.id)
+                                    }
+                                } label: {
+                                    Label("Remove", systemImage: "trash")
+                                }
+                            }
+                        }
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            if entry.index != playback.queueIndex && entry.index != playback.queueIndex + 1 {
+                                Button {
+                                    playback.promoteQueueEntry(id: entry.id)
+                                } label: {
+                                    Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                                }
+                                .tint(MuzzaAccent.stored.effectiveColor)
+                            }
+                        }
                     }
-                    .onMove { playback.moveQueue(from: $0, to: $1) }
-                    .onDelete { playback.removeFromQueue(at: $0) }
                     if playback.isLoadingRadio {
                         ProgressView().frame(maxWidth: .infinity)
                     }
@@ -700,9 +740,6 @@ private struct MuzzaQueueView: View {
                 .toolbar(.visible, for: .navigationBar)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        EditButton()
-                    }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { dismiss() }
                     }
@@ -710,15 +747,34 @@ private struct MuzzaQueueView: View {
                         if !playback.queue.isEmpty {
                             Menu {
                                 Button("Remove Played") {
-                                    playback.removePlayedFromQueue()
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Remove played tracks?",
+                                        message: Text("Played tracks will be removed from the queue."),
+                                        confirmTitle: "Remove"
+                                    ) {
+                                        playback.removePlayedFromQueue()
+                                    }
                                 }
                                 .disabled(playback.queueIndex == 0)
                                 Button("Remove Upcoming") {
-                                    playback.removeUpcomingFromQueue()
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Remove upcoming tracks?",
+                                        message: Text("Upcoming tracks will be removed from the queue."),
+                                        confirmTitle: "Remove"
+                                    ) {
+                                        playback.removeUpcomingFromQueue()
+                                    }
                                 }
                                 .disabled(playback.queueIndex + 1 >= playback.queue.count)
                                 Button("Clear Queue", role: .destructive) {
-                                    showClearConfirmation = true
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Clear the queue?",
+                                        message: Text("Playback will stop and all queued tracks will be removed."),
+                                        confirmTitle: "Clear Queue"
+                                    ) {
+                                        playback.clearQueue()
+                                        dismiss()
+                                    }
                                 }
                             } label: {
                                 Image(systemName: "ellipsis")
@@ -726,13 +782,6 @@ private struct MuzzaQueueView: View {
                             }
                         }
                     }
-                }
-                .confirmationDialog("Clear the queue?", isPresented: $showClearConfirmation, titleVisibility: .visible) {
-                    Button("Clear Queue", role: .destructive) {
-                        playback.clearQueue()
-                        dismiss()
-                    }
-                    Button("Cancel", role: .cancel) {}
                 }
                 .task {
                     await Task.yield()
@@ -742,6 +791,7 @@ private struct MuzzaQueueView: View {
                 }
             }
         }
+        .muzzaConfirmation(request: $confirmation)
     }
 
 }
@@ -753,11 +803,15 @@ private struct MuzzaArtworkCacheSettingsSection: View {
         case clear
     }
 
+    @Binding var confirmation: MuzzaConfirmationRequest?
     @State private var limitMB = -1
     @State private var sizeBytes: Int64?
     @State private var isBusy = false
-    @State private var showClearConfirmation = false
     @State private var errorMessage: String?
+
+    init(confirmation: Binding<MuzzaConfirmationRequest?>) {
+        _confirmation = confirmation
+    }
 
     var body: some View {
         Section("Artwork cache") {
@@ -784,19 +838,19 @@ private struct MuzzaArtworkCacheSettingsSection: View {
                 Button("Retry") { Task { await update(.refresh) } }
             }
             Button("Clear cached artwork", role: .destructive) {
-                showClearConfirmation = true
+                confirmation = MuzzaConfirmationRequest(
+                    title: "Clear cached artwork?",
+                    message: Text("Custom playlist covers and downloaded songs will be kept."),
+                    confirmTitle: "Clear cached artwork"
+                ) {
+                    Task { await update(.clear) }
+                }
             }
             .disabled(isBusy || sizeBytes == nil)
             Text("Only cached artwork is removed. Custom playlist covers and downloaded songs are kept. Artwork may be cached again as you browse.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
         .task { await update(.refresh) }
-        .confirmationDialog("Clear cached artwork?", isPresented: $showClearConfirmation, titleVisibility: .visible) {
-            Button("Clear cached artwork", role: .destructive) {
-                Task { await update(.clear) }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
         .alert("Artwork cache error", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
@@ -870,6 +924,7 @@ struct MuzzaSettingsView: View {
     @State private var isBackupBusy = false
     @State private var importPlaylistName = ""
     @State private var importSyncPlaylist = false
+    @State private var confirmation: MuzzaConfirmationRequest?
 
     init(playback: MuzzaPlayback, account: MuzzaAccount) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -1005,10 +1060,16 @@ struct MuzzaSettingsView: View {
                     }
                     Section("Recommendations") {
                         Button("Reset local recommendation state", role: .destructive) {
-                            UserDefaults.standard.removeObject(forKey: "muzza.queue")
-                            UserDefaults.standard.removeObject(forKey: "muzza.shuffle")
-                        playback.clearQueue()
-                            playback.message = "Local recommendation state was reset. Refresh Home to load a fresh feed."
+                            confirmation = MuzzaConfirmationRequest(
+                                title: "Reset local recommendation state?",
+                                message: Text("This clears the queue and local radio state. YouTube recommendations are not affected."),
+                                confirmTitle: "Reset"
+                            ) {
+                                UserDefaults.standard.removeObject(forKey: "muzza.queue")
+                                UserDefaults.standard.removeObject(forKey: "muzza.shuffle")
+                                playback.clearQueue()
+                                playback.message = "Local recommendation state was reset. Refresh Home to load a fresh feed."
+                            }
                         }
                         Text("Resets Muzza's local radio/queue state. Account-side YouTube recommendations are controlled by YouTube Music.")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -1036,12 +1097,18 @@ struct MuzzaSettingsView: View {
                             Text("500 MB").tag(500)
                         }
                         Button("Clear cached web responses", role: .destructive) {
-                            URLCache.shared.removeAllCachedResponses()
+                            confirmation = MuzzaConfirmationRequest(
+                                title: "Clear cached web responses?",
+                                message: Text("Downloaded songs will be kept."),
+                                confirmTitle: "Clear"
+                            ) {
+                                URLCache.shared.removeAllCachedResponses()
+                            }
                         }
                         Text("This cache is separate from songs you explicitly download.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    MuzzaArtworkCacheSettingsSection()
+                    MuzzaArtworkCacheSettingsSection(confirmation: $confirmation)
                     Section("Audio cache") {
                         Picker("Cached songs limit", selection: $audioCacheMB) {
                             Text("Off").tag(0)
@@ -1058,7 +1125,15 @@ struct MuzzaSettingsView: View {
                         } else {
                             LabeledContent("Cache remaining", value: NSLocalizedString("Off", comment: ""))
                         }
-                        Button("Clear cached songs", role: .destructive) { MuzzaAudioCache.clear() }
+                        Button("Clear cached songs", role: .destructive) {
+                            confirmation = MuzzaConfirmationRequest(
+                                title: "Clear cached songs?",
+                                message: Text("Downloaded songs will be kept."),
+                                confirmTitle: "Clear cached songs"
+                            ) {
+                                MuzzaAudioCache.clear()
+                            }
+                        }
                         Text("Songs you play are kept on disk so they replay without a connection. They appear in the Cached auto playlist.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -1079,10 +1154,22 @@ struct MuzzaSettingsView: View {
                         Toggle("Pause listening history", isOn: $pauseListenHistory)
                         Toggle("Pause search history", isOn: $pauseSearchHistory)
                         Button("Clear listening history", role: .destructive) {
-                            Task { _ = await playback.clearHistory() }
+                            confirmation = MuzzaConfirmationRequest(
+                                title: "Clear listening history?",
+                                message: Text("Your local listening history and statistics will be removed."),
+                                confirmTitle: "Clear history"
+                            ) {
+                                Task { _ = await playback.clearHistory() }
+                            }
                         }
                         Button("Clear search history", role: .destructive) {
-                            Task { await MuzzaAPI.deleteSearchHistory(id: "") }
+                            confirmation = MuzzaConfirmationRequest(
+                                title: "Clear search history?",
+                                message: Text("Your saved searches will be removed."),
+                                confirmTitle: "Clear history"
+                            ) {
+                                Task { await MuzzaAPI.deleteSearchHistory(id: "") }
+                            }
                         }
                     }
                     }
@@ -1227,6 +1314,7 @@ struct MuzzaSettingsView: View {
             }
         }
         .interactiveDismissDisabled(isBackupBusy)
+        .muzzaConfirmation(request: $confirmation)
     }
 
     private static var dateStamp: String {

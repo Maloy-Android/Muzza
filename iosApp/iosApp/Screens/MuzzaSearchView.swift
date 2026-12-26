@@ -45,12 +45,12 @@ struct MuzzaSearchView: View {
     @State private var suggestionRetryTask: Task<Void, Never>?
     @State private var suggestionsVisible = false
     @State private var isDeletingHistory = false
+    @State private var confirmation: MuzzaConfirmationRequest?
 
     init(playback: MuzzaPlayback, initialQuery: String = "") {
         _playback = ObservedObject(wrappedValue: playback)
         _query = State(initialValue: initialQuery)
     }
-
     var body: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
@@ -65,6 +65,7 @@ struct MuzzaSearchView: View {
                                 retrySuggestions()
                             }
                         }
+                        .muzzaConfirmation(request: $confirmation)
                     }
                     .padding(16)
                     .padding(.bottom, 24)
@@ -203,7 +204,15 @@ struct MuzzaSearchView: View {
                 Text("Search history").font(.headline)
                 Spacer()
                 if query.isEmpty {
-                    Button("Clear") { deleteHistory(id: nil) }
+                    Button("Clear") {
+                        confirmation = MuzzaConfirmationRequest(
+                            title: "Clear search history?",
+                            message: Text("Remove all searches from your history?"),
+                            confirmTitle: "Clear"
+                        ) {
+                            deleteHistory(id: nil)
+                        }
+                    }
                         .font(.subheadline)
                         .disabled(isDeletingHistory)
                 }
@@ -232,7 +241,15 @@ struct MuzzaSearchView: View {
             }
             .buttonStyle(.plain)
             if deletable {
-                Button { deleteHistory(id: item.id) } label: {
+                Button {
+                    confirmation = MuzzaConfirmationRequest(
+                        title: "Delete search?",
+                        message: Text("Remove “\(item.title)” from your search history?"),
+                        confirmTitle: "Delete"
+                    ) {
+                        deleteHistory(id: item.id)
+                    }
+                } label: {
                     Image(systemName: "xmark").foregroundStyle(.secondary)
                 }
                 .accessibilityLabel("Delete")

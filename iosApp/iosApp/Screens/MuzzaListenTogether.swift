@@ -373,6 +373,7 @@ struct MuzzaListenTogetherView: View {
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject var account: MuzzaAccount
     @State private var code = ""
+    @State private var confirmation: MuzzaConfirmationRequest?
 
     var body: some View {
         NavigationStack {
@@ -382,6 +383,7 @@ struct MuzzaListenTogetherView: View {
                 }
                 if manager.isActive { room } else { lobby }
             }
+            .muzzaConfirmation(request: $confirmation)
             .navigationTitle("Listen Together")
             .toolbar(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
@@ -454,7 +456,15 @@ struct MuzzaListenTogetherView: View {
                             Spacer()
                             Button { manager.approve(user) } label: { Image(systemName: "checkmark") }
                                 .buttonStyle(.borderless)
-                            Button(role: .destructive) { manager.reject(user) } label: { Image(systemName: "xmark") }
+                            Button(role: .destructive) {
+                                confirmation = MuzzaConfirmationRequest(
+                                    title: "Reject join request?",
+                                    message: Text(user.username),
+                                    confirmTitle: "Reject"
+                                ) {
+                                    manager.reject(user)
+                                }
+                            } label: { Image(systemName: "xmark") }
                                 .buttonStyle(.borderless)
                         }
                     }
@@ -471,7 +481,15 @@ struct MuzzaListenTogetherView: View {
                             Spacer()
                             Button { manager.approve(s) } label: { Image(systemName: "checkmark") }
                                 .buttonStyle(.borderless)
-                            Button(role: .destructive) { manager.reject(s) } label: { Image(systemName: "xmark") }
+                            Button(role: .destructive) {
+                                confirmation = MuzzaConfirmationRequest(
+                                    title: "Reject suggestion?",
+                                    message: Text(s.track.title),
+                                    confirmTitle: "Reject"
+                                ) {
+                                    manager.reject(s)
+                                }
+                            } label: { Image(systemName: "xmark") }
                                 .buttonStyle(.borderless)
                         }
                     }
@@ -489,7 +507,15 @@ struct MuzzaListenTogetherView: View {
                         if manager.isHost && user.userId != manager.state.userId {
                             Menu {
                                 Button("Make host") { manager.transfer(user) }
-                                Button("Remove", role: .destructive) { manager.kick(user) }
+                                Button("Remove", role: .destructive) {
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Remove participant?",
+                                        message: Text(user.username),
+                                        confirmTitle: "Remove"
+                                    ) {
+                                        manager.kick(user)
+                                    }
+                                }
                             } label: {
                                 Image(systemName: "ellipsis.circle")
                                     .foregroundStyle(Color.accentColor)
@@ -504,7 +530,15 @@ struct MuzzaListenTogetherView: View {
                         .disabled(playback.current == nil)
                     Button("Sync now") { manager.requestSync() }
                 }
-                Button("Leave room", role: .destructive) { manager.leave() }
+                Button("Leave room", role: .destructive) {
+                    confirmation = MuzzaConfirmationRequest(
+                        title: "Leave room?",
+                        message: Text("You can rejoin later."),
+                        confirmTitle: "Leave room"
+                    ) {
+                        manager.leave()
+                    }
+                }
             }
         }
     }

@@ -101,10 +101,7 @@ private struct MuzzaLibraryCategoryView: View {
     @State private var playlistName = ""
     @State private var syncPlaylist = false
     @State private var playlistToRename: MuzzaLiveItem?
-    @State private var showDelete = false
-    @State private var playlistToDelete: MuzzaLiveItem?
-    @State private var showClearHistory = false
-    @State private var showClearDownloads = false
+    @State private var confirmation: MuzzaConfirmationRequest?
     @AppStorage("muzza.librarySort") private var sortMode: MuzzaLibrarySort = .recent
     @AppStorage("muzza.librarySongFilter") private var songFilter: MuzzaSongFilter = .liked
     @AppStorage("muzza.libraryAlbumFilter") private var albumFilter: MuzzaAlbumFilter = .liked
@@ -299,7 +296,20 @@ private struct MuzzaLibraryCategoryView: View {
                             Spacer()
                             if category == .history && !recent.isEmpty {
                                 Button(role: .destructive) {
-                                    showClearHistory = true
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Clear listening history?",
+                                        message: Text("This action cannot be undone."),
+                                        confirmTitle: "Clear History"
+                                    ) {
+                                        Task {
+                                            if await playback.clearHistory() {
+                                                completeHistory = []
+                                                historyLoaded = true
+                                                historyError = nil
+                                                groupedHistory = []
+                                            }
+                                        }
+                                    }
                                 } label: {
                                     Label("Clear", systemImage: "trash")
                                         .font(.caption.weight(.semibold))
@@ -307,7 +317,13 @@ private struct MuzzaLibraryCategoryView: View {
                             }
                             if category == .downloads && !playback.downloads.isEmpty {
                                 Button(role: .destructive) {
-                                    showClearDownloads = true
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Clear all downloads?",
+                                        message: Text("This action cannot be undone."),
+                                        confirmTitle: "Clear Downloads"
+                                    ) {
+                                        Task { _ = await playback.clearDownloads() }
+                                    }
                                 } label: {
                                     Label("Clear", systemImage: "trash")
                                         .font(.caption.weight(.semibold))
@@ -349,7 +365,13 @@ private struct MuzzaLibraryCategoryView: View {
                             }
                             if category == .downloads {
                                 Button(role: .destructive) {
-                                    batchRemoveDownloads()
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Remove selected downloads?",
+                                        message: Text("This action cannot be undone."),
+                                        confirmTitle: "Remove"
+                                    ) {
+                                        batchRemoveDownloads()
+                                    }
                                 } label: {
                                     Label("Remove", systemImage: "trash")
                                 }
@@ -357,7 +379,13 @@ private struct MuzzaLibraryCategoryView: View {
                             }
                             if category == .songs {
                                 Button(role: .destructive) {
-                                    batchUnlike()
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Unlike selected songs?",
+                                        message: Text("This action cannot be undone."),
+                                        confirmTitle: "Unlike"
+                                    ) {
+                                        batchUnlike()
+                                    }
                                 } label: {
                                     Label("Unlike", systemImage: "heart.slash")
                                 }
@@ -478,35 +506,7 @@ private struct MuzzaLibraryCategoryView: View {
                 syncPlaylist: $syncPlaylist
             )
         }
-        .confirmationDialog("Delete playlist?", isPresented: $showDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                if let playlist = playlistToDelete {
-                    Task { _ = await playback.deletePlaylist(playlist) }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(playlistToDelete?.title ?? "")
-        }
-        .confirmationDialog("Clear listening history?", isPresented: $showClearHistory, titleVisibility: .visible) {
-            Button("Clear History", role: .destructive) {
-                Task {
-                    if await playback.clearHistory() {
-                        completeHistory = []
-                        historyLoaded = true
-                        historyError = nil
-                        groupedHistory = []
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-        .confirmationDialog("Clear all downloads?", isPresented: $showClearDownloads, titleVisibility: .visible) {
-            Button("Clear Downloads", role: .destructive) {
-                Task { _ = await playback.clearDownloads() }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
+        .muzzaConfirmation(request: $confirmation)
     }
 
     private func loadHistory() async {
@@ -664,14 +664,25 @@ private struct MuzzaLibraryCategoryView: View {
                                     Label("Rename playlist", systemImage: "pencil")
                                 }
                                 Button(role: .destructive) {
-                                    playlistToDelete = playlist
-                                    showDelete = true
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Delete playlist?",
+                                        message: Text(playlist.title),
+                                        confirmTitle: "Delete"
+                                    ) {
+                                        Task { _ = await playback.deletePlaylist(playlist) }
+                                    }
                                 } label: {
                                     Label("Delete playlist", systemImage: "trash")
                                 }
                             } else {
                                 Button {
-                                    playback.toggleSaved(playlist)
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Remove playlist from library?",
+                                        message: Text(playlist.title),
+                                        confirmTitle: "Remove"
+                                    ) {
+                                        playback.toggleSaved(playlist)
+                                    }
                                 } label: {
                                     Label("Remove from library", systemImage: "bookmark.slash")
                                 }
@@ -1707,6 +1718,8 @@ struct MuzzaCollectionView: View {
     @State private var isLoadingRelated = false
     @State private var relatedError: String?
     @State private var showPlaylistEditor = false
+    @State private var isLoadingPlaylistEditor = false
+    @State private var playlistEditorItems: [MuzzaLiveItem] = []
     @State private var showLocalImporter = false
     @State private var playlistSearchText = ""
     @FocusState private var playlistSearchFocused: Bool
@@ -1953,7 +1966,7 @@ struct MuzzaCollectionView: View {
         }
         .fullScreenCover(isPresented: $showPlaylistEditor) {
             if let playlist = resolvedCollection {
-                MuzzaPlaylistEditorView(playlist: playlist, playback: playback, items: songs) {
+                MuzzaPlaylistEditorView(playlist: playlist, playback: playback, items: playlistEditorItems) {
                     songs = visible($0)
                 }
             }
@@ -2174,11 +2187,11 @@ struct MuzzaCollectionView: View {
                         .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
                     }
                     if route.kind == "localPlaylist" && !songs.isEmpty {
-                        Button { showPlaylistEditor = true } label: {
+                        Button { openPlaylistEditor() } label: {
                             Label("Edit playlist", systemImage: "pencil")
                         }
                         .buttonStyle(.bordered)
-                        .disabled(playback.isLibraryBusy)
+                        .disabled(playback.isLibraryBusy || isLoadingPlaylistEditor)
                     }
                     if !songs.isEmpty {
                         let missingDownloads = songs.filter {
@@ -2201,6 +2214,21 @@ struct MuzzaCollectionView: View {
 
     private func visible(_ items: [MuzzaLiveItem]) -> [MuzzaLiveItem] {
         items.filter { !hideExplicit || !($0.explicit ?? false) }
+    }
+
+    private func openPlaylistEditor() {
+        guard !isLoadingPlaylistEditor else { return }
+        isLoadingPlaylistEditor = true
+        Task {
+            defer { isLoadingPlaylistEditor = false }
+            do {
+                let response = try await MuzzaAPI.collection(route, hideExplicit: false)
+                playlistEditorItems = response.items
+                showPlaylistEditor = true
+            } catch {
+                loadError = error.localizedDescription
+            }
+        }
     }
 
     @ViewBuilder
@@ -2595,7 +2623,7 @@ private struct MuzzaLocalPlaylistArtwork: View {
     @State private var customArtwork: UIImage?
     @State private var photoSelection: PhotosPickerItem?
     @State private var artworkError: String?
-    @State private var showRemoveConfirmation = false
+    @State private var confirmation: MuzzaConfirmationRequest?
 
     var body: some View {
         PhotosPicker(selection: $photoSelection, matching: .images) {
@@ -2605,22 +2633,24 @@ private struct MuzzaLocalPlaylistArtwork: View {
         .contextMenu {
             if customArtwork != nil {
                 Button(role: .destructive) {
-                    showRemoveConfirmation = true
+                    confirmation = MuzzaConfirmationRequest(
+                        title: "Remove custom cover?",
+                        message: Text("This action cannot be undone."),
+                        confirmTitle: "Remove"
+                    ) {
+                        do {
+                            try MuzzaLocalPlaylistArtworkStore.remove(for: item.playlistArtworkKey)
+                            customArtwork = nil
+                        } catch {
+                            artworkError = error.localizedDescription
+                        }
+                    }
                 } label: {
                     Label("Remove custom cover", systemImage: "trash")
                 }
             }
         }
-        .confirmationDialog("Remove custom cover?", isPresented: $showRemoveConfirmation) {
-            Button("Remove", role: .destructive) {
-                do {
-                    try MuzzaLocalPlaylistArtworkStore.remove(for: item.playlistArtworkKey)
-                    customArtwork = nil
-                } catch {
-                    artworkError = error.localizedDescription
-                }
-            }
-        }
+        .muzzaConfirmation(request: $confirmation)
         .alert(
             "Could not update artwork",
             isPresented: Binding(

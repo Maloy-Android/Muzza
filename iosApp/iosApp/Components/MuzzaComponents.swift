@@ -418,6 +418,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
     @State private var page = 0
     @State private var isRandomizing = false
     @State private var randomRoute: MuzzaCollectionRoute?
+    @State private var confirmation: MuzzaConfirmationRequest?
     private let columns = 3
     private let rows = 3
 
@@ -479,6 +480,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
         )) {
             if let randomRoute { MuzzaCollectionView(route: randomRoute, playback: playback) }
         }
+        .muzzaConfirmation(request: $confirmation)
     }
 
     @ViewBuilder
@@ -510,12 +512,12 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
             Label("Add to queue", systemImage: "text.badge.plus")
         }
         if item.kind == "song" {
-            Button { playback.toggleLike(item) } label: {
+            Button { muzzaToggleLike(item, playback: playback, confirmation: $confirmation) } label: {
                 Label(playback.isLiked(item) ? "Remove like" : "Like",
                       systemImage: playback.isLiked(item) ? "heart.slash" : "heart")
             }
             .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
-            Button { playback.toggleSongLibrary(item) } label: {
+            Button { muzzaToggleSongLibrary(item, playback: playback, confirmation: $confirmation) } label: {
                 Label(
                     playback.isInLibrary(item) ? "Remove from library" : "Add to library",
                     systemImage: playback.isInLibrary(item) ? "bookmark.slash" : "bookmark"
@@ -524,7 +526,9 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
             .disabled(!playback.libraryLoaded || playback.isLibraryBusy)
             if !MuzzaLocalLibrary.isLocal(item) {
                 Button {
-                    if playback.isDownloaded(item) { Task { _ = await playback.removeDownload(item) } }
+                    if playback.isDownloaded(item) {
+                        muzzaConfirmDownloadRemoval(item, playback: playback, confirmation: $confirmation)
+                    }
                     else { playback.download(item) }
                 } label: {
                     Label(playback.isDownloaded(item) ? "Remove download" : "Download", systemImage: "arrow.down.circle")
@@ -668,6 +672,49 @@ struct MuzzaSongGrid: View {
     }
 }
 
+@MainActor private func muzzaToggleLike(
+    _ item: MuzzaLiveItem, playback: MuzzaPlayback, confirmation: Binding<MuzzaConfirmationRequest?>
+) {
+    guard playback.isLiked(item) else { playback.toggleLike(item); return }
+    confirmation.wrappedValue = MuzzaConfirmationRequest(
+        title: "Remove like?", message: Text(item.title), confirmTitle: "Remove"
+    ) {
+        if playback.isLiked(item) { playback.toggleLike(item) }
+    }
+}
+
+@MainActor private func muzzaToggleSongLibrary(
+    _ item: MuzzaLiveItem, playback: MuzzaPlayback, confirmation: Binding<MuzzaConfirmationRequest?>
+) {
+    guard playback.isInLibrary(item) else { playback.toggleSongLibrary(item); return }
+    confirmation.wrappedValue = MuzzaConfirmationRequest(
+        title: "Remove from library?", message: Text(item.title), confirmTitle: "Remove"
+    ) {
+        if playback.isInLibrary(item) { playback.toggleSongLibrary(item) }
+    }
+}
+
+@MainActor private func muzzaToggleSaved(
+    _ item: MuzzaLiveItem, playback: MuzzaPlayback, confirmation: Binding<MuzzaConfirmationRequest?>
+) {
+    guard playback.isSaved(item) else { playback.toggleSaved(item); return }
+    confirmation.wrappedValue = MuzzaConfirmationRequest(
+        title: "Remove from library?", message: Text(item.title), confirmTitle: "Remove"
+    ) {
+        if playback.isSaved(item) { playback.toggleSaved(item) }
+    }
+}
+
+@MainActor private func muzzaConfirmDownloadRemoval(
+    _ item: MuzzaLiveItem, playback: MuzzaPlayback, confirmation: Binding<MuzzaConfirmationRequest?>
+) {
+    confirmation.wrappedValue = MuzzaConfirmationRequest(
+        title: "Remove download?", message: Text(item.title), confirmTitle: "Remove"
+    ) {
+        Task { _ = await playback.removeDownload(item) }
+    }
+}
+
 struct MuzzaArtwork: View {
     let item: MuzzaLiveItem
     let size: CGFloat
@@ -677,10 +724,27 @@ struct MuzzaArtwork: View {
     @State private var displayedRequest: ArtworkRequest?
     @State private var localImage: UIImage?
     @State private var localImageID: String?
-    private static let imageCache = NSCache<NSURL, UIImage>()
+    @State private var localArtworkRevision = 0
+    private static let imageCache: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.countLimit = 128
+        return cache
+    }()
 
     static func clearMemoryCache() {
         imageCache.removeAllObjects()
+    }
+
+    private static func cache(_ image: UIImage, for key: NSURL) {
+        let cost: Int
+        if let cgImage = image.cgImage {
+            let (value, overflow) = cgImage.bytesPerRow.multipliedReportingOverflow(by: cgImage.height)
+            cost = overflow ? 0 : value
+        } else {
+            cost = 0
+        }
+        imageCache.setObject(image, forKey: key, cost: cost)
     }
 
     private struct ArtworkRequest: Hashable {
@@ -689,12 +753,21 @@ struct MuzzaArtwork: View {
         let thumbnail: String
     }
 
+    private struct LocalArtworkRequest: Hashable {
+        let playlistID: String?
+        let revision: Int
+    }
+
     private var artworkRequest: ArtworkRequest {
         ArtworkRequest(id: item.id, kind: item.kind, thumbnail: item.thumbnail)
     }
 
     var body: some View {
         let request = artworkRequest
+        let localRequest = LocalArtworkRequest(
+            playlistID: ["localPlaylist", "playlist"].contains(item.kind) ? item.playlistArtworkKey : nil,
+            revision: localArtworkRevision
+        )
         Group {
             if ["localPlaylist", "playlist"].contains(request.kind), localImageID == item.playlistArtworkKey, let localImage {
                 Image(uiImage: localImage).resizable().scaledToFill()
@@ -711,6 +784,9 @@ struct MuzzaArtwork: View {
         .task(id: request) {
             await loadImage(for: request)
         }
+        .task(id: localRequest) {
+            await loadLocalImage(for: localRequest)
+        }
         .onReceive(
             NotificationCenter.default.publisher(for: MuzzaLocalPlaylistArtworkStore.didChange)
                 .receive(on: DispatchQueue.main)
@@ -718,9 +794,35 @@ struct MuzzaArtwork: View {
             guard ["localPlaylist", "playlist"].contains(item.kind),
                   let playlistID = notification.object as? String,
                   playlistID == item.playlistArtworkKey else { return }
-            localImageID = playlistID
-            localImage = MuzzaLocalPlaylistArtworkStore.image(for: playlistID)
+            localArtworkRevision &+= 1
         }
+    }
+
+    private static func artworkWork(_ work: @escaping @Sendable () -> UIImage?) async -> UIImage? {
+        let task = Task.detached(priority: .utility) { work() }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    @MainActor
+    private func loadLocalImage(for request: LocalArtworkRequest) async {
+        guard !Task.isCancelled else { return }
+        guard let playlistID = request.playlistID else {
+            localImageID = nil
+            localImage = nil
+            return
+        }
+        let image = await Self.artworkWork {
+            guard !Task.isCancelled,
+                  let image = MuzzaLocalPlaylistArtworkStore.image(for: playlistID) else { return nil as UIImage? }
+            return image.preparingForDisplay() ?? image
+        }
+        guard !Task.isCancelled else { return }
+        localImageID = playlistID
+        localImage = image
     }
 
     @MainActor
@@ -729,14 +831,6 @@ struct MuzzaArtwork: View {
         displayedRequest = request
         modelImage = nil
         isLoadingImage = false
-        if ["localPlaylist", "playlist"].contains(request.kind) {
-            let key = item.playlistArtworkKey
-            localImageID = key
-            localImage = MuzzaLocalPlaylistArtworkStore.image(for: key)
-        } else {
-            localImageID = nil
-            localImage = nil
-        }
 
         var rawURL = request.thumbnail.hasPrefix("//") ? "https:\(request.thumbnail)" : request.thumbnail
         if request.kind == "artist" || request.kind == "artistBanner" {
@@ -749,15 +843,23 @@ struct MuzzaArtwork: View {
         let key = url as NSURL
         if let cached = Self.imageCache.object(forKey: key) {
             modelImage = cached
-        } else if let data = MuzzaArtworkDiskCache.shared.read(url), let image = UIImage(data: data) {
-            Self.imageCache.setObject(image, forKey: key)
+            return
+        }
+        isLoadingImage = true
+        let image = await Self.artworkWork {
+            guard let data = MuzzaArtworkDiskCache.shared.read(url), !Task.isCancelled,
+                  let image = UIImage(data: data) else { return nil as UIImage? }
+            return image.preparingForDisplay() ?? image
+        }
+        guard !Task.isCancelled, displayedRequest == request else { return }
+        if let image {
+            Self.cache(image, for: key)
             modelImage = image
         } else {
-            isLoadingImage = true
             await loadImage(from: url, cacheKey: key, request: request)
-            if !Task.isCancelled, displayedRequest == request {
-                isLoadingImage = false
-            }
+        }
+        if !Task.isCancelled, displayedRequest == request {
+            isLoadingImage = false
         }
     }
 
@@ -771,9 +873,16 @@ struct MuzzaArtwork: View {
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 throw MuzzaAPIError.requestFailed("The artwork image could not be loaded.")
             }
-            guard !Task.isCancelled, displayedRequest == request, let image = UIImage(data: data) else { return }
-            Self.imageCache.setObject(image, forKey: cacheKey)
-            MuzzaArtworkDiskCache.shared.write(data, for: url)
+            guard !Task.isCancelled, displayedRequest == request else { return }
+            let image = await Self.artworkWork {
+                guard !Task.isCancelled, let image = UIImage(data: data) else { return nil as UIImage? }
+                let prepared = image.preparingForDisplay() ?? image
+                guard !Task.isCancelled else { return nil }
+                MuzzaArtworkDiskCache.shared.write(data, for: url)
+                return prepared
+            }
+            guard !Task.isCancelled, displayedRequest == request, let image else { return }
+            Self.cache(image, for: cacheKey)
             modelImage = image
         } catch {
             if !Task.isCancelled, displayedRequest == request { modelImage = nil }
@@ -1137,6 +1246,7 @@ struct MuzzaMediaSectionView: View {
     let section: MuzzaLiveSection
     @ObservedObject var playback: MuzzaPlayback
     @State private var navigationDestination: MuzzaCollectionRoute?
+    @State private var confirmation: MuzzaConfirmationRequest?
     var layout: Layout = .horizontal
     var mediaAspectRatio: CGFloat = 1
     var showsTitle = true
@@ -1327,6 +1437,7 @@ struct MuzzaMediaSectionView: View {
         .fullScreenCover(item: $navigationDestination) { destination in
             MuzzaCollectionScreenCover(route: destination, playback: playback)
         }
+        .muzzaConfirmation(request: $confirmation)
     }
 
     private func playSong(_ item: MuzzaLiveItem) {
@@ -1463,7 +1574,7 @@ struct MuzzaMediaSectionView: View {
                     Label("Add to queue", systemImage: "text.badge.plus")
                 }
                 Button {
-                    playback.toggleLike(item)
+                    muzzaToggleLike(item, playback: playback, confirmation: $confirmation)
                 } label: {
                     Label(
                         playback.isLiked(item) ? "Remove like" : "Like",
@@ -1474,7 +1585,7 @@ struct MuzzaMediaSectionView: View {
                 if !MuzzaLocalLibrary.isLocal(item) {
                     if playback.isDownloaded(item) {
                         Button(role: .destructive) {
-                            Task { _ = await playback.removeDownload(item) }
+                            muzzaConfirmDownloadRemoval(item, playback: playback, confirmation: $confirmation)
                         } label: {
                             Label("Remove download", systemImage: "arrow.down.circle")
                         }
@@ -1519,7 +1630,7 @@ struct MuzzaMediaSectionView: View {
             .contextMenu {
                 if ["album", "artist", "playlist"].contains(item.kind) {
                     MuzzaCollectionPlaybackActions(item: item, playback: playback)
-                    Button { playback.toggleSaved(item) } label: {
+                    Button { muzzaToggleSaved(item, playback: playback, confirmation: $confirmation) } label: {
                         Label(playback.isSaved(item) ? "Remove from library" : "Save",
                               systemImage: playback.isSaved(item) ? "bookmark.slash" : "bookmark")
                     }
@@ -1716,6 +1827,7 @@ private struct MuzzaHomeExtraCard: View {
     let open: () -> Void
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @State private var navigationDestination: MuzzaCollectionRoute?
+    @State private var confirmation: MuzzaConfirmationRequest?
     @State private var communityTracks: [MuzzaLiveItem] = []
     @State private var displayedCommunityRequest: CommunityRequest?
     @State private var completedCommunityRequest: CommunityRequest?
@@ -1768,7 +1880,7 @@ private struct MuzzaHomeExtraCard: View {
                     .contextMenu {
                         dailySongMenuActions
                     }
-                    MuzzaSongActionMenu(item: item, playback: playback) { destination in
+                    MuzzaSongActionMenu(item: item, playback: playback, confirmation: $confirmation) { destination in
                         navigationDestination = destination
                     }
                     .padding(12)
@@ -1781,10 +1893,11 @@ private struct MuzzaHomeExtraCard: View {
         .fullScreenCover(item: $navigationDestination) { destination in
             MuzzaCollectionScreenCover(route: destination, playback: playback)
         }
+        .muzzaConfirmation(request: $confirmation)
     }
 
     private var dailySongMenuActions: some View {
-        MuzzaSongMenuActions(item: item, playback: playback) { destination in
+        MuzzaSongMenuActions(item: item, playback: playback, confirmation: $confirmation) { destination in
             navigationDestination = destination
         }
     }
@@ -1792,7 +1905,7 @@ private struct MuzzaHomeExtraCard: View {
     private var communityMenuActions: some View {
         Group {
             MuzzaCollectionPlaybackActions(item: item, playback: playback)
-            Button { playback.toggleSaved(item) } label: {
+            Button { muzzaToggleSaved(item, playback: playback, confirmation: $confirmation) } label: {
                 Label(
                     playback.isSaved(item) ? "Remove from library" : "Save",
                     systemImage: playback.isSaved(item) ? "bookmark.slash" : "bookmark"
@@ -2099,6 +2212,7 @@ private struct MuzzaSongMenuActions: View {
     var playlist: MuzzaLiveItem? = nil
     var onPlaylistChange: (([MuzzaLiveItem]) -> Void)? = nil
     var onRemoveFromQueue: (() -> Void)? = nil
+    @Binding var confirmation: MuzzaConfirmationRequest?
     let onNavigate: (MuzzaCollectionRoute) -> Void
 
     var body: some View {
@@ -2120,7 +2234,7 @@ private struct MuzzaSongMenuActions: View {
             Label("Add to queue", systemImage: "text.badge.plus")
         }
         Button {
-            playback.toggleLike(item)
+            muzzaToggleLike(item, playback: playback, confirmation: $confirmation)
         } label: {
             Label(
                 playback.isLiked(item) ? "Remove like" : "Like",
@@ -2131,7 +2245,7 @@ private struct MuzzaSongMenuActions: View {
 
         if item.kind == "song" {
             Button {
-                playback.toggleSongLibrary(item)
+                muzzaToggleSongLibrary(item, playback: playback, confirmation: $confirmation)
             } label: {
                 Label(
                     playback.isInLibrary(item) ? "Remove from library" : "Add to library",
@@ -2160,7 +2274,7 @@ private struct MuzzaSongMenuActions: View {
         if !MuzzaLocalLibrary.isLocal(item) {
             if playback.isDownloaded(item) {
                 Button(role: .destructive) {
-                    Task { _ = await playback.removeDownload(item) }
+                    muzzaConfirmDownloadRemoval(item, playback: playback, confirmation: $confirmation)
                 } label: {
                     Label("Remove download", systemImage: "arrow.down.circle")
                 }
@@ -2176,12 +2290,16 @@ private struct MuzzaSongMenuActions: View {
         }
         if let playlist {
             Button(role: .destructive) {
-                Task {
-                    do {
-                        let updated = try await playback.remove(item, from: playlist)
-                        onPlaylistChange?(updated)
-                    } catch {
-                        playback.message = error.localizedDescription
+                confirmation = MuzzaConfirmationRequest(
+                    title: "Remove from playlist?", message: Text(item.title), confirmTitle: "Remove"
+                ) {
+                    Task {
+                        do {
+                            let updated = try await playback.remove(item, from: playlist)
+                            onPlaylistChange?(updated)
+                        } catch {
+                            playback.message = error.localizedDescription
+                        }
                     }
                 }
             } label: {
@@ -2190,7 +2308,12 @@ private struct MuzzaSongMenuActions: View {
             .disabled(playback.isLibraryBusy)
         }
         if let onRemoveFromQueue {
-            Button(role: .destructive, action: onRemoveFromQueue) {
+            Button(role: .destructive) {
+                confirmation = MuzzaConfirmationRequest(
+                    title: "Remove from queue?", message: Text(item.title), confirmTitle: "Remove",
+                    action: onRemoveFromQueue
+                )
+            } label: {
                 Label("Remove from queue", systemImage: "minus.circle")
             }
         }
@@ -2203,6 +2326,7 @@ private struct MuzzaSongActionMenu: View {
     var playlist: MuzzaLiveItem? = nil
     var onPlaylistChange: (([MuzzaLiveItem]) -> Void)? = nil
     var onRemoveFromQueue: (() -> Void)? = nil
+    @Binding var confirmation: MuzzaConfirmationRequest?
     let onNavigate: (MuzzaCollectionRoute) -> Void
 
     var body: some View {
@@ -2213,6 +2337,7 @@ private struct MuzzaSongActionMenu: View {
                 playlist: playlist,
                 onPlaylistChange: onPlaylistChange,
                 onRemoveFromQueue: onRemoveFromQueue,
+                confirmation: $confirmation,
                 onNavigate: onNavigate
             )
         } label: {
@@ -2252,6 +2377,7 @@ struct MuzzaSongRow: View {
     @State private var showDuplicate = false
     @State private var duplicateMessage = ""
     @State private var navigationDestination: MuzzaCollectionRoute?
+    @State private var confirmation: MuzzaConfirmationRequest?
 
     private var isCurrent: Bool {
         guard playback.current?.id == item.id else { return false }
@@ -2326,7 +2452,8 @@ struct MuzzaSongRow: View {
                 playback: playback,
                 playlist: playlist,
                 onPlaylistChange: onPlaylistChange,
-                onRemoveFromQueue: onRemoveFromQueue
+                onRemoveFromQueue: onRemoveFromQueue,
+                confirmation: $confirmation
             ) { destination in
                 navigationDestination = destination
             }
@@ -2336,7 +2463,12 @@ struct MuzzaSongRow: View {
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if let onRemoveFromQueue {
-                Button(role: .destructive, action: onRemoveFromQueue) {
+                Button(role: .destructive) {
+                    confirmation = MuzzaConfirmationRequest(
+                        title: "Remove from queue?", message: Text(item.title), confirmTitle: "Remove",
+                        action: onRemoveFromQueue
+                    )
+                } label: {
                     Label("Remove from queue", systemImage: "minus.circle")
                 }
                 .tint(.red)
@@ -2351,6 +2483,7 @@ struct MuzzaSongRow: View {
         .fullScreenCover(item: $navigationDestination) { destination in
             MuzzaCollectionScreenCover(route: destination, playback: playback)
         }
+        .muzzaConfirmation(request: $confirmation)
     }
 
     @ViewBuilder
@@ -2391,7 +2524,8 @@ struct MuzzaSongRow: View {
             playback: playback,
             playlist: playlist,
             onPlaylistChange: onPlaylistChange,
-            onRemoveFromQueue: onRemoveFromQueue
+            onRemoveFromQueue: onRemoveFromQueue,
+            confirmation: $confirmation
         ) { destination in
             navigationDestination = destination
         }

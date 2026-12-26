@@ -7,6 +7,7 @@ struct MuzzaAccountView: View {
     @AppStorage("muzza.syncLikes") private var syncLikes = true
     @State private var showWebLogin = false
     @State private var showCookieLogin = false
+    @State private var confirmation: MuzzaConfirmationRequest?
 
     init(account: MuzzaAccount, playback: MuzzaPlayback) {
         _account = ObservedObject(wrappedValue: account)
@@ -44,9 +45,15 @@ struct MuzzaAccountView: View {
                         }
                     }
                     Button("Sign out", role: .destructive) {
-                        Task {
-                            _ = await account.signOut()
-                            if account.profile == nil { playback.stopForSignOut() }
+                        confirmation = MuzzaConfirmationRequest(
+                            title: "Sign out?",
+                            message: Text("Are you sure you want to sign out?"),
+                            confirmTitle: "Sign out"
+                        ) {
+                            Task {
+                                _ = await account.signOut()
+                                if account.profile == nil { playback.stopForSignOut() }
+                            }
                         }
                     }
                 } else {
@@ -57,9 +64,15 @@ struct MuzzaAccountView: View {
                     }
                     if account.hasStoredSession || account.error != nil {
                         Button("Clear saved session", role: .destructive) {
-                            Task {
-                                _ = await account.signOut()
-                                if account.profile == nil { playback.stopForSignOut() }
+                            confirmation = MuzzaConfirmationRequest(
+                                title: "Clear saved session?",
+                                message: Text("This removes the saved YouTube Music session from this device."),
+                                confirmTitle: "Clear saved session"
+                            ) {
+                                Task {
+                                    _ = await account.signOut()
+                                    if account.profile == nil { playback.stopForSignOut() }
+                                }
                             }
                         }
                     }
@@ -81,6 +94,7 @@ struct MuzzaAccountView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(false)
         .toolbar(.visible, for: .navigationBar)
+        .muzzaConfirmation(request: $confirmation)
         .fullScreenCover(isPresented: $showWebLogin) {
             MuzzaWebLoginView(account: account).muzzaTint().interactiveDismissDisabled(account.isBusy)
         }

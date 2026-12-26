@@ -1,11 +1,16 @@
 import SwiftUI
 
 struct MuzzaPlaylistEditorView: View {
+    private struct Row: Identifiable {
+        let id = UUID()
+        let item: MuzzaLiveItem
+    }
+
     @Environment(\.dismiss) private var dismiss
     let playlist: MuzzaLiveItem
     @ObservedObject var playback: MuzzaPlayback
     let onSave: ([MuzzaLiveItem]) -> Void
-    @State private var items: [MuzzaLiveItem]
+    @State private var rows: [Row]
     @State private var isSaving = false
     @State private var saveError: String?
 
@@ -17,14 +22,18 @@ struct MuzzaPlaylistEditorView: View {
     ) {
         self.playlist = playlist
         _playback = ObservedObject(wrappedValue: playback)
-        _items = State(initialValue: items)
+        _rows = State(initialValue: items.map { Row(item: $0) })
         self.onSave = onSave
     }
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(items, id: \.entryId) { item in
+                if playlist.kind != "localPlaylist" || playlist.isEditable != true {
+                    Text("This playlist cannot be reordered.").foregroundStyle(.secondary)
+                }
+                ForEach(rows) { row in
+                    let item = row.item
                     HStack(spacing: 12) {
                         MuzzaArtwork(item: item, size: 48)
                         VStack(alignment: .leading, spacing: 3) {
@@ -33,7 +42,8 @@ struct MuzzaPlaylistEditorView: View {
                         }
                     }
                 }
-                .onMove { items.move(fromOffsets: $0, toOffset: $1) }
+                .onMove { rows.move(fromOffsets: $0, toOffset: $1) }
+                .moveDisabled(isSaving || playlist.kind != "localPlaylist" || playlist.isEditable != true)
             }
             .environment(\.editMode, .constant(.active))
             .navigationTitle("Edit playlist")
@@ -48,7 +58,7 @@ struct MuzzaPlaylistEditorView: View {
                         isSaving = true
                         Task {
                             do {
-                                let updated = try await playback.reorder(playlist, items: items)
+                                let updated = try await playback.reorder(playlist, items: rows.map(\.item))
                                 onSave(updated)
                                 dismiss()
                             } catch {
@@ -57,7 +67,7 @@ struct MuzzaPlaylistEditorView: View {
                             }
                         }
                     }
-                    .disabled(isSaving)
+                    .disabled(isSaving || playlist.kind != "localPlaylist" || playlist.isEditable != true)
                 }
             }
             .alert("Could not save playlist", isPresented: Binding(

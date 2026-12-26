@@ -10,6 +10,8 @@ struct MuzzaRecognizedSong: Identifiable, Equatable, Codable {
     let clipOffsetMilliseconds: UInt64?
     let songOffsetMilliseconds: UInt64?
     let score: Float?
+    var artists: [MuzzaArtistMetadata]? = nil
+    var albumMetadata: MuzzaAlbumMetadata? = nil
 
     var id: String { youtubeVideoID ?? googleID ?? "\(title)|\(artist ?? "")" }
 }

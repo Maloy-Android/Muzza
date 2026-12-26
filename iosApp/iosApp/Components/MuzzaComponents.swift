@@ -1156,13 +1156,14 @@ struct MuzzaPlayerSlider: View {
     @ObservedObject var playback: MuzzaPlayback
     @ObservedObject private var timeline: MuzzaPlaybackProgress
     @State private var previewProgress: Double?
-    @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
+    let accent: Color
+    let secondary: Color
 
-    private var accent: Color { MuzzaAccent.selection(rawValue: accentRaw).effectiveColor }
-
-    init(playback: MuzzaPlayback) {
+    init(playback: MuzzaPlayback, accent: Color, secondary: Color) {
         _playback = ObservedObject(wrappedValue: playback)
         _timeline = ObservedObject(wrappedValue: playback.progress)
+        self.accent = accent
+        self.secondary = secondary
     }
 
     private var progress: Double {
@@ -1179,7 +1180,7 @@ struct MuzzaPlayerSlider: View {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.secondary.opacity(0.24))
+                        .fill(secondary.opacity(0.24))
                         .frame(height: 4)
                     Capsule()
                         .fill(accent)
@@ -1211,7 +1212,7 @@ struct MuzzaPlayerSlider: View {
                 Text(timeText(timeline.duration))
             }
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(secondary)
         }
         .accessibilityElement()
         .accessibilityLabel("Playback position")
@@ -2358,6 +2359,31 @@ private struct MuzzaSongActionMenu: View {
     }
 }
 
+private struct MuzzaQueueRemovalSwipe: ViewModifier {
+    let action: (() -> Void)?
+    let title: String
+    @Binding var confirmation: MuzzaConfirmationRequest?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let action {
+            content.swipeActions(edge: .leading, allowsFullSwipe: true) {
+                Button(role: .destructive) {
+                    confirmation = MuzzaConfirmationRequest(
+                        title: "Remove from queue?", message: Text(title), confirmTitle: "Remove",
+                        action: action
+                    )
+                } label: {
+                    Label("Remove from queue", systemImage: "minus.circle")
+                }
+                .tint(.red)
+            }
+        } else {
+            content
+        }
+    }
+}
+
 struct MuzzaSongRow: View {
     let item: MuzzaLiveItem
     @ObservedObject var playback: MuzzaPlayback
@@ -2461,19 +2487,9 @@ struct MuzzaSongRow: View {
         .contextMenu {
             songMenuActions
         }
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if let onRemoveFromQueue {
-                Button(role: .destructive) {
-                    confirmation = MuzzaConfirmationRequest(
-                        title: "Remove from queue?", message: Text(item.title), confirmTitle: "Remove",
-                        action: onRemoveFromQueue
-                    )
-                } label: {
-                    Label("Remove from queue", systemImage: "minus.circle")
-                }
-                .tint(.red)
-            }
-        }
+        .modifier(MuzzaQueueRemovalSwipe(
+            action: onRemoveFromQueue, title: item.title, confirmation: $confirmation
+        ))
         .confirmationDialog(duplicateMessage, isPresented: $showDuplicate, titleVisibility: .visible) {
             if let target = duplicatePlaylist {
                 Button("Add anyway") { add(to: target, allowDuplicate: true) }

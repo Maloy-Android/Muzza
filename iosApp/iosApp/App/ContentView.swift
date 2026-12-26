@@ -441,12 +441,11 @@ private struct MuzzaHomeView: View {
                     id: id, kind: "browse", params: params, title: section.title
                 ))
             }
-        }
-        let title = section.title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-        if (!section.items.isEmpty && section.items.allSatisfy({
-            $0.kind == "playlist" && $0.id.hasPrefix("RDCLAK5")
-        })) || ["community playlists", "user playlists", "from the community"].contains(title) {
-            return .route(moodAndGenresRoute)
+            if !section.items.isEmpty && section.items.allSatisfy({
+                $0.kind == "playlist" && $0.id.hasPrefix("RDCLAK5")
+            }) {
+                return .route(moodAndGenresRoute)
+            }
         }
         return .route(MuzzaCollectionRoute(id: id, kind: "youtubeBrowse", params: params))
     }
@@ -542,25 +541,13 @@ private struct MuzzaHomeView: View {
                         )
                     }
                     if selectedParams == nil, !visibleCommunityPlaylistItems.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text("From the community").font(.title2.bold())
-                                Spacer()
-                                NavigationLink(value: moodAndGenresRoute) {
-                                    Label("Browse", systemImage: "chevron.right")
-                                        .labelStyle(.titleAndIcon)
-                                        .font(.subheadline.weight(.semibold))
-                                }
-                            }
-                            MuzzaMediaSectionView(
-                                section: MuzzaLiveSection(
-                                    title: "From the community", items: visibleCommunityPlaylistItems, moreItem: nil
-                                ),
-                                playback: playback,
-                                showsTitle: false,
-                                homeExtraStyle: .community
-                            )
-                        }
+                        MuzzaMediaSectionView(
+                            section: MuzzaLiveSection(
+                                title: "From the community", items: visibleCommunityPlaylistItems, moreItem: nil
+                            ),
+                            playback: playback,
+                            homeExtraStyle: .community
+                        )
                     }
                     if selectedParams == nil {
                         ForEach(visibleSimilarSections, id: \.stableIdentity) { section in

@@ -8,12 +8,15 @@ private struct MuzzaAlbumArtGradient: View {
     let accent: Color
 
     var body: some View {
-        LinearGradient(
-            colors: [accent.opacity(0.18), Color(.systemBackground)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-            .ignoresSafeArea()
+        ZStack {
+            Color.black
+            LinearGradient(
+                colors: [accent.opacity(0.45), .black],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .ignoresSafeArea()
     }
 }
 
@@ -155,10 +158,16 @@ struct MuzzaPlayerView: View {
     @AppStorage("muzza.accentColor") private var accentRaw = MuzzaAccent.coral.rawValue
     @AppStorage("muzza.playerBackgroundStyle") private var playerBackgroundStyle = "default"
 
-    private var accent: Color { MuzzaAccent.selection(rawValue: accentRaw).effectiveColor }
-    private var playerForeground: Color { .primary }
-    private var playerSecondaryForeground: Color { .secondary }
-    private var playerContainer: Color { Color(.secondarySystemFill) }
+    private var usesArtworkBackground: Bool {
+        ["gradient", "blur", "blurMotion"].contains(playerBackgroundStyle)
+    }
+    private var accent: Color {
+        usesArtworkBackground && MuzzaAccent.selection(rawValue: accentRaw) == .adaptive
+            ? .white : MuzzaAccent.selection(rawValue: accentRaw).effectiveColor
+    }
+    private var playerForeground: Color { usesArtworkBackground ? .white : .primary }
+    private var playerSecondaryForeground: Color { usesArtworkBackground ? .white.opacity(0.7) : .secondary }
+    private var playerContainer: Color { usesArtworkBackground ? .white.opacity(0.15) : Color(.secondarySystemFill) }
 
     init(playback: MuzzaPlayback) {
         _playback = ObservedObject(wrappedValue: playback)
@@ -243,7 +252,7 @@ struct MuzzaPlayerView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(playerContainer, in: RoundedRectangle(cornerRadius: 12))
                             }
-                            MuzzaPlayerSlider(playback: playback)
+                            MuzzaPlayerSlider(playback: playback, accent: accent, secondary: playerSecondaryForeground)
                             HStack {
                                 Button { playback.toggleShuffle() } label: {
                                     Image(systemName: "shuffle").font(.title3)
@@ -351,6 +360,7 @@ struct MuzzaPlayerView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .blur(radius: 60)
                                 .ignoresSafeArea()
+                                Color.black.opacity(0.55).ignoresSafeArea()
                                 LinearGradient(
                                     colors: [MuzzaAccent.stored.effectiveColor.opacity(0.35), .clear],
                                     startPoint: .top, endPoint: .bottom
@@ -370,12 +380,15 @@ struct MuzzaPlayerView: View {
                                 .animation(.linear(duration: 100).repeatForever(autoreverses: false), value: rotationAngle)
                                 .onAppear { rotationAngle = 360 }
                                 .ignoresSafeArea()
+                                Color.black.opacity(0.55).ignoresSafeArea()
                                 LinearGradient(
                                     colors: [MuzzaAccent.stored.effectiveColor.opacity(0.35), .clear],
                                     startPoint: .top, endPoint: .bottom
                                 )
                                 .ignoresSafeArea()
                             }
+                        } else if usesArtworkBackground {
+                            Color.black.ignoresSafeArea()
                         } else {
                             LinearGradient(
                                 colors: [Color(.secondarySystemBackground), Color(.systemBackground)],
@@ -386,6 +399,7 @@ struct MuzzaPlayerView: View {
                 )
             }
             .toolbar(.hidden, for: .navigationBar)
+            .tint(accent)
         }
         .simultaneousGesture(
             DragGesture(minimumDistance: 20)
@@ -714,11 +728,14 @@ private struct MuzzaQueueView: View {
                                         message: Text("Remove “\(entry.item.title)” from the queue?"),
                                         confirmTitle: "Remove"
                                     ) {
-                                        playback.removeQueuedEntryUnlessCurrent(id: entry.id)
+                                        DispatchQueue.main.async {
+                                            playback.removeQueuedEntryUnlessCurrent(id: entry.id)
+                                        }
                                     }
                                 } label: {
                                     Label("Remove", systemImage: "trash")
                                 }
+                                .tint(.red)
                             }
                         }
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {

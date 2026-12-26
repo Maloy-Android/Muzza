@@ -211,6 +211,14 @@ final class MuzzaSongRecognitionViewModel: ObservableObject {
         task?.cancel()
     }
 
+    func clearHistory() {
+        metadataTask?.cancel()
+        metadataTask = nil
+        metadataRequestID = UUID()
+        recentSongs = []
+        UserDefaults.standard.removeObject(forKey: Self.historyKey)
+    }
+
     func becameActive() {
         if state == .permissionDenied, AVAudioSession.sharedInstance().recordPermission == .granted {
             state = .idle
@@ -321,12 +329,36 @@ final class MuzzaSongRecognitionViewModel: ObservableObject {
                   ["http", "https"].contains(scheme) else { return nil }
             return raw
         }
-        guard present(song.artist) == nil || present(song.album) == nil || validArtwork == nil else { return }
+        let hasArtistID = song.artists?.contains { present($0.id) != nil } == true
+        guard present(song.artist) == nil || present(song.album) == nil || validArtwork == nil ||
+                present(song.youtubeVideoID) == nil || !hasArtistID || song.albumMetadata == nil else { return }
         let query = [song.title, present(song.artist)].compactMap { $0 }.joined(separator: " ")
-        guard let response = try? await MuzzaAPI.search(
-            query: query, category: "songs", hideExplicit: false, continuation: nil
-        ), !Task.isCancelled else { return }
-        let candidates = (response.items + response.sections.flatMap(\.items)).filter { $0.kind == "song" }
+        var candidates: [MuzzaLiveItem] = []
+        if let id = present(song.youtubeVideoID) {
+            do {
+                let endpoint = MuzzaRadioEndpoint(videoId: id, playlistId: nil, playlistSetVideoId: nil, params: nil, index: nil)
+                let response = try await MuzzaAPI.radio(endpoint: endpoint, continuation: nil, hideExplicit: false)
+                candidates = response.items.filter { $0.id == id && $0.kind == "song" }
+            } catch {
+                if Task.isCancelled { return }
+                NSLog("Recognition metadata lookup failed: %@", error.localizedDescription)
+            }
+        }
+        if candidates.isEmpty || candidates.allSatisfy({
+            $0.album == nil || $0.artists?.contains(where: { present($0.id) != nil }) != true
+        }) {
+            do {
+                let response = try await MuzzaAPI.search(
+                    query: query, category: "songs", hideExplicit: false, continuation: nil
+                )
+                candidates += (response.items + response.sections.flatMap(\.items)).filter { $0.kind == "song" }
+            } catch {
+                if Task.isCancelled { return }
+                NSLog("Recognition metadata search failed: %@", error.localizedDescription)
+                if candidates.isEmpty { return }
+            }
+        }
+        guard !Task.isCancelled else { return }
         let idMatch = present(song.youtubeVideoID).flatMap { id in
             candidates.first { $0.id == id }
         }
@@ -334,27 +366,50 @@ final class MuzzaSongRecognitionViewModel: ObservableObject {
         if let idMatch {
             item = idMatch
         } else {
+            var seen = Set<String>()
             let titleMatches = candidates.filter { item in
                 guard normalized(item.title) == normalized(song.title) else { return false }
                 guard let artist = present(song.artist) else { return true }
                 let names = (item.artists ?? []).map(\.name) +
                     item.subtitle.components(separatedBy: " • ")
                 return names.contains { normalized($0) == normalized(artist) }
-            }
-            guard titleMatches.count == 1, let titleMatch = titleMatches.first else { return }
+            }.filter { seen.insert($0.id).inserted }
+            guard present(song.youtubeVideoID) == nil, titleMatches.count == 1,
+                  let titleMatch = titleMatches.first else { return }
             item = titleMatch
         }
+        var detailedItem = item
+        if present(song.youtubeVideoID) == nil {
+            do {
+                let endpoint = MuzzaRadioEndpoint(videoId: item.id, playlistId: nil, playlistSetVideoId: nil, params: nil, index: nil)
+                let response = try await MuzzaAPI.radio(endpoint: endpoint, continuation: nil, hideExplicit: false)
+                if let matching = response.items.first(where: { $0.id == item.id }) {
+                    detailedItem = matching
+                }
+            } catch {
+                if Task.isCancelled { return }
+                NSLog("Recognition metadata lookup failed: %@", error.localizedDescription)
+            }
+        }
+        guard !Task.isCancelled else { return }
+        let sameTrack = [detailedItem] + candidates.filter { $0.id == item.id }
+        let artists = sameTrack.compactMap(\.artists).first {
+            $0.contains { present($0.id) != nil }
+        } ?? sameTrack.compactMap(\.artists).first { !$0.isEmpty }
+        let album = sameTrack.compactMap(\.album).first
         let subtitle = item.subtitle.components(separatedBy: " • ").first
-        let fallbackArtist = item.artists?.compactMap { present($0.name) }.joined(separator: ", ")
+        let fallbackArtist = artists?.compactMap { present($0.name) }.joined(separator: ", ")
         let artist = present(fallbackArtist) ?? (subtitle == "Song" ? nil : present(subtitle))
-        let updated = MuzzaRecognizedSong(
+        var updated = MuzzaRecognizedSong(
             title: song.title, artist: present(song.artist) ?? artist,
-            album: present(song.album) ?? present(item.album?.title),
-            artworkURL: validArtwork ?? present(item.thumbnail) ?? present(item.album?.thumbnail),
+            album: present(song.album) ?? present(album?.title),
+            artworkURL: validArtwork ?? present(detailedItem.thumbnail) ?? present(item.thumbnail) ?? present(item.album?.thumbnail),
             youtubeVideoID: present(song.youtubeVideoID) ?? present(item.id), googleID: song.googleID,
             clipOffsetMilliseconds: song.clipOffsetMilliseconds, songOffsetMilliseconds: song.songOffsetMilliseconds,
             score: song.score
         )
+        updated.artists = artists ?? song.artists
+        updated.albumMetadata = album ?? song.albumMetadata
         if let index = recentSongs.firstIndex(where: { $0.id == song.id }) {
             recentSongs[index] = updated
             saveRecentSongs()

@@ -43,6 +43,11 @@
 "Custom playlist covers and downloaded songs will be kept." = "Пользовательские обложки плейлистов и загруженные треки сохранятся.";
 "Tap to recognize a song" = "Нажмите, чтобы распознать песню";
 "Recently recognized" = "Недавно распознанные";
+"Clear recognized songs?" = "Очистить список распознанных песен?";
+"Your recognition history will be removed." = "История распознанных песен будет удалена.";
+"Just a little longer…" = "Ещё чуть-чуть…";
+"Looking for a match…" = "Ищем совпадение…";
+"This might be a rare song…" = "Возможно, это редкая песня…";
 "Tap to stop listening." = "Нажмите, чтобы остановить прослушивание.";
 "Reject join request?" = "Отклонить запрос на вход?";
 "Reject suggestion?" = "Отклонить предложение?";

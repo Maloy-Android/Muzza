@@ -8,6 +8,13 @@ struct MuzzaSongRecognitionView: View {
     let onSearch: (String) -> Void
     @StateObject private var recognition = MuzzaSongRecognitionViewModel()
     @State private var pulse = false
+    @State private var statusIndex = 0
+    @State private var confirmation: MuzzaConfirmationRequest?
+
+    private let searchingMessages: [LocalizedStringKey] = [
+        "Listening to music nearby", "Just a little longer…",
+        "Looking for a match…", "This might be a rare song…"
+    ]
 
     var body: some View {
         NavigationStack {
@@ -46,8 +53,7 @@ struct MuzzaSongRecognitionView: View {
                 case .listening:
                     listening
                 case .recognizing:
-                    ProgressView("Searching for the song…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    listening
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -67,6 +73,7 @@ struct MuzzaSongRecognitionView: View {
             .onChange(of: scenePhase) { phase in
                 if phase == .active { recognition.becameActive() } else { recognition.stop() }
             }
+            .muzzaConfirmation(request: $confirmation)
         }
     }
 
@@ -79,7 +86,20 @@ struct MuzzaSongRecognitionView: View {
                     Text("Tap to recognize a song").font(.title3.weight(.semibold))
                     if !recognition.recentSongs.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Recently recognized").font(.headline)
+                            HStack {
+                                Text("Recently recognized").font(.headline)
+                                Spacer()
+                                Button("Clear") {
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Clear recognized songs?",
+                                        message: Text("Your recognition history will be removed."),
+                                        confirmTitle: "Clear"
+                                    ) {
+                                        recognition.clearHistory()
+                                    }
+                                }
+                                .font(.subheadline)
+                            }
                             songRows(recognition.recentSongs)
                         }
                         .padding(.top, 20)
@@ -95,17 +115,33 @@ struct MuzzaSongRecognitionView: View {
     private var listening: some View {
         VStack(spacing: 24) {
             listenButton(isListening: true)
-            Text("Listening to music nearby").font(.title3.weight(.semibold))
+            Text(searchingMessages[statusIndex]).font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .id(statusIndex)
+                .transition(.opacity)
             Text("Tap to stop listening.").font(.subheadline).foregroundStyle(.secondary)
         }
         .padding(28)
+        .task {
+            statusIndex = 0
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(nanoseconds: 4_000_000_000)
+                } catch {
+                    return
+                }
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    statusIndex = (statusIndex + 1) % searchingMessages.count
+                }
+            }
+        }
     }
 
     private func listenButton(isListening: Bool) -> some View {
         Button {
             if isListening { recognition.stop() } else { recognition.start() }
         } label: {
-            Image(systemName: isListening ? "stop.fill" : "waveform")
+            Image(systemName: "waveform")
                 .font(.system(size: 56, weight: .bold))
                 .foregroundStyle(MuzzaAccent.stored.contrastColor)
                 .frame(width: 160, height: 160)
@@ -131,8 +167,29 @@ struct MuzzaSongRecognitionView: View {
 
     private func results(_ songs: [MuzzaRecognizedSong]) -> some View {
         ScrollView {
-            LazyVStack(spacing: 12) {
-                songRows(songs)
+            VStack(spacing: 20) {
+                if let song = songs.first {
+                    Text("Song found")
+                        .font(.headline)
+                        .foregroundStyle(MuzzaAccent.stored.effectiveColor)
+                    MuzzaArtwork(item: liveItem(song), size: 220)
+                        .shadow(color: .black.opacity(0.2), radius: 16, y: 8)
+                    VStack(spacing: 6) {
+                        Text(song.title).font(.title2.bold()).multilineTextAlignment(.center)
+                        Text([song.artist, song.album].compactMap { $0 }.joined(separator: " · "))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    Button { open(song) } label: {
+                        Label(song.youtubeVideoID == nil ? "Search in Muzza" : "Play",
+                              systemImage: song.youtubeVideoID == nil ? "magnifyingglass" : "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    if songs.count > 1 {
+                        songRows(Array(songs.dropFirst()))
+                    }
+                }
                 Button {
                     recognition.start()
                 } label: {
@@ -141,7 +198,8 @@ struct MuzzaSongRecognitionView: View {
                 .buttonStyle(.bordered)
                 .padding(.vertical, 12)
             }
-            .padding(16)
+            .padding(24)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -234,7 +292,9 @@ struct MuzzaSongRecognitionView: View {
             duration: nil,
             entryId: nil,
             downloadPath: nil,
-            remoteLiked: nil
+            remoteLiked: nil,
+            artists: song.artists,
+            album: song.albumMetadata
         )
     }
 

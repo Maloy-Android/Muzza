@@ -240,7 +240,7 @@ final class MuzzaDiscord: ObservableObject {
 
     private func send(_ payload: [String: Any], on connection: URLSessionWebSocketTask) async throws {
         let data = try JSONSerialization.data(withJSONObject: payload)
-        guard let text = String(data: data, encoding: .utf8) else { throw URLError(.cannotEncodeContentData) }
+        guard let text = String(data: data, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
         try await connection.send(.string(text))
     }
 

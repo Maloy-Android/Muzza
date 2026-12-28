@@ -18,6 +18,8 @@ struct MuzzaAddToPlaylistMenuButton: View {
 struct MuzzaAddToPlaylistDialog: View {
     @Environment(\.dismiss) private var dismissScreen
     @ObservedObject var playback: MuzzaPlayback
+    private let requestedItems: [MuzzaLiveItem]?
+    private let onAdded: () -> Void
     @State private var errorMessage: String?
     @State private var isAdding = false
     @State private var activePlaylist: MuzzaLiveItem?
@@ -27,6 +29,14 @@ struct MuzzaAddToPlaylistDialog: View {
     @State private var nextItemIndex = 0
     @State private var confirmationMessage = ""
     @State private var showAddConfirmation = false
+
+    init(playback: MuzzaPlayback, items: [MuzzaLiveItem]? = nil, onAdded: @escaping () -> Void = {}) {
+        _playback = ObservedObject(wrappedValue: playback)
+        requestedItems = items
+        self.onAdded = onAdded
+    }
+
+    private var items: [MuzzaLiveItem] { requestedItems ?? playback.addToPlaylistItems }
 
     private var playlists: [MuzzaLiveItem] {
         playback.playlists
@@ -41,7 +51,7 @@ struct MuzzaAddToPlaylistDialog: View {
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
-                    if playback.addToPlaylistItems.count > 1 && playlists.contains(where: {
+                    if items.count > 1 && playlists.contains(where: {
                         MuzzaPlaylistOverlayRules.usesLocalOverlay(
                             kind: $0.kind, isEditable: $0.isEditable, canSync: playback.canSyncPlaylists
                         )
@@ -148,7 +158,7 @@ struct MuzzaAddToPlaylistDialog: View {
             defer { isAdding = false }
             var allowDuplicate = allowFirstDuplicate
             do {
-                while nextItemIndex < playback.addToPlaylistItems.count {
+                while nextItemIndex < items.count {
                     guard playback.accountScope == activeScope,
                           activeUsesLocalOverlay == MuzzaPlaylistOverlayRules.usesLocalOverlay(
                             kind: playlist.kind, isEditable: playlist.isEditable, canSync: playback.canSyncPlaylists
@@ -158,11 +168,12 @@ struct MuzzaAddToPlaylistDialog: View {
                             NSLocalizedString("Playlist access changed. Choose the playlist again.", comment: "")
                         )
                     }
-                    let item = playback.addToPlaylistItems[nextItemIndex]
+                    let item = items[nextItemIndex]
                     try await playback.add(item, to: playlist, allowDuplicate: allowDuplicate, session: addSession)
                     nextItemIndex += 1
                     allowDuplicate = false
                 }
+                onAdded()
                 dismissScreen()
             } catch MuzzaAPIError.duplicateSong {
                 confirmationMessage = NSLocalizedString("This song is already in the playlist.", comment: "")
@@ -415,12 +426,25 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
 @MainActor struct MuzzaSpeedDial: View {
     let items: [MuzzaLiveItem]
     @ObservedObject var playback: MuzzaPlayback
+    @Binding var isRandomizing: Bool
+    let randomize: () -> Void
     @State private var page = 0
-    @State private var isRandomizing = false
     @State private var randomRoute: MuzzaCollectionRoute?
     @State private var confirmation: MuzzaConfirmationRequest?
+    @State private var selecting = false
+    @State private var selectedSongIDs = Set<String>()
     private let columns = 3
     private let rows = 3
+
+    init(
+        items: [MuzzaLiveItem], playback: MuzzaPlayback,
+        isRandomizing: Binding<Bool>, randomize: @escaping () -> Void
+    ) {
+        self.items = items
+        _playback = ObservedObject(wrappedValue: playback)
+        _isRandomizing = isRandomizing
+        self.randomize = randomize
+    }
 
     private var cells: [MuzzaLiveItem?] {
         var result: [MuzzaLiveItem?] = items
@@ -434,6 +458,25 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
         let width = (UIScreen.main.bounds.width - 32) / CGFloat(columns)
         let pages = (cells.count + perPage - 1) / perPage
         VStack(spacing: 6) {
+            let songs = items.filter { $0.kind == "song" }.reduce(into: [MuzzaLiveItem]()) { result, item in
+                if !result.contains(where: { $0.id == item.id }) { result.append(item) }
+            }
+            if !songs.isEmpty {
+                HStack {
+                    Button(LocalizedStringKey(selecting ? "Done" : "Select")) {
+                        selecting.toggle()
+                        selectedSongIDs.removeAll()
+                    }
+                    if selecting {
+                        Button("Select all") { selectedSongIDs = Set(songs.map(\.id)) }
+                        MuzzaBatchSongActions(
+                            items: songs.filter { selectedSongIDs.contains($0.id) }, playback: playback
+                        ) { selectedSongIDs.removeAll() }
+                    }
+                    Spacer()
+                }
+                .font(.caption.weight(.semibold))
+            }
             TabView(selection: $page) {
                 ForEach(0..<pages, id: \.self) { index in
                     VStack(spacing: 0) {
@@ -481,13 +524,30 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
             if let randomRoute { MuzzaCollectionView(route: randomRoute, playback: playback) }
         }
         .muzzaConfirmation(request: $confirmation)
+        .onChange(of: items) { updated in
+            selectedSongIDs.formIntersection(updated.filter { $0.kind == "song" }.map(\.id))
+            if !updated.contains(where: { $0.kind == "song" }) { selecting = false }
+        }
     }
 
     @ViewBuilder
     private func tile(_ item: MuzzaLiveItem, side: CGFloat) -> some View {
         let active = playback.current?.id == item.id
             || muzzaIsCollectionActive(item, playback: playback)
-        if item.kind == "song" {
+        if selecting && item.kind == "song" {
+            Button {
+                if !selectedSongIDs.insert(item.id).inserted { selectedSongIDs.remove(item.id) }
+            } label: {
+                card(item, side: side, active: active)
+                    .overlay(alignment: .topTrailing) {
+                        Image(systemName: selectedSongIDs.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                            .font(.title2).foregroundStyle(.white).shadow(radius: 3).padding(6)
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(item.title))
+            .accessibilityAddTraits(selectedSongIDs.contains(item.id) ? .isSelected : [])
+        } else if item.kind == "song" {
             Button { play(item) } label: { card(item, side: side, active: active) }
                 .buttonStyle(.plain)
                 .contextMenu { menu(item) }
@@ -596,6 +656,7 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
             .animation(.easeInOut(duration: 0.6), value: isRandomizing)
         }
         .buttonStyle(.plain)
+        .disabled(selecting)
         .accessibilityLabel("Random")
     }
 
@@ -609,17 +670,115 @@ struct MuzzaCollapsingScrollView<Content: View>: View {
         }
     }
 
-    private func randomize() {
-        guard !isRandomizing else { return }
-        isRandomizing = true
-        Task {
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            defer { isRandomizing = false }
-            let songs = items.filter { $0.kind == "song" && $0.isVideoSong != true }
-            let others = items.filter { $0.kind != "song" }
-            let fromSongs = !songs.isEmpty && (others.isEmpty || Double.random(in: 0..<1) < 0.8)
-            guard let pick = (fromSongs ? songs : (others.isEmpty ? items : others)).randomElement() else { return }
-            if pick.kind == "song" { play(pick) } else { randomRoute = MuzzaCollectionRoute(item: pick) }
+}
+
+struct MuzzaBatchSongActions: View {
+    let items: [MuzzaLiveItem]
+    @ObservedObject var playback: MuzzaPlayback
+    let clear: () -> Void
+    @State private var showPlaylist = false
+    @State private var playlistItems: [MuzzaLiveItem] = []
+    @State private var playlistAdded = false
+    @State private var isAddingToLibrary = false
+
+    init(items: [MuzzaLiveItem], playback: MuzzaPlayback, clear: @escaping () -> Void) {
+        self.items = items
+        _playback = ObservedObject(wrappedValue: playback)
+        self.clear = clear
+    }
+
+    var body: some View {
+        Menu {
+            Button {
+                guard let first = items.first else { return }
+                playback.play(first, in: items, startingAt: 0)
+                clear()
+            } label: {
+                Label("Play", systemImage: "play.fill")
+            }
+            Button {
+                playback.playShuffled(items)
+                clear()
+            } label: {
+                Label("Shuffle", systemImage: "shuffle")
+            }
+            Button {
+                let hasQueue = !playback.queue.isEmpty
+                let ordered = hasQueue ? Array(items.reversed()) : items
+                for item in ordered { playback.enqueue(item, playNext: hasQueue) }
+                clear()
+            } label: {
+                Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
+            Button {
+                for item in items { playback.enqueue(item, playNext: false) }
+                clear()
+            } label: {
+                Label("Add to queue", systemImage: "text.badge.plus")
+            }
+            Button {
+                playlistItems = items
+                playlistAdded = false
+                showPlaylist = true
+            } label: {
+                Label("Add to playlist", systemImage: "text.badge.plus")
+            }
+            .disabled(playback.playlists.isEmpty)
+            Button {
+                let selectedItems = items
+                isAddingToLibrary = true
+                Task {
+                    defer { isAddingToLibrary = false }
+                    if await playback.addSongsToLibrary(selectedItems) { clear() }
+                }
+            } label: {
+                Label("Add to library", systemImage: "bookmark")
+            }
+            .disabled(!playback.libraryLoaded || playback.isLibraryBusy || isAddingToLibrary)
+            Button {
+                playback.downloadBatch(items)
+                clear()
+            } label: {
+                Label("Download", systemImage: "arrow.down.circle")
+            }
+            .disabled(!playback.libraryLoaded)
+        } label: {
+            Label("Actions", systemImage: "ellipsis.circle")
+        }
+        .disabled(items.isEmpty)
+        .fullScreenCover(isPresented: $showPlaylist, onDismiss: {
+            if playlistAdded { clear() }
+        }) {
+            MuzzaAddToPlaylistDialog(playback: playback, items: playlistItems) {
+                playlistAdded = true
+            }.muzzaTint()
+        }
+    }
+}
+
+struct MuzzaSelectableSongRow<Content: View>: View {
+    let title: String
+    let selecting: Bool
+    let selected: Bool
+    let toggle: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if selecting {
+            Button(action: toggle) {
+                HStack(spacing: 10) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                    content().allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(title))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        } else {
+            content()
         }
     }
 }
@@ -630,33 +789,67 @@ struct MuzzaSongGrid: View {
     @ObservedObject var playback: MuzzaPlayback
     let queueTitle: String?
     var startsRadio = false
+    @State private var selecting = false
+    @State private var selected = Set<Int>()
+
+    init(items: [MuzzaLiveItem], playback: MuzzaPlayback, queueTitle: String?, startsRadio: Bool = false) {
+        self.items = items
+        _playback = ObservedObject(wrappedValue: playback)
+        self.queueTitle = queueTitle
+        self.startsRadio = startsRadio
+    }
 
     var body: some View {
         let columns = stride(from: 0, to: items.count, by: 4).map { Array(items[$0..<min($0 + 4, items.count)]) }
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: 12) {
-                ForEach(Array(columns.enumerated()), id: \.offset) { columnIndex, column in
-                    VStack(spacing: 0) {
-                        ForEach(Array(column.enumerated()), id: \.element.id) { offset, item in
-                            MuzzaSongRow(
-                                item: item, playback: playback, queue: items,
-                                queueIndex: columnIndex * 4 + offset, queueTitle: queueTitle,
-                                compact: true,
-                                onPlay: startsRadio ? {
-                                    if playback.current?.id == item.id {
-                                        playback.toggle()
-                                    } else {
-                                        playback.startRadio(item, endpoint: item.radioEndpoint)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button(LocalizedStringKey(selecting ? "Done" : "Select")) {
+                    selecting.toggle()
+                    selected.removeAll()
+                }
+                if selecting {
+                    Button("Select all") { selected = Set(items.indices) }
+                    MuzzaBatchSongActions(
+                        items: selected.sorted().filter { items.indices.contains($0) }.map { items[$0] },
+                        playback: playback
+                    ) { selected.removeAll() }
+                }
+            }
+            .font(.caption.weight(.semibold))
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(Array(columns.enumerated()), id: \.offset) { columnIndex, column in
+                        VStack(spacing: 0) {
+                            ForEach(Array(column.enumerated()), id: \.offset) { offset, item in
+                                let index = columnIndex * 4 + offset
+                                MuzzaSelectableSongRow(
+                                    title: item.title, selecting: selecting, selected: selected.contains(index),
+                                    toggle: {
+                                        if !selected.insert(index).inserted { selected.remove(index) }
                                     }
-                                } : nil
-                            )
-                            .padding(.vertical, 4)
+                                ) {
+                                    MuzzaSongRow(
+                                        item: item, playback: playback, queue: items,
+                                        queueIndex: index, queueTitle: queueTitle,
+                                        compact: true,
+                                        onPlay: startsRadio ? {
+                                            if playback.current?.id == item.id {
+                                                playback.toggle()
+                                            } else {
+                                                playback.startRadio(item, endpoint: item.radioEndpoint)
+                                            }
+                                        } : nil
+                                    )
+                                }
+                                .padding(.vertical, 4)
+                            }
                         }
+                        .frame(width: UIScreen.main.bounds.width - 72)
                     }
-                    .frame(width: UIScreen.main.bounds.width - 72)
                 }
             }
         }
+        .onChange(of: items) { _ in selected.removeAll() }
     }
 }
 
@@ -1211,6 +1404,8 @@ struct MuzzaMediaSectionView: View {
     @ObservedObject var playback: MuzzaPlayback
     @State private var navigationDestination: MuzzaCollectionRoute?
     @State private var confirmation: MuzzaConfirmationRequest?
+    @State private var selectingSongs = false
+    @State private var selectedSongIDs = Set<String>()
     var layout: Layout = .horizontal
     var mediaAspectRatio: CGFloat = 1
     var showsTitle = true
@@ -1262,6 +1457,12 @@ struct MuzzaMediaSectionView: View {
         MuzzaMediaRules.uniqueMediaItems(section.items, identity: \.mediaIdentity)
     }
 
+    private var usesCompactSongGrid: Bool {
+        usesSongGrid && layout == .horizontal
+            && mediaItems.allSatisfy({ $0.kind == "song" && $0.isVideoSong != true })
+            && !(section.moreItem?.id.hasPrefix("MPLAUC") ?? false)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if isSimilar, let source = section.moreItem {
@@ -1295,23 +1496,47 @@ struct MuzzaMediaSectionView: View {
                             Button {
                                 playback.playYouTubeQueue(first, in: songs, endpoint: endpoint, queueTitle: section.title)
                             } label: {
-                                Image(systemName: "play.fill")
+                                Label("Play", systemImage: "play.fill")
+                                    .foregroundStyle(MuzzaAccent.stored.contrastColor)
                             }
-                            .accessibilityLabel("Play all")
+                            .buttonStyle(.borderedProminent)
+                            .tint(MuzzaAccent.stored.effectiveColor)
                         }
                     }
+                }
+            }
+            if homeExtraStyle != nil || !usesCompactSongGrid {
+                let songs = mediaItems.filter { $0.kind == "song" }.reduce(into: [MuzzaLiveItem]()) { result, item in
+                    if !result.contains(where: { $0.id == item.id }) { result.append(item) }
+                }
+                if !songs.isEmpty {
+                    HStack {
+                        Button(LocalizedStringKey(selectingSongs ? "Done" : "Select")) {
+                            selectingSongs.toggle()
+                            selectedSongIDs.removeAll()
+                        }
+                        if selectingSongs {
+                            Button("Select all") { selectedSongIDs = Set(songs.map(\.id)) }
+                            MuzzaBatchSongActions(
+                                items: songs.filter { selectedSongIDs.contains($0.id) }, playback: playback
+                            ) { selectedSongIDs.removeAll() }
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
                 }
             }
             if let homeExtraStyle {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(mediaItems, id: \.mediaIdentity) { item in
-                            MuzzaHomeExtraCard(
-                                item: item,
-                                style: homeExtraStyle,
-                                playback: playback
-                            ) {
-                                navigationDestination = MuzzaCollectionRoute(item: item)
+                            selectableCard(item) {
+                                MuzzaHomeExtraCard(
+                                    item: item,
+                                    style: homeExtraStyle,
+                                    playback: playback
+                                ) {
+                                    navigationDestination = MuzzaCollectionRoute(item: item)
+                                }
                             }
                         }
                     }
@@ -1382,9 +1607,7 @@ struct MuzzaMediaSectionView: View {
                     }
                     .frame(height: 4 * 48 + 3 * 8)
                 }
-            } else if usesSongGrid && layout == .horizontal
-                        && mediaItems.allSatisfy({ $0.kind == "song" && $0.isVideoSong != true })
-                        && !(section.moreItem?.id.hasPrefix("MPLAUC") ?? false) {
+            } else if usesCompactSongGrid {
                 MuzzaSongGrid(
                     items: mediaItems, playback: playback, queueTitle: section.title,
                     startsRadio: songGridStartsRadio
@@ -1396,20 +1619,22 @@ struct MuzzaMediaSectionView: View {
                     spacing: 12
                 ) {
                     ForEach(mediaItems, id: \.mediaIdentity) { item in
-                        mediaItemView(item)
+                        selectableCard(item) { mediaItemView(item) }
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             } else if layout == .list {
                 VStack(alignment: .leading, spacing: 16) {
                     ForEach(mediaItems, id: \.mediaIdentity) { item in
-                        mediaItemView(item).frame(maxWidth: .infinity, alignment: .leading)
+                        selectableCard(item) { mediaItemView(item) }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 10) {
-                        ForEach(mediaItems, id: \.mediaIdentity) { item in mediaItemView(item) }
+                        ForEach(mediaItems, id: \.mediaIdentity) { item in
+                            selectableCard(item) { mediaItemView(item) }
+                        }
                     }
                 }
             }
@@ -1418,6 +1643,35 @@ struct MuzzaMediaSectionView: View {
             MuzzaCollectionScreenCover(route: destination, playback: playback)
         }
         .muzzaConfirmation(request: $confirmation)
+        .onChange(of: mediaItems) { updated in
+            selectedSongIDs.formIntersection(updated.filter { $0.kind == "song" }.map(\.id))
+            if !updated.contains(where: { $0.kind == "song" }) { selectingSongs = false }
+        }
+    }
+
+    @ViewBuilder
+    private func selectableCard<Content: View>(_ item: MuzzaLiveItem, @ViewBuilder content: () -> Content) -> some View {
+        if selectingSongs && item.kind == "song" {
+            Button {
+                if !selectedSongIDs.insert(item.id).inserted { selectedSongIDs.remove(item.id) }
+            } label: {
+                content()
+                    .allowsHitTesting(false)
+                    .overlay(alignment: .topTrailing) {
+                        Image(systemName: selectedSongIDs.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                            .font(.title2)
+                            .foregroundStyle(.white)
+                            .shadow(radius: 3)
+                            .padding(8)
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(item.title))
+            .accessibilityAddTraits(selectedSongIDs.contains(item.id) ? .isSelected : [])
+        } else {
+            content()
+        }
     }
 
     private func playSong(_ item: MuzzaLiveItem) {
@@ -1431,7 +1685,18 @@ struct MuzzaMediaSectionView: View {
     }
 
     private var titleLabel: some View {
-        Text(LocalizedStringKey(section.title)).font(.title2.bold())
+        HStack(spacing: 10) {
+            if homeNavigation != nil, let source = section.moreItem, !source.thumbnail.isEmpty {
+                MuzzaArtwork(
+                    item: muzzaCollectionItem(
+                        id: source.id, title: section.title, subtitle: "",
+                        thumbnail: source.thumbnail, kind: "artist"
+                    ),
+                    size: 48
+                )
+            }
+            Text(LocalizedStringKey(section.title)).font(.title2.bold())
+        }
     }
 
     @ViewBuilder
@@ -2128,11 +2393,16 @@ struct MuzzaMediaCard: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 if !item.subtitle.isEmpty {
-                    Text(item.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        if item.explicit == true {
+                            Image(systemName: "e.square.fill").accessibilityLabel("Explicit")
+                        }
+                        Text(item.subtitle)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -2439,10 +2709,17 @@ struct MuzzaSongRow: View {
                     leadingContent
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text(subtitleOverride ?? item.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            songBadges
+                            Text(subtitleOverride ?? item.subtitle)
+                                .lineLimit(1)
+                            if let duration = item.duration, duration > 0 {
+                                Text("• \(duration / 60):\(String(format: "%02d", duration % 60))")
+                                    .fixedSize()
+                            }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -2478,6 +2755,27 @@ struct MuzzaSongRow: View {
             MuzzaCollectionScreenCover(route: destination, playback: playback)
         }
         .muzzaConfirmation(request: $confirmation)
+    }
+
+    @ViewBuilder
+    private var songBadges: some View {
+        if item.explicit == true {
+            Image(systemName: "e.square.fill").accessibilityLabel("Explicit")
+        }
+        if MuzzaLocalLibrary.isLocal(item) {
+            Image(systemName: "iphone").accessibilityLabel("Local")
+        }
+        if playback.isLiked(item) {
+            Image(systemName: "heart.fill").accessibilityLabel("Liked")
+        }
+        if playback.isInLibrary(item) {
+            Image(systemName: "books.vertical.fill").accessibilityLabel("In library")
+        }
+        if playback.isDownloaded(item) {
+            Image(systemName: "arrow.down.circle.fill").accessibilityLabel("Downloaded")
+        } else if playback.cachedSongs.contains(where: { $0.id == item.id }) {
+            Image(systemName: "internaldrive.fill").accessibilityLabel("Cached")
+        }
     }
 
     @ViewBuilder

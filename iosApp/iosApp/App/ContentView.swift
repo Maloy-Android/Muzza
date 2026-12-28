@@ -198,7 +198,11 @@ struct ContentView: View {
         .environment(\.muzzaBottomOverlayInset, bottomOverlayInset)
         .tint(accentTint)
         .preferredColorScheme(themeMode == "dark" ? .dark : (themeMode == "light" ? .light : nil))
-        .onAppear { MuzzaCacheSettings.apply(); MuzzaListenTogether.shared.attach(playback) }
+        .onAppear {
+            MuzzaCacheSettings.apply()
+            MuzzaListenTogether.shared.attach(playback)
+            MuzzaDiscord.shared.attach(playback)
+        }
         .fullScreenCover(isPresented: $showSearch) {
             MuzzaSearchView(playback: playback, initialQuery: searchInitialQuery).tint(accentTint)
         }
@@ -329,6 +333,8 @@ private struct MuzzaHomeView: View {
     @State private var loadedAccountScope: String?
     @State private var showSongRecognition = false
     @State private var recognitionButtonVisible = true
+    @State private var isRandomizing = false
+    @State private var randomRoute: MuzzaCollectionRoute?
     @Environment(\.muzzaBottomOverlayInset) private var bottomOverlayInset
 
     init(
@@ -479,6 +485,36 @@ private struct MuzzaHomeView: View {
             .map { $0 }
     }
 
+    private func randomizeSpeedDial() {
+        guard !isRandomizing, !speedDialItems.isEmpty else { return }
+        let together = MuzzaListenTogether.shared
+        guard !together.isActive || together.isHost else {
+            playback.message = "Only the Listen Together host can start playback."
+            return
+        }
+        isRandomizing = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            defer { isRandomizing = false }
+            guard !together.isActive || together.isHost else {
+                playback.message = "Only the Listen Together host can start playback."
+                return
+            }
+            let allSongs = speedDialItems.filter { $0.kind == "song" }
+            let others = speedDialItems.filter { ["album", "artist", "playlist"].contains($0.kind) }
+            let preferredSongs = allSongs.filter { $0.isVideoSong != true }
+            let songs = preferredSongs.isEmpty && others.isEmpty ? allSongs : preferredSongs
+            let fromSongs = !songs.isEmpty && (others.isEmpty || Double.random(in: 0..<1) < 0.8)
+            guard let pick = (fromSongs ? songs : others).randomElement() else { return }
+            if pick.kind == "song" {
+                if MuzzaLocalLibrary.isLocal(pick) { playback.play(pick) }
+                else { playback.startRadio(pick, endpoint: pick.radioEndpoint) }
+            } else {
+                randomRoute = MuzzaCollectionRoute(item: pick)
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             MuzzaCollapsingScrollView(
@@ -520,7 +556,10 @@ private struct MuzzaHomeView: View {
                     if !speedDialItems.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Speed dial").font(.title2.bold())
-                            MuzzaSpeedDial(items: speedDialItems, playback: playback)
+                            MuzzaSpeedDial(
+                                items: speedDialItems, playback: playback,
+                                isRandomizing: $isRandomizing, randomize: randomizeSpeedDial
+                            )
                         }
                     }
                     if selectedParams == nil, !forgottenFavoritesItems.isEmpty {
@@ -591,18 +630,32 @@ private struct MuzzaHomeView: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 if recognitionButtonVisible {
-                    Button {
-                        showSongRecognition = true
-                    } label: {
-                        Image(systemName: "waveform")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(MuzzaAccent.stored.contrastColor)
-                            .frame(width: 56, height: 56)
-                            .background(MuzzaAccent.stored.effectiveColor, in: Circle())
-                            .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+                    VStack(spacing: 12) {
+                        Button {
+                            showSongRecognition = true
+                        } label: {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(MuzzaAccent.stored.contrastColor)
+                                .frame(width: 56, height: 56)
+                                .background(MuzzaAccent.stored.effectiveColor, in: Circle())
+                                .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+                        }
+                        .accessibilityLabel("Recognize song")
+                        if !speedDialItems.isEmpty {
+                            Button(action: randomizeSpeedDial) {
+                                Image(systemName: "dice.fill")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(MuzzaAccent.stored.contrastColor)
+                                    .frame(width: 56, height: 56)
+                                    .background(MuzzaAccent.stored.effectiveColor, in: Circle())
+                                    .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+                            }
+                            .accessibilityLabel("Random")
+                            .disabled(isRandomizing)
+                        }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Recognize song")
                     .padding(.trailing, 20)
                     .padding(.bottom, bottomOverlayInset + 16)
                     .transition(.scale.combined(with: .opacity))
@@ -612,6 +665,11 @@ private struct MuzzaHomeView: View {
             .modifier(MuzzaPageBackground())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MuzzaCollectionRoute.self) { MuzzaCollectionView(route: $0, playback: playback) }
+            .navigationDestination(isPresented: Binding(
+                get: { randomRoute != nil }, set: { if !$0 { randomRoute = nil } }
+            )) {
+                if let randomRoute { MuzzaCollectionView(route: randomRoute, playback: playback) }
+            }
             .fullScreenCover(isPresented: $showSongRecognition) {
                 MuzzaSongRecognitionView(playback: playback) { query in
                     searchInitialQuery = query

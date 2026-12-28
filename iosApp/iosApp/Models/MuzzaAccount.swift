@@ -17,23 +17,23 @@ private enum MuzzaKeychainError: LocalizedError {
         switch self {
         case .status(let status):
             return String.localizedStringWithFormat(NSLocalizedString("Could not access the iPhone Keychain (error %d).", comment: ""), status)
-        case .invalidData: return NSLocalizedString("The saved YouTube session could not be read.", comment: "")
+        case .invalidData: return NSLocalizedString("The saved account data could not be read.", comment: "")
         }
     }
 }
 
-private enum MuzzaKeychain {
-    private static var query: [String: Any] {
+enum MuzzaSecretStore {
+    private static func query(_ service: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "com.maloy.muzza") + ".youtube-session",
+            kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "com.maloy.muzza") + "." + service,
             kSecAttrAccount as String: "current",
             kSecAttrSynchronizable as String: false
         ]
     }
 
-    static func load() throws -> MuzzaAccountSession? {
-        var request = query
+    static func load(service: String) throws -> Data? {
+        var request = query(service)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -41,11 +41,11 @@ private enum MuzzaKeychain {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw MuzzaKeychainError.status(status) }
         guard let data = result as? Data else { throw MuzzaKeychainError.invalidData }
-        return try JSONDecoder().decode(MuzzaAccountSession.self, from: data)
+        return data
     }
 
-    static func save(_ session: MuzzaAccountSession) throws {
-        let data = try JSONEncoder().encode(session)
+    static func save(_ data: Data, service: String) throws {
+        let query = query(service)
         let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
             var request = query
@@ -58,11 +58,26 @@ private enum MuzzaKeychain {
         }
     }
 
-    static func delete() throws {
-        let status = SecItemDelete(query as CFDictionary)
+    static func delete(service: String) throws {
+        let status = SecItemDelete(query(service) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw MuzzaKeychainError.status(status)
         }
+    }
+}
+
+private enum MuzzaKeychain {
+    static func load() throws -> MuzzaAccountSession? {
+        guard let data = try MuzzaSecretStore.load(service: "youtube-session") else { return nil }
+        return try JSONDecoder().decode(MuzzaAccountSession.self, from: data)
+    }
+
+    static func save(_ session: MuzzaAccountSession) throws {
+        try MuzzaSecretStore.save(JSONEncoder().encode(session), service: "youtube-session")
+    }
+
+    static func delete() throws {
+        try MuzzaSecretStore.delete(service: "youtube-session")
     }
 }
 

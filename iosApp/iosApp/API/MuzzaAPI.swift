@@ -311,7 +311,7 @@ enum MuzzaAPI {
         _ route: MuzzaCollectionRoute,
         hideExplicit: Bool
     ) async throws -> MuzzaLiveResponse? {
-        guard ["album", "artist", "playlist", "artistItems"].contains(route.kind) else { return nil }
+        guard ["album", "playlist"].contains(route.kind) else { return nil }
         let response = try await request {
             IosBridgeKt.fetchIosCachedCollection(
                 kind: route.kind, id: route.resourceID, params: route.params,
@@ -530,6 +530,13 @@ enum MuzzaAPI {
         let json = try encode(item)
         return try await request {
             IosLibraryKt.setIosSongInLibrary(json: json, saved: saved, completion: $0)
+        }
+    }
+
+    static func setSongsInLibrary(_ items: [MuzzaLiveItem], saved: Bool) async throws -> MuzzaLiveResponse {
+        let json = try encode(items)
+        return try await request {
+            IosLibraryKt.setIosSongsInLibrary(json: json, saved: saved, completion: $0)
         }
     }
 

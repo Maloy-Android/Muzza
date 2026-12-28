@@ -109,6 +109,7 @@ private struct MuzzaLibraryCategoryView: View {
     @AppStorage("muzza.libraryPlaylistFilter") private var playlistFilter: MuzzaPlaylistFilter = .liked
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
+    @State private var isRemovingSelectedLibrarySongs = false
     @State private var navigationDestination: MuzzaCollectionRoute?
     @State private var playlistCreatorError: String?
     @State private var playlistSearchText = ""
@@ -124,6 +125,9 @@ private struct MuzzaLibraryCategoryView: View {
     @State private var filterSnapshotScope = ""
     @State private var filterSnapshotError: String?
     @State private var filterSnapshotRequestID = UUID()
+    @State private var fetchedLibraryAlbums: [String: MuzzaLiveItem] = [:]
+    @State private var albumMetadataError: String?
+    @State private var albumMetadataRetry = 0
 
     private static let historyDateParser: DateFormatter = {
         let formatter = DateFormatter()
@@ -170,13 +174,26 @@ private struct MuzzaLibraryCategoryView: View {
     private var albumsInLibrary: [MuzzaLiveItem] {
         var items: [MuzzaLiveItem] = []
         var seen = Set<String>()
-        for album in playback.librarySongs.compactMap(\.album) where !album.id.isEmpty && seen.insert(album.id).inserted {
-            let artists = album.artists ?? []
+        let byAlbum = Dictionary(grouping: playback.librarySongs.filter { $0.album != nil }) { $0.album?.id ?? "" }
+        let savedAlbums = Dictionary(playback.albums.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for song in playback.librarySongs {
+            guard let album = song.album, !album.id.isEmpty, seen.insert(album.id).inserted else { continue }
+            let matching = byAlbum[album.id] ?? []
+            let saved = fetchedLibraryAlbums[album.id] ?? savedAlbums[album.id]
+            let detailedAlbum = matching.compactMap(\.album).first {
+                !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !["Album", "Open album"].contains($0.title)
+            }
+            let artists = saved?.artists?.isEmpty == false ? saved?.artists ?? []
+                : (detailedAlbum?.artists?.isEmpty == false ? detailedAlbum?.artists ?? [] : song.artists ?? [])
             items.append(MuzzaLiveItem(
                 id: album.id,
-                title: album.title,
+                title: saved?.title ?? detailedAlbum?.title
+                    ?? (album.title.isEmpty ? NSLocalizedString("Album", comment: "") : album.title),
                 subtitle: artists.map(\.name).joined(separator: ", "),
-                thumbnail: album.thumbnail ?? "",
+                thumbnail: saved?.thumbnail.isEmpty == false ? saved?.thumbnail ?? ""
+                    : (matching.compactMap { $0.album?.thumbnail }.first { !$0.isEmpty }
+                       ?? matching.first(where: { !$0.thumbnail.isEmpty })?.thumbnail ?? ""),
                 kind: "album",
                 params: nil,
                 explicit: nil,
@@ -185,7 +202,7 @@ private struct MuzzaLibraryCategoryView: View {
                 downloadPath: nil,
                 remoteLiked: nil,
                 artists: artists,
-                album: album
+                album: detailedAlbum ?? album
             ))
         }
         return items
@@ -193,6 +210,32 @@ private struct MuzzaLibraryCategoryView: View {
 
     private var activeFilterSnapshot: MuzzaLibraryFilterSnapshot? {
         filterSnapshotScope == (playback.accountScope ?? "") ? filterSnapshot : nil
+    }
+
+    @MainActor
+    private func loadMissingLibraryAlbums() async {
+        guard category == .albums, albumFilter == .library else { return }
+        albumMetadataError = nil
+        let incomplete = albumsInLibrary.filter {
+            $0.title.isEmpty || ["Album", "Open album", "Открыть альбом"].contains($0.title)
+                || $0.thumbnail.isEmpty || $0.subtitle.isEmpty
+        }
+        for album in incomplete {
+            guard !Task.isCancelled else { return }
+            do {
+                let response = try await MuzzaAPI.collection(
+                    MuzzaCollectionRoute(item: album), hideExplicit: hideExplicit, forceRemote: true
+                )
+                guard !Task.isCancelled else { return }
+                guard let resolved = response.collection else {
+                    throw MuzzaAPIError.requestFailed("Album details are unavailable.")
+                }
+                fetchedLibraryAlbums[album.id] = resolved
+            } catch {
+                guard !Task.isCancelled else { return }
+                albumMetadataError = error.localizedDescription
+            }
+        }
     }
 
     private var sortedArtists: [MuzzaLiveItem] {
@@ -350,61 +393,76 @@ private struct MuzzaLibraryCategoryView: View {
                                     if !isSelecting { selectedIDs.removeAll() }
                                 }
                                 .font(.caption.weight(.semibold))
+                                if isSelecting {
+                                    Button("Select all") {
+                                        let items = category == .songs ? sortedSongs
+                                            : category == .downloads ? sortedDownloads : filteredRecent
+                                        selectedIDs.formUnion(items.map(\.id))
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                }
                             }
                         }
                     }
-                    if isSelecting && !selectedIDs.isEmpty {
+                    if isSelecting {
                         HStack(spacing: 10) {
-                            if category == .songs || category == .downloads || category == .history {
-                                Button {
-                                    batchDownload()
-                                } label: {
-                                    Label("Download", systemImage: "arrow.down.circle")
-                                }
-                                .buttonStyle(.bordered)
+                            let matchingItems = (category == .songs ? sortedSongs
+                                : category == .downloads ? sortedDownloads : filteredRecent)
+                                .filter { selectedIDs.contains($0.id) }
+                            let selectedItems = matchingItems.reduce(into: [MuzzaLiveItem]()) { result, item in
+                                if !result.contains(where: { $0.id == item.id }) { result.append(item) }
+                            }
+                            MuzzaBatchSongActions(items: selectedItems, playback: playback) {
+                                selectedIDs.removeAll()
                             }
                             if category == .downloads {
                                 Button(role: .destructive) {
+                                    let items = selectedItems
                                     confirmation = MuzzaConfirmationRequest(
                                         title: "Remove selected downloads?",
                                         message: Text("This action cannot be undone."),
                                         confirmTitle: "Remove"
                                     ) {
-                                        batchRemoveDownloads()
+                                        batchRemoveDownloads(items)
                                     }
                                 } label: {
                                     Label("Remove", systemImage: "trash")
                                 }
                                 .buttonStyle(.bordered)
+                                .disabled(selectedItems.isEmpty || playback.isLibraryBusy)
                             }
-                            if category == .songs {
+                            if category == .songs && songFilter == .liked {
                                 Button(role: .destructive) {
+                                    let items = selectedItems
                                     confirmation = MuzzaConfirmationRequest(
                                         title: "Unlike selected songs?",
                                         message: Text("This action cannot be undone."),
                                         confirmTitle: "Unlike"
                                     ) {
-                                        batchUnlike()
+                                        batchUnlike(items)
                                     }
                                 } label: {
                                     Label("Unlike", systemImage: "heart.slash")
                                 }
                                 .buttonStyle(.bordered)
+                                .disabled(selectedItems.isEmpty || playback.isLibraryBusy)
                             }
-                            if category == .songs || category == .downloads || category == .history {
-                                let addablePlaylists = playback.playlists
-                                if !addablePlaylists.isEmpty {
-                                    Button {
-                                        let items = (category == .songs ? sortedSongs
-                                            : category == .downloads ? sortedDownloads : sortedRecent)
-                                            .filter { selectedIDs.contains($0.id) }
-                                        playback.presentAddToPlaylist(for: items)
-                                        selectedIDs.removeAll()
-                                    } label: {
-                                        Label("Playlist", systemImage: "text.badge.plus")
+                            if category == .songs && songFilter == .library {
+                                Button(role: .destructive) {
+                                    let items = selectedItems
+                                    let scope = playback.accountScope
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Remove selected tracks?",
+                                        message: Text("This action cannot be undone."),
+                                        confirmTitle: "Remove"
+                                    ) {
+                                        batchRemoveFromLibrary(items, scope: scope)
                                     }
-                                    .buttonStyle(.bordered)
+                                } label: {
+                                    Label("Remove from library", systemImage: "bookmark.slash")
                                 }
+                                .buttonStyle(.bordered)
+                                .disabled(selectedItems.isEmpty || playback.isLibraryBusy || isRemovingSelectedLibrarySongs)
                             }
                         }
                     }
@@ -468,13 +526,43 @@ private struct MuzzaLibraryCategoryView: View {
             .task(id: filterSnapshotKey) {
                 await loadFilterSnapshot()
             }
+            .task(id: "\(category.rawValue):\(albumFilter.rawValue):\(playback.libraryChangeToken):\(albumMetadataRetry):\(playback.accountScope ?? "")") {
+                await loadMissingLibraryAlbums()
+            }
+            .onChange(of: playback.accountScope) { _ in
+                fetchedLibraryAlbums = [:]
+                albumMetadataError = nil
+                isSelecting = false
+                selectedIDs.removeAll()
+                confirmation = nil
+            }
             .onAppear {
                 if category == .history, historyLoaded {
                     groupedHistory = historyGroups(filteredRecent)
                 }
             }
-            .onChange(of: historySearchText) { _ in refreshHistoryGroups() }
-            .onChange(of: hideExplicit) { _ in refreshHistoryGroups() }
+            .onChange(of: historySearchText) { _ in
+                selectedIDs.removeAll()
+                refreshHistoryGroups()
+            }
+            .onChange(of: hideExplicit) { _ in
+                selectedIDs.removeAll()
+                confirmation = nil
+                refreshHistoryGroups()
+            }
+            .onChange(of: songFilter) { _ in
+                selectedIDs.removeAll()
+                confirmation = nil
+            }
+            .onChange(of: sortedSongs) { updated in
+                if category == .songs { selectedIDs.formIntersection(updated.map(\.id)) }
+            }
+            .onChange(of: sortedDownloads) { updated in
+                if category == .downloads { selectedIDs.formIntersection(updated.map(\.id)) }
+            }
+            .onChange(of: sortedRecent) { _ in
+                if category == .history { selectedIDs.formIntersection(filteredRecent.map(\.id)) }
+            }
             .onChange(of: sortMode) { _ in refreshHistoryGroups() }
             .onChange(of: playback.listeningHistoryClearVersion) { _ in
                 if category == .history, historyLoaded || isLoadingHistory { Task { await loadHistory() } }
@@ -706,6 +794,9 @@ private struct MuzzaLibraryCategoryView: View {
             }
         case .albums:
             filterChips(MuzzaAlbumFilter.allCases, selection: $albumFilter)
+            if albumFilter == .library, let albumMetadataError {
+                MuzzaErrorView(message: albumMetadataError) { albumMetadataRetry += 1 }
+            }
             searchableSavedItems(
                 filteredAlbums,
                 symbol: "square.stack",
@@ -880,20 +971,12 @@ private struct MuzzaLibraryCategoryView: View {
 
     @ViewBuilder
     private func selectableSongRow(item: MuzzaLiveItem, queue: [MuzzaLiveItem], index: Int) -> some View {
-        HStack(spacing: 10) {
-            if isSelecting {
-                Button {
-                    if selectedIDs.contains(item.id) {
-                        selectedIDs.remove(item.id)
-                    } else {
-                        selectedIDs.insert(item.id)
-                    }
-                } label: {
-                    Image(systemName: selectedIDs.contains(item.id) ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                }
-                .buttonStyle(.plain)
+        MuzzaSelectableSongRow(
+            title: item.title, selecting: isSelecting, selected: selectedIDs.contains(item.id),
+            toggle: {
+                if !selectedIDs.insert(item.id).inserted { selectedIDs.remove(item.id) }
             }
+        ) {
             MuzzaSongRow(
                 item: item, playback: playback, queue: queue, queueIndex: index,
                 queueTitle: category.rawValue
@@ -901,26 +984,33 @@ private struct MuzzaLibraryCategoryView: View {
         }
     }
 
-    private func batchDownload() {
-        let items = (category == .songs ? sortedSongs : category == .downloads ? sortedDownloads : sortedRecent)
-            .filter { selectedIDs.contains($0.id) }
-        for item in items { playback.download(item) }
-        selectedIDs.removeAll()
-    }
-
-    private func batchRemoveDownloads() {
-        let items = sortedDownloads.filter { selectedIDs.contains($0.id) }
+    private func batchRemoveDownloads(_ items: [MuzzaLiveItem]) {
         Task {
-            for item in items { _ = await playback.removeDownload(item) }
-            selectedIDs.removeAll()
+            for item in items {
+                if await playback.removeDownload(item) { selectedIDs.remove(item.id) }
+            }
         }
     }
 
-    private func batchUnlike() {
-        let items = sortedSongs.filter { selectedIDs.contains($0.id) }
+    private func batchUnlike(_ items: [MuzzaLiveItem]) {
         Task {
             await playback.removeLikes(items)
-            selectedIDs.removeAll()
+        }
+    }
+
+    private func batchRemoveFromLibrary(_ items: [MuzzaLiveItem], scope: String?) {
+        guard !isRemovingSelectedLibrarySongs, playback.accountScope == scope else { return }
+        isRemovingSelectedLibrarySongs = true
+        Task {
+            defer { isRemovingSelectedLibrarySongs = false }
+            for item in items {
+                guard playback.accountScope == scope else {
+                    playback.message = NSLocalizedString("The account changed while updating the library.", comment: "")
+                    return
+                }
+                guard playback.isInLibrary(item) else { continue }
+                guard await playback.removeSongFromLibrary(item) else { return }
+            }
         }
     }
 
@@ -1701,6 +1791,12 @@ struct MuzzaCollectionView: View {
     @Environment(\.muzzaBottomOverlayInset) private var bottomOverlayInset
     @AppStorage("muzza.hideExplicit") private var hideExplicit = false
     @State private var songs: [MuzzaLiveItem] = []
+    @State private var selectingSongs = false
+    @State private var selectedSongIndices = Set<Int>()
+    @State private var selectionSnapshot: [MuzzaLiveItem] = []
+    @State private var selectionFilterVersion = 0
+    @State private var isRemovingSelectedPlaylistSongs = false
+    @State private var confirmation: MuzzaConfirmationRequest?
     @State private var remoteSongs: [MuzzaLiveItem] = []
     @State private var sections: [MuzzaLiveSection] = []
     @State private var resolvedCollection: MuzzaLiveItem?
@@ -1736,13 +1832,17 @@ struct MuzzaCollectionView: View {
     private var visibleSongIndices: [Int] {
         songs.indices.filter { index in
             let song = songs[index]
-            return MuzzaMediaRules.searchMatches(
+            return (!hideExplicit || !(song.explicit ?? false)) && MuzzaMediaRules.searchMatches(
                 query: playlistSearchText,
                 title: song.title,
                 subtitle: song.subtitle,
                 credits: song.artists?.map(\.name) ?? []
             )
         }
+    }
+
+    private var selectedVisibleSongIndices: [Int] {
+        visibleSongIndices.filter { selectedSongIndices.contains($0) }
     }
 
     private var isNewClips: Bool {
@@ -1837,18 +1937,79 @@ struct MuzzaCollectionView: View {
                     .padding(12)
                     .background(Color(.secondarySystemFill))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .disabled(isRemovingSelectedPlaylistSongs)
+                }
+                if !songs.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            Button(LocalizedStringKey(selectingSongs ? "Done" : "Select")) {
+                                selectingSongs.toggle()
+                                selectedSongIndices.removeAll()
+                            }
+                            if selectingSongs {
+                                Button("Select all") { selectedSongIndices.formUnion(visibleSongIndices) }
+                                MuzzaBatchSongActions(
+                                    items: selectedVisibleSongIndices.map { songs[$0] },
+                                    playback: playback
+                                ) { selectedSongIndices.removeAll() }
+                                if route.kind == "localPlaylist", let playlist = resolvedCollection,
+                                   playlist.isEditable == true {
+                                    Button(role: .destructive) {
+                                        let items = selectedVisibleSongIndices.map { songs[$0] }
+                                        let scope = playback.accountScope
+                                        confirmation = MuzzaConfirmationRequest(
+                                            title: "Remove selected tracks?",
+                                            message: Text("This action cannot be undone."),
+                                            confirmTitle: "Remove"
+                                        ) {
+                                            batchRemoveFromPlaylist(items, playlist: playlist, scope: scope)
+                                        }
+                                    } label: {
+                                        Label("Remove from playlist", systemImage: "minus.circle")
+                                    }
+                                    .disabled(selectedVisibleSongIndices.isEmpty || playback.isLibraryBusy)
+                                }
+                                if route.kind == "autoPlaylist" && route.resourceID == "library" {
+                                    Button(role: .destructive) {
+                                        let items = selectedVisibleSongIndices.map { songs[$0] }
+                                        let scope = playback.accountScope
+                                        confirmation = MuzzaConfirmationRequest(
+                                            title: "Remove selected tracks?",
+                                            message: Text("This action cannot be undone."),
+                                            confirmTitle: "Remove"
+                                        ) {
+                                            batchRemoveFromLibraryPlaylist(items, scope: scope)
+                                        }
+                                    } label: {
+                                        Label("Remove from library", systemImage: "bookmark.slash")
+                                    }
+                                    .disabled(selectedVisibleSongIndices.isEmpty || playback.isLibraryBusy)
+                                }
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .disabled(isRemovingSelectedPlaylistSongs)
+                    }
                 }
                 let sourcePlaylistID = listeningPlaylistID
                 ForEach(visibleSongIndices, id: \.self) { index in
                     let song = songs[index]
-                    MuzzaSongRow(
-                        item: song, playback: playback, queue: songs, queueIndex: index,
-                        queueTitle: collectionTitle,
-                        playbackPlaylistID: sourcePlaylistID,
-                        playlist: route.kind == "localPlaylist" ? resolvedCollection : nil,
-                        onPlaylistChange: { songs = visible($0) },
-                        trackNumber: route.kind == "album" ? index + 1 : nil
-                    )
+                    MuzzaSelectableSongRow(
+                        title: song.title, selecting: selectingSongs, selected: selectedSongIndices.contains(index),
+                        toggle: {
+                            if !selectedSongIndices.insert(index).inserted { selectedSongIndices.remove(index) }
+                        }
+                    ) {
+                        MuzzaSongRow(
+                            item: song, playback: playback, queue: songs, queueIndex: index,
+                            queueTitle: collectionTitle,
+                            playbackPlaylistID: sourcePlaylistID,
+                            playlist: route.kind == "localPlaylist" ? resolvedCollection : nil,
+                            onPlaylistChange: { songs = visible($0) },
+                            trackNumber: route.kind == "album" ? index + 1 : nil
+                        )
+                    }
+                    .disabled(isRemovingSelectedPlaylistSongs)
                 }
                 if supportsPlaylistSearch && !songs.isEmpty && visibleSongIndices.isEmpty {
                     MuzzaEmptyView(symbol: "magnifyingglass", message: "No matching songs.")
@@ -1947,14 +2108,41 @@ struct MuzzaCollectionView: View {
             headerTitleVisible = true
             await reload()
         }
-        .refreshable { await reload(forceRemote: true) }
+        .refreshable {
+            if !isRemovingSelectedPlaylistSongs { await reload(forceRemote: true) }
+        }
         .onAppear {
             if route.kind == "moodAndGenres" { appearRevision += 1 }
         }
         .onChange(of: playback.libraryChangeToken) { _ in
-            if ["autoPlaylist", "likedPlaylist", "localPlaylist"].contains(route.kind) {
+            if !isRemovingSelectedPlaylistSongs && ["autoPlaylist", "likedPlaylist", "localPlaylist"].contains(route.kind) {
                 Task { await reload() }
             }
+        }
+        .onChange(of: playlistSearchText) { _ in
+            selectionFilterVersion &+= 1
+            selectedSongIndices.removeAll()
+            confirmation = nil
+        }
+        .onChange(of: hideExplicit) { _ in
+            selectionFilterVersion &+= 1
+            selectedSongIndices.removeAll()
+            confirmation = nil
+        }
+        .onChange(of: playback.accountScope) { _ in
+            selectionFilterVersion &+= 1
+            selectedSongIndices.removeAll()
+            confirmation = nil
+        }
+        .onChange(of: songs) { updated in
+            guard !isRemovingSelectedPlaylistSongs else { return }
+            let preservesPrefix = updated.count >= selectionSnapshot.count
+                && selectionSnapshot.indices.allSatisfy { index in
+                    selectionSnapshot[index].id == updated[index].id
+                        && selectionSnapshot[index].entryId == updated[index].entryId
+                }
+            if !preservesPrefix { selectedSongIndices.removeAll() }
+            selectionSnapshot = updated
         }
         .onChange(of: playback.collectionsChangeToken) { _ in
             if ["album", "artist", "playlist"].contains(route.kind) { Task { await reload() } }
@@ -1970,6 +2158,105 @@ struct MuzzaCollectionView: View {
                 MuzzaPlaylistEditorView(playlist: playlist, playback: playback, items: playlistEditorItems) {
                     songs = visible($0)
                 }
+            }
+        }
+        .muzzaConfirmation(request: $confirmation)
+    }
+
+    private func batchRemoveFromPlaylist(
+        _ items: [MuzzaLiveItem], playlist: MuzzaLiveItem, scope: String?
+    ) {
+        guard !isRemovingSelectedPlaylistSongs, !items.isEmpty,
+              route.kind == "localPlaylist", playlist.isEditable == true,
+              playback.accountScope == scope else { return }
+        let entryIDs = items.compactMap(\.entryId)
+        guard entryIDs.count == items.count, Set(entryIDs).count == items.count else {
+            playback.message = NSLocalizedString("The playlist entry is missing its identifier.", comment: "")
+            return
+        }
+        guard Set(entryIDs).isSubset(of: Set(selectedVisibleSongIndices.compactMap { songs[$0].entryId })) else { return }
+        let search = playlistSearchText
+        let explicit = hideExplicit
+        let filterVersion = selectionFilterVersion
+        isRemovingSelectedPlaylistSongs = true
+        requestID = UUID()
+        isLoading = false
+        isRefreshingCollection = false
+        Task {
+            var remaining = Set(entryIDs)
+            defer {
+                selectionSnapshot = songs
+                if playback.accountScope == scope, playlistSearchText == search,
+                   hideExplicit == explicit, selectionFilterVersion == filterVersion {
+                    selectedSongIndices = Set(visibleSongIndices.filter { index in
+                        songs[index].entryId.map { remaining.contains($0) } ?? false
+                    })
+                } else {
+                    selectedSongIndices.removeAll()
+                }
+                isRemovingSelectedPlaylistSongs = false
+            }
+            for item in items {
+                guard playback.accountScope == scope else {
+                    playback.message = NSLocalizedString("The account changed while updating the playlist.", comment: "")
+                    return
+                }
+                guard playlistSearchText == search, hideExplicit == explicit,
+                      selectionFilterVersion == filterVersion else { return }
+                do {
+                    let updated = try await playback.remove(item, from: playlist)
+                    guard playback.accountScope == scope else {
+                        playback.message = NSLocalizedString("The account changed while updating the playlist.", comment: "")
+                        return
+                    }
+                    if let id = item.entryId { remaining.remove(id) }
+                    songs = visible(updated)
+                } catch {
+                    playback.message = error.localizedDescription
+                    return
+                }
+            }
+        }
+    }
+
+    private func batchRemoveFromLibraryPlaylist(_ items: [MuzzaLiveItem], scope: String?) {
+        guard !isRemovingSelectedPlaylistSongs, !items.isEmpty, playback.accountScope == scope else { return }
+        guard Set(items.map(\.id)).isSubset(of: Set(selectedVisibleSongIndices.map { songs[$0].id })) else { return }
+        let search = playlistSearchText
+        let explicit = hideExplicit
+        let filterVersion = selectionFilterVersion
+        isRemovingSelectedPlaylistSongs = true
+        Task {
+            var remaining = Set(items.map(\.id))
+            defer {
+                selectionSnapshot = songs
+                if playback.accountScope == scope, playlistSearchText == search,
+                   hideExplicit == explicit, selectionFilterVersion == filterVersion {
+                    selectedSongIndices = Set(visibleSongIndices.filter { remaining.contains(songs[$0].id) })
+                } else {
+                    selectedSongIndices.removeAll()
+                }
+                isRemovingSelectedPlaylistSongs = false
+            }
+            for item in items {
+                guard playback.accountScope == scope else {
+                    playback.message = NSLocalizedString("The account changed while updating the library.", comment: "")
+                    return
+                }
+                guard playlistSearchText == search, hideExplicit == explicit,
+                      selectionFilterVersion == filterVersion else { return }
+                guard playback.isInLibrary(item) else {
+                    remaining.remove(item.id)
+                    songs = visible(playback.librarySongs)
+                    continue
+                }
+                guard await playback.removeSongFromLibrary(item) else { return }
+                guard playback.accountScope == scope else {
+                    playback.message = NSLocalizedString("The account changed while updating the library.", comment: "")
+                    return
+                }
+                remaining.remove(item.id)
+                songs = visible(playback.librarySongs)
             }
         }
     }
@@ -2172,6 +2459,11 @@ struct MuzzaCollectionView: View {
                     .font(.largeTitle.bold())
                     .background { titleFrameReader }
                 collectionSubtitle(collection)
+            }
+            if route.kind == "album", continuation == nil, !songs.isEmpty {
+                Text(muzzaLocalizedCount(songs.count, singular: "song", few: "songs few", plural: "songs"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
             if route.kind == "autoPlaylist" && route.resourceID == "local" {
                 Button { showLocalImporter = true } label: {

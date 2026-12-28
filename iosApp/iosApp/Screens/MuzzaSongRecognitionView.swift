@@ -11,6 +11,8 @@ struct MuzzaSongRecognitionView: View {
     @State private var statusIndex = 0
     @State private var confirmation: MuzzaConfirmationRequest?
     @State private var navigationDestination: MuzzaCollectionRoute?
+    @State private var selectingRecent = false
+    @State private var selectedRecentIDs = Set<String>()
 
     private let searchingMessages: [LocalizedStringKey] = [
         "Listening to music nearby", "Just a little longer…",
@@ -71,6 +73,10 @@ struct MuzzaSongRecognitionView: View {
             }
             .onAppear { recognition.refreshRecentMetadata() }
             .onDisappear { recognition.stop() }
+            .onChange(of: recognition.state) { _ in
+                selectingRecent = false
+                selectedRecentIDs.removeAll()
+            }
             .onChange(of: scenePhase) { phase in
                 if phase == .active { recognition.becameActive() } else { recognition.stop() }
             }
@@ -93,6 +99,13 @@ struct MuzzaSongRecognitionView: View {
                             HStack {
                                 Text("Recently recognized").font(.headline)
                                 Spacer()
+                                if recognition.recentSongs.contains(where: { $0.youtubeVideoID != nil }) {
+                                    Button(LocalizedStringKey(selectingRecent ? "Done" : "Select")) {
+                                        selectingRecent.toggle()
+                                        selectedRecentIDs.removeAll()
+                                    }
+                                    .font(.subheadline)
+                                }
                                 Button("Clear") {
                                     confirmation = MuzzaConfirmationRequest(
                                         title: "Clear recognized songs?",
@@ -100,9 +113,22 @@ struct MuzzaSongRecognitionView: View {
                                         confirmTitle: "Clear"
                                     ) {
                                         recognition.clearHistory()
+                                        selectingRecent = false
+                                        selectedRecentIDs.removeAll()
                                     }
                                 }
                                 .font(.subheadline)
+                            }
+                            if selectingRecent {
+                                let available = recognition.recentSongs.filter { $0.youtubeVideoID != nil }
+                                HStack {
+                                    Button("Select all") { selectedRecentIDs = Set(available.map(\.id)) }
+                                    MuzzaBatchSongActions(
+                                        items: available.filter { selectedRecentIDs.contains($0.id) }.map { liveItem($0) },
+                                        playback: playback
+                                    ) { selectedRecentIDs.removeAll() }
+                                }
+                                .font(.subheadline.weight(.semibold))
                             }
                             songRows(recognition.recentSongs)
                         }
@@ -228,6 +254,13 @@ struct MuzzaSongRecognitionView: View {
 
     private func songRows(_ songs: [MuzzaRecognizedSong]) -> some View {
         ForEach(songs) { song in
+                    MuzzaSelectableSongRow(
+                        title: song.title, selecting: selectingRecent && song.youtubeVideoID != nil,
+                        selected: selectedRecentIDs.contains(song.id),
+                        toggle: {
+                            if !selectedRecentIDs.insert(song.id).inserted { selectedRecentIDs.remove(song.id) }
+                        }
+                    ) {
                     Button {
                         open(song)
                     } label: {
@@ -271,6 +304,7 @@ struct MuzzaSongRecognitionView: View {
                             onSearch(searchQuery(for: song))
                             dismiss()
                         }
+                    }
                     }
         }
     }

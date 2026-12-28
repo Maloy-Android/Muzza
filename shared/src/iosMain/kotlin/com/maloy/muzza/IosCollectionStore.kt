@@ -97,6 +97,27 @@ internal class IosCollectionStore(private val driver: SqlDriver) {
             """.trimIndent(),
             0,
         ).value
+        val obsoleteKeys = driver.executeQuery(
+            null,
+            "SELECT cacheKey FROM iosCollectionCache",
+            { cursor ->
+                val keys = mutableListOf<String>()
+                while (cursor.next().value) {
+                    val encoded = requireNotNull(cursor.getString(0))
+                    val key = iosJson.decodeFromString<IosCollectionKey>(encoded)
+                    if (key.kind !in setOf("album", "playlist")) keys += encoded
+                }
+                QueryResult.Value(keys)
+            },
+            0,
+        ).value
+        for (key in obsoleteKeys) {
+            for (table in listOf("iosCollectionItem", "iosCollectionSection", "iosCollectionCache")) {
+                driver.execute(null, "DELETE FROM $table WHERE cacheKey = ?", 1) {
+                    bindString(0, key)
+                }.value
+            }
+        }
     }
 
     private fun encodedKey(key: IosCollectionKey): String = iosJson.encodeToString(key)

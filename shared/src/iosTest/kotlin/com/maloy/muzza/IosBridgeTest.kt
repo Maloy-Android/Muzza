@@ -3,6 +3,7 @@ package com.maloy.muzza
 import com.maloy.innertube.models.SongItem
 import com.maloy.innertube.models.Artist
 import com.maloy.innertube.models.Album
+import com.maloy.innertube.models.BrowseEndpoint
 import com.maloy.innertube.models.WatchEndpoint
 import com.maloy.innertube.models.MusicResponsiveListItemRenderer
 import com.maloy.innertube.models.MusicShelfRenderer
@@ -22,6 +23,19 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class IosBridgeTest {
+    @Test
+    fun homeBrowseSectionPreservesHeaderArtwork() {
+        val section = HomePage.Section(
+            title = "Artist", label = null, thumbnail = "https://example.com/avatar",
+            endpoint = BrowseEndpoint("UCartist"),
+            items = listOf(SongItem("song", "Song", emptyList(), thumbnail = "")),
+            sectionType = HomePage.SectionType.GRID, watchEndpoint = null,
+        ).toIosMediaSection(hideExplicit = false)
+
+        assertEquals("https://example.com/avatar", section.moreItem?.thumbnail)
+        assertEquals("UCartist", section.moreItem?.id)
+    }
+
     @Test
     fun homeSectionPreservesWatchEndpointAndVisibleInitialSongs() {
         val endpoint = WatchEndpoint(

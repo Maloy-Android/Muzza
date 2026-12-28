@@ -7,6 +7,7 @@ import co.touchlab.sqliter.DatabaseFileContext
 import co.touchlab.sqliter.databaseFileExists
 import com.maloy.muzza.data.db.createIosDatabaseDriver
 import com.maloy.muzza.data.db.toDb
+import com.maloy.muzza.data.db.toModel
 import com.maloy.muzza.db.MuzzaDatabase
 import com.maloy.muzza.domain.model.SongEntity
 import com.maloy.muzza.domain.model.ArtistEntity
@@ -25,6 +26,51 @@ class IosCollectionStoreTest {
     private val key = IosCollectionKey("account-a", "US:en", "playlist", "PL123", "")
     private val playlist = IosMediaItem("PL123", "Playlist", "Creator", "", "playlist", playlistId = "PL123")
     private val song = IosMediaItem("song-1", "Song", "Artist", "", "song")
+
+    @Test
+    fun batchLibraryUpdateIsAtomicAndDeduplicated() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val db = MuzzaDatabase(driver)
+            val store = IosCollectionStore(driver)
+            val second = song.copy(id = "song-2", title = "Second")
+            assertFailsWith<IllegalArgumentException> {
+                db.setSongsInLibrary(listOf(song, second.copy(title = "")), true, store)
+            }
+            assertNull(db.songQueries.selectById(song.id).executeAsOneOrNull())
+
+            db.setSongsInLibrary(listOf(song, song, second), true, store)
+            assertNotNull(db.songQueries.selectById(song.id).executeAsOne().toModel().inLibrary)
+            assertNotNull(db.songQueries.selectById(second.id).executeAsOne().toModel().inLibrary)
+            db.setSongsInLibrary(listOf(song, second), false, store)
+            assertNull(db.songQueries.selectById(song.id).executeAsOne().toModel().inLibrary)
+            assertNull(db.songQueries.selectById(second.id).executeAsOne().toModel().inLibrary)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun reopeningRemovesArtistPagesButKeepsAlbumAndPlaylistPages() {
+        val driver = inMemoryDriver(MuzzaDatabase.Schema)
+        try {
+            val store = IosCollectionStore(driver)
+            val artistKey = key.copy(kind = "artist", id = "artist")
+            val artistItemsKey = key.copy(kind = "artistItems", id = "artist", params = "albums")
+            val albumKey = key.copy(kind = "album", id = "album")
+            val page = IosBridgeResponse(items = listOf(song))
+            for (pageKey in listOf(key, artistKey, artistItemsKey, albumKey)) {
+                store.writePage(pageKey, page, continuation = null, fetchedAt = 123)
+            }
+            val reopened = IosCollectionStore(driver)
+            assertNull(reopened.load(artistKey))
+            assertNull(reopened.load(artistItemsKey))
+            assertNotNull(reopened.load(key))
+            assertNotNull(reopened.load(albumKey))
+        } finally {
+            driver.close()
+        }
+    }
 
     @Test
     fun collectionAndTracksSurviveReopeningAndStayScoped() {
@@ -282,6 +328,7 @@ class IosCollectionStoreTest {
             assertEquals("Original album", album.title)
             assertEquals("album-art", album.thumbnailUrl)
             assertEquals("Original artist", db.songQueries.selectById(song.id).executeAsOne().artistName)
+            assertEquals("Original album", db.songQueries.selectById(song.id).executeAsOne().albumName)
         } finally {
             driver.close()
         }

@@ -323,6 +323,8 @@ private struct MuzzaSearchResultsView: View {
     @State private var scrollToTopRevision = 0
     @State private var pages: [MuzzaSearchCategory: MuzzaSearchPage] = [:]
     @State private var cacheExplicit: Bool?
+    @State private var selecting = false
+    @State private var selectedSongIDs = Set<String>()
 
     init(
         query: String,
@@ -344,6 +346,27 @@ private struct MuzzaSearchResultsView: View {
         VStack(spacing: 0) {
             categoryChips
             Divider()
+            if let page = pages[category], page.loaded, cacheExplicit == hideExplicit {
+                let songs = selectableSongs(page, category: category)
+                if !songs.isEmpty {
+                    HStack {
+                        Button(LocalizedStringKey(selecting ? "Done" : "Select")) {
+                            selecting.toggle()
+                            selectedSongIDs.removeAll()
+                        }
+                        if selecting {
+                            Button("Select all") { selectedSongIDs = Set(songs.map(\.id)) }
+                            MuzzaBatchSongActions(
+                                items: songs.filter { selectedSongIDs.contains($0.id) }, playback: playback
+                            ) { selectedSongIDs.removeAll() }
+                        }
+                        Spacer()
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
@@ -381,6 +404,10 @@ private struct MuzzaSearchResultsView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) { playAllButton }
+        .onChange(of: hideExplicit) { _ in
+            selecting = false
+            selectedSongIDs.removeAll()
+        }
         .task(id: loadKey) {
             let key = loadKey
             await load(category: key.category, hideExplicit: key.hideExplicit)
@@ -394,6 +421,8 @@ private struct MuzzaSearchResultsView: View {
                     let isSelected = category == value
                     Button {
                         category = value
+                        selecting = false
+                        selectedSongIDs.removeAll()
                         scrollToTopRevision &+= 1
                     } label: {
                         Text(LocalizedStringKey(value.title))
@@ -430,18 +459,13 @@ private struct MuzzaSearchResultsView: View {
                         .font(.headline)
                         .padding(.top, 4)
                     ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
-                        MuzzaSearchItemRow(
-                            item: item, playback: playback, queue: [item], queueIndex: 0,
-                            queueTitle: item.title, startsRadio: true, path: $path
-                        )
+                        selectableRow(item, queue: [item], index: 0, title: item.title, startsRadio: true)
                     }
                 }
             } else {
                 ForEach(Array(page.items.enumerated()), id: \.offset) { index, item in
-                    MuzzaSearchItemRow(
-                        item: item, playback: playback, queue: page.items, queueIndex: index,
-                        queueTitle: category.localizedTitle, startsRadio: false, path: $path
-                    )
+                    selectableRow(item, queue: page.items, index: index,
+                                  title: category.localizedTitle, startsRadio: false)
                 }
                 if page.items.isEmpty && page.continuation == nil && page.pageError == nil {
                     MuzzaEmptyView(symbol: "magnifyingglass", message: "No results found.")
@@ -470,7 +494,7 @@ private struct MuzzaSearchResultsView: View {
 
     @ViewBuilder
     private var playAllButton: some View {
-        if cacheExplicit == hideExplicit, category.canPlayAll,
+        if !selecting, cacheExplicit == hideExplicit, category.canPlayAll,
            let page = pages[category], page.loaded {
             let songs = page.items.filter { $0.kind == "song" }
             if let first = songs.first {
@@ -488,6 +512,29 @@ private struct MuzzaSearchResultsView: View {
                 .accessibilityLabel("Play all")
                 .padding(16)
             }
+        }
+    }
+
+    private func selectableSongs(_ page: MuzzaSearchPage, category: MuzzaSearchCategory) -> [MuzzaLiveItem] {
+        let items = category == .all ? page.sections.flatMap(\.items) : page.items
+        return uniqueItems(items.filter { $0.kind == "song" })
+    }
+
+    @ViewBuilder
+    private func selectableRow(
+        _ item: MuzzaLiveItem, queue: [MuzzaLiveItem], index: Int, title: String, startsRadio: Bool
+    ) -> some View {
+        MuzzaSelectableSongRow(
+            title: item.title, selecting: selecting && item.kind == "song",
+            selected: selectedSongIDs.contains(item.id),
+            toggle: {
+                if !selectedSongIDs.insert(item.id).inserted { selectedSongIDs.remove(item.id) }
+            }
+        ) {
+            MuzzaSearchItemRow(
+                item: item, playback: playback, queue: queue, queueIndex: index,
+                queueTitle: title, startsRadio: startsRadio, path: $path
+            )
         }
     }
 
@@ -513,6 +560,10 @@ private struct MuzzaSearchResultsView: View {
             cacheExplicit = hideExplicit
         }
         if !force, pages[category]?.loaded == true { return }
+        if self.category == category {
+            selecting = false
+            selectedSongIDs.removeAll()
+        }
 
         var page = MuzzaSearchPage()
         let id = page.requestID

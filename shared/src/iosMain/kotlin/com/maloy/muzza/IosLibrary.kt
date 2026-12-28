@@ -121,7 +121,7 @@ internal fun MuzzaDatabase.saveSong(item: IosMediaItem, liked: Boolean? = null) 
         artistName = artistNames.joinToString().takeIf(String::isNotBlank)
             ?: item.subtitle.takeIf { it.isNotBlank() && it != "Song" } ?: existing?.artistName,
         albumId = item.album?.id ?: existing?.albumId,
-        albumName = item.album?.title ?: existing?.albumName,
+        albumName = item.album?.title?.takeUnless(::isGenericIosAlbumTitle) ?: existing?.albumName,
         liked = liked ?: existing?.liked ?: false,
         inLibrary = if (liked == true) existing?.inLibrary ?: now() else existing?.inLibrary,
         isLocal = item.id.startsWith("local:") || existing?.isLocal == true,
@@ -441,28 +441,49 @@ fun setIosSongLiked(json: String, liked: Boolean, syncRemote: Boolean, completio
     }
 }
 
+internal fun MuzzaDatabase.setSongsInLibrary(
+    items: List<IosMediaItem>,
+    saved: Boolean,
+    collectionStore: IosCollectionStore,
+) {
+    require(items.all { it.kind == "song" && it.id.isNotBlank() && it.title.isNotBlank() }) {
+        "Invalid song data."
+    }
+    transaction {
+        for (item in items.distinctBy { it.id }) {
+            saveSong(item)
+            val existing = songQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
+            checkNotNull(existing) { "Song could not be saved in the library." }
+            songQueries.updateInLibrary(
+                if (saved) existing.inLibrary?.toString() ?: now().toString() else null,
+                item.id,
+            )
+            collectionStore.setLibrarySource(
+                IOS_LOCAL_LIBRARY_SCOPE,
+                "songs",
+                item.id,
+                present = saved,
+            )
+        }
+    }
+}
+
 fun setIosSongInLibrary(json: String, saved: Boolean, completion: (String) -> Unit) =
     iosLocalRequest(completion) {
         val item = iosJson.decodeFromString<IosMediaItem>(json)
-        require(item.kind == "song" && item.id.isNotBlank() && item.title.isNotBlank()) {
-            "Invalid song data."
-        }
         withIosDatabase { db ->
-            db.transaction {
-                db.saveSong(item)
-                val existing = db.songQueries.selectById(item.id).executeAsOneOrNull()?.toModel()
-                checkNotNull(existing) { "Song could not be saved in the library." }
-                db.songQueries.updateInLibrary(
-                    if (saved) existing.inLibrary?.toString() ?: now().toString() else null,
-                    item.id,
-                )
-                iosCollectionStore.setLibrarySource(
-                    IOS_LOCAL_LIBRARY_SCOPE,
-                    "songs",
-                    item.id,
-                    present = saved,
-                )
-            }
+            db.setSongsInLibrary(listOf(item), saved, iosCollectionStore)
+            iosLibraryWriteVersion++
+            db.libraryResponse()
+        }
+    }
+
+fun setIosSongsInLibrary(json: String, saved: Boolean, completion: (String) -> Unit) =
+    iosLocalRequest(completion) {
+        val items = iosJson.decodeFromString<List<IosMediaItem>>(json)
+        require(items.isNotEmpty()) { "No songs were selected." }
+        withIosDatabase { db ->
+            db.setSongsInLibrary(items, saved, iosCollectionStore)
             iosLibraryWriteVersion++
             db.libraryResponse()
         }

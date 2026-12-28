@@ -22,6 +22,7 @@ import com.maloy.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfi
 import com.maloy.innertube.pages.ArtistItemsPage
 import com.maloy.innertube.pages.HomePage
 import com.maloy.innertube.pages.NextResult
+import com.maloy.innertube.utils.parseTime
 import com.maloy.innertube.models.response.BrowseResponse
 import com.metrolist.innertubex.models.YouTubeClient.Companion.WEB_REMIX
 import com.metrolist.innertubex.models.YouTubeLocale
@@ -373,7 +374,7 @@ internal fun HomePage.Section.toIosMediaSection(hideExplicit: Boolean): IosMedia
     return IosMediaSection(
         title = title,
         items = items.iosItems(hideExplicit),
-        moreItem = endpoint?.toIosBrowseItem(title),
+        moreItem = endpoint?.toIosBrowseItem(title)?.copy(thumbnail = thumbnail.orEmpty().toIosArtworkUrl()),
         sourceKey = sourceKey,
         watchEndpoint = watchEndpoint?.toIosPlayableEndpoint(),
     )
@@ -559,6 +560,8 @@ private fun MusicResponsiveListItemRenderer.toIosMediaItemOrNull(): IosMediaItem
         explicit = badges?.any {
             it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"
         } == true,
+        duration = fixedColumns?.firstOrNull()
+            ?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.firstOrNull()?.text?.parseTime(),
         artists = artistMetadata,
         album = menuAlbum ?: albumRun?.navigationEndpoint?.browseEndpoint?.browseId?.let { albumId ->
             IosAlbumMetadata(albumId, albumRun.text)
@@ -1108,7 +1111,7 @@ fun fetchIosCachedCollection(
     hideExplicit: Boolean,
     completion: (String) -> Unit,
 ) = iosLocalRequest(completion) {
-    require(kind in setOf("album", "artist", "playlist", "artistItems") && id.isNotBlank()) {
+    require(kind in setOf("album", "playlist") && id.isNotBlank()) {
         "Invalid collection identifier."
     }
     val key = iosCollectionKey(kind, id, params)
@@ -1141,7 +1144,7 @@ fun fetchIosCollection(
 ) = iosRequest(completion) {
     require(id.isNotBlank()) { "Missing collection identifier." }
     val useLogin = !YouTube.cookie.isNullOrBlank() && YouTube.useLoginForBrowse
-    val cacheKey = if (kind in setOf("album", "artist", "playlist", "artistItems")) {
+    val cacheKey = if (kind in setOf("album", "playlist")) {
         iosCollectionKey(kind, id, params)
     } else if (kind == "playlistRelated" && continuation != null) {
         iosCollectionKey("playlist", id, null)
@@ -1281,7 +1284,7 @@ fun fetchIosCollection(
         }
         else -> throw IllegalArgumentException("Unsupported collection type.")
     }
-    if (cacheKey != null && continuation == null && kind in setOf("album", "playlist", "artistItems") &&
+    if (cacheKey != null && continuation == null && kind in setOf("album", "playlist") &&
         result.continuation != null && withIosDatabase { iosCollectionStore.needsCompleteRefresh(cacheKey, result) }
     ) {
         val items = result.items.toMutableList()
@@ -1309,22 +1312,6 @@ fun fetchIosCollection(
                 items += page.songs.iosItems(hideExplicit = false).map { it.copy(playlistId = cacheKey.id) }
                 page.similarPlaylists.iosItems(hideExplicit = false).takeIf { it.isNotEmpty() }?.let {
                     sections += IosMediaSection("Similar playlists", it)
-                }
-                next = page.continuation
-            } else {
-                val page = YouTube.artistItemsContinuation(next).getOrThrow()
-                val pageItems = page.items.iosItems(hideExplicit = false)
-                if (pageItems.all { it.kind == "song" }) {
-                    items += pageItems
-                } else if (pageItems.isNotEmpty()) {
-                    if (sections.isEmpty()) {
-                        sections += IosMediaSection("More", pageItems)
-                    } else {
-                        val lastIndex = sections.lastIndex
-                        sections[lastIndex] = sections[lastIndex].copy(
-                            items = sections[lastIndex].items + pageItems
-                        )
-                    }
                 }
                 next = page.continuation
             }

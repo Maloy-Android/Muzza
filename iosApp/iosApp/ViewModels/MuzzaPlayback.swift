@@ -120,6 +120,9 @@ final class MuzzaPlayback: ObservableObject {
     let progress = MuzzaPlaybackProgress()
     var position: Double { progress.position }
     var duration: Double { progress.duration }
+    var currentQueueEntryID: UUID? {
+        queueTokens.indices.contains(queueIndex) ? queueTokens[queueIndex] : nil
+    }
     @Published private(set) var volume = 1.0
     private var currentLoudnessDb: Double?
     private var prefetchedLoudnessDb: Double?
@@ -555,6 +558,17 @@ final class MuzzaPlayback: ObservableObject {
         Task {
             _ = await changeLibrary { try await MuzzaAPI.setSongInLibrary(item, saved: saved) }
         }
+    }
+
+    func removeSongFromLibrary(_ item: MuzzaLiveItem) async -> Bool {
+        await changeLibrary { try await MuzzaAPI.setSongInLibrary(item, saved: false) }
+    }
+
+    func addSongsToLibrary(_ items: [MuzzaLiveItem]) async -> Bool {
+        var seen = Set<String>()
+        let songs = items.filter { seen.insert($0.id).inserted && !isInLibrary($0) }
+        guard !songs.isEmpty else { return true }
+        return await changeLibrary { try await MuzzaAPI.setSongsInLibrary(songs, saved: true) }
     }
 
     func removeLikes(_ items: [MuzzaLiveItem]) async {
@@ -1189,9 +1203,18 @@ final class MuzzaPlayback: ObservableObject {
         let recentAtStart = recentRevision
         defer { finishLibraryOperation() }
         let updated = try await MuzzaAPI.remove(item, from: playlist)
-        let library = try await MuzzaAPI.library()
-        if revision == libraryRevision {
-            applyLibrary(library, includeRecent: recentAtStart == recentRevision)
+        do {
+            let library = try await MuzzaAPI.library()
+            if revision == libraryRevision {
+                applyLibrary(library, includeRecent: recentAtStart == recentRevision)
+            }
+        } catch {
+            if revision == libraryRevision {
+                message = String(
+                    format: NSLocalizedString("Playlist updated, but the library refresh failed: %@", comment: ""),
+                    error.localizedDescription
+                )
+            }
         }
         return updated.items
     }
@@ -1920,10 +1943,15 @@ final class MuzzaPlayback: ObservableObject {
     }
 
     // Used by Listen Together guests to mirror the host's upcoming tracks without restarting playback.
-    func replaceUpcoming(with items: [MuzzaLiveItem]) {
+    func replaceUpcoming(with items: [MuzzaLiveItem], title: String?) {
         guard queue.indices.contains(queueIndex), queue.count == queueTokens.count else { return }
         let songs = items.filter { $0.kind == "song" }
-        guard songs.map(\.id) != queue.dropFirst(queueIndex + 1).map(\.id) else { return }
+        let titleChanged = title != nil && title != queueTitle
+        if titleChanged { queueTitle = title }
+        guard songs.map(\.id) != queue.dropFirst(queueIndex + 1).map(\.id) else {
+            if titleChanged { persistQueue() }
+            return
+        }
         queue = Array(queue.prefix(queueIndex + 1)) + songs
         queueTokens = Array(queueTokens.prefix(queueIndex + 1)) + songs.map { _ in UUID() }
         originalQueue = queue
@@ -2225,6 +2253,21 @@ final class MuzzaPlayback: ObservableObject {
             persistQueue()
         } else {
             UserDefaults.standard.removeObject(forKey: "muzza.queue")
+        }
+    }
+
+    func downloadBatch(_ items: [MuzzaLiveItem]) {
+        guard libraryLoaded else {
+            message = "The library is not available yet."
+            return
+        }
+        Task {
+            var seen = Set<String>()
+            for item in items where item.kind == "song" && !MuzzaLocalLibrary.isLocal(item) {
+                guard seen.insert(item.id).inserted, !isDownloaded(item) else { continue }
+                if downloadTasks[item.id] == nil { download(item) }
+                await downloadTasks[item.id]?.value
+            }
         }
     }
 

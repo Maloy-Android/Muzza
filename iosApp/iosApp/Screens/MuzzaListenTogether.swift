@@ -47,6 +47,8 @@ struct LtSnapshot: Codable {
     var message: String?
     var messageSeq = 0
     var syncSeq = 0
+    var trackSeq = 0
+    var reconnectSeq = 0
     var volume: Float = 1
     var kicked = false
 }
@@ -68,10 +70,13 @@ final class MuzzaListenTogether: ObservableObject {
     private weak var playback: MuzzaPlayback?
     private var bag = Set<AnyCancellable>()
     private var lastSyncSeq = 0
+    private var lastTrackSeq = 0
+    private var lastReconnectSeq = 0
     private var lastMessageSeq = 0
     private var heartbeat: Task<Void, Never>?
-    private var applyTask: Task<Void, Never>?
-    private var lastHostTrackId: String?
+    private var pendingBufferTrackId: String?
+    private var stateReceivedAt = Date()
+    private var lastHostCurrentEntryID: UUID?
     private var lastHostPlaying = false
     private var lastHostPosition = 0.0
     private var lastHostCheck = Date()
@@ -105,6 +110,15 @@ final class MuzzaListenTogether: ObservableObject {
         playback.$queue.dropFirst().debounce(for: .milliseconds(600), scheduler: DispatchQueue.main).sink { [weak self] _ in
             Task { @MainActor in self?.hostQueueChanged() }
         }.store(in: &bag)
+        playback.$queueIndex.dropFirst().debounce(for: .milliseconds(600), scheduler: DispatchQueue.main).sink { [weak self] _ in
+            Task { @MainActor in
+                self?.hostTrackChanged()
+                self?.hostQueueChanged()
+            }
+        }.store(in: &bag)
+        playback.$isLoadingAudio.dropFirst().filter { !$0 }.sink { [weak self] _ in
+            Task { @MainActor in self?.guestAudioReady() }
+        }.store(in: &bag)
         playback.$isPlaying.dropFirst().sink { [weak self] _ in
             Task { @MainActor in self?.hostPlayStateChanged() }
         }.store(in: &bag)
@@ -125,7 +139,17 @@ final class MuzzaListenTogether: ObservableObject {
         let wasActive = isActive
         let previousUsers = state.users.count
         let wasHost = isHost
+        let previousTrackId = state.currentTrack?.id
+        let isNewTrackAction = value.role == "guest" && wasActive && !wasHost && value.trackSeq != lastTrackSeq
+        let didReconnect = value.reconnectSeq != lastReconnectSeq
+        lastTrackSeq = value.trackSeq
+        lastReconnectSeq = value.reconnectSeq
         state = value
+        stateReceivedAt = Date()
+        if value.role != "guest" { pendingBufferTrackId = nil }
+        else if !wasActive || wasHost || isNewTrackAction || previousTrackId != value.currentTrack?.id {
+            pendingBufferTrackId = value.currentTrack?.id
+        }
         if value.messageSeq != lastMessageSeq {
             lastMessageSeq = value.messageSeq
             notice = value.message
@@ -133,7 +157,7 @@ final class MuzzaListenTogether: ObservableObject {
         if isHost && !wasActive || (isHost && heartbeat == nil) { startHeartbeat() }
         if !isHost { stopHeartbeat() }
         // A new room or newcomer has no track on the server yet, so push the full local state.
-        if isHost && (!wasHost || value.users.count > previousUsers) { pushHostState() }
+        if isHost && (!wasHost || value.users.count > previousUsers || didReconnect) { pushHostState() }
         if value.role == "guest" && !wasActive {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 800_000_000)
@@ -142,7 +166,10 @@ final class MuzzaListenTogether: ObservableObject {
         }
         if value.syncSeq != lastSyncSeq {
             lastSyncSeq = value.syncSeq
-            if value.role == "guest" { applyAsGuest(afterLoad: false) }
+            if value.role == "guest" {
+                applyAsGuest(forceRestart: isNewTrackAction)
+                guestAudioReady()
+            }
         }
     }
 
@@ -249,23 +276,30 @@ final class MuzzaListenTogether: ObservableObject {
             hostQueueChanged()
             return
         }
-        lastHostTrackId = nil
-        hostTrackChanged()
-        if playback.isPlaying { hostPlayStateChanged(force: true) }
+        lastHostCurrentEntryID = nil
+        hostTrackChanged(force: true)
     }
 
-    private func hostTrackChanged() {
-        guard isHost, let playback, let current = playback.current, current.id != lastHostTrackId else { return }
-        lastHostTrackId = current.id
+    private func hostTrackChanged(force: Bool = false) {
+        guard isHost, let playback, let current = playback.current else { return }
+        let currentEntryID = playback.currentQueueEntryID
+        guard force || currentEntryID != lastHostCurrentEntryID else { return }
+        lastHostCurrentEntryID = currentEntryID
         let upcoming = upcomingTracks()
         guard let trackObj = encodeObject(track(from: current)),
               let queueObj = encodeObject(upcoming) else { return }
-        var f: [String: Any] = ["action": "change_track", "trackId": current.id, "track": trackObj, "queue": queueObj]
+        var f: [String: Any] = [
+            "action": "change_track",
+            "trackId": current.id,
+            "track": trackObj,
+            "queue": queueObj,
+            "position": Int64(playback.position * 1000),
+        ]
         if let title = playback.queueTitle { f["queueTitle"] = title }
         sendPlayback(f)
-        lastHostPosition = 0
+        lastHostPosition = playback.position
         lastHostCheck = Date()
-        if playback.isPlaying { hostPlayStateChanged(force: true) }
+        hostPlayStateChanged(force: true)
     }
 
     private func hostPlayStateChanged(force: Bool = false) {
@@ -283,7 +317,7 @@ final class MuzzaListenTogether: ObservableObject {
 
     private func startHeartbeat() {
         heartbeat?.cancel()
-        lastHostTrackId = playback?.current?.id
+        lastHostCurrentEntryID = playback?.currentQueueEntryID
         lastHostPlaying = playback?.isPlaying ?? false
         heartbeat = Task { @MainActor [weak self] in
             var ticks = 0
@@ -326,10 +360,22 @@ final class MuzzaListenTogether: ObservableObject {
 
     // MARK: Guest
 
-    private func applyAsGuest(afterLoad: Bool) {
+    private func guestAudioReady() {
+        guard state.role == "guest", let playback,
+              let trackId = pendingBufferTrackId,
+              !playback.isLoadingAudio, playback.playbackError == nil,
+              playback.current?.id == trackId, state.currentTrack?.id == trackId else { return }
+        pendingBufferTrackId = nil
+        command(["cmd": "bufferReady", "trackId": trackId])
+        requestSync()
+        applyAsGuest()
+    }
+
+    private func applyAsGuest(forceRestart: Bool = false) {
         guard let playback else { return }
         let snap = state
         guard let track = snap.currentTrack, !track.id.isEmpty else {
+            pendingBufferTrackId = nil
             playback.replaceQueueWithoutCurrent(
                 with: snap.queue.map { item(from: $0) },
                 title: snap.queueTitle
@@ -338,21 +384,17 @@ final class MuzzaListenTogether: ObservableObject {
             return
         }
         let target = Double(snap.position) / 1000
-        if playback.current?.id != track.id {
+            + (snap.isPlaying ? max(0, Date().timeIntervalSince(stateReceivedAt)) : 0)
+        if forceRestart || playback.current?.id != track.id {
             let queueItems = [item(from: track)] + snap.queue.map { item(from: $0) }
+            pendingBufferTrackId = track.id
             playback.play(queueItems[0], in: queueItems, startingAt: 0, queueTitle: snap.queueTitle)
-            applyTask?.cancel()
-            applyTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard !Task.isCancelled, let self else { return }
-                self.command(["cmd": "bufferReady", "trackId": track.id])
-                self.applyAsGuest(afterLoad: true)
-            }
+            playback.replaceUpcoming(with: snap.queue.map { item(from: $0) }, title: snap.queueTitle)
             return
         }
-        playback.replaceUpcoming(with: snap.queue.map { item(from: $0) })
-        if playback.isLoadingAudio && !afterLoad { return }
-        if abs(playback.position - target) > 1.5 || (!snap.isPlaying && afterLoad) {
+        playback.replaceUpcoming(with: snap.queue.map { item(from: $0) }, title: snap.queueTitle)
+        if playback.isLoadingAudio { return }
+        if abs(playback.position - target) > 1.5 {
             playback.seek(to: target)
         }
         if snap.isPlaying && !playback.isPlaying {

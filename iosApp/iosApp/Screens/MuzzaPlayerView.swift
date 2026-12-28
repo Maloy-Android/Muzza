@@ -695,16 +695,53 @@ private struct MuzzaQueueView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var playback: MuzzaPlayback
     @State private var confirmation: MuzzaConfirmationRequest?
+    @State private var selecting = false
+    @State private var selectedEntries = Set<UUID>()
 
     var body: some View {
         ScrollViewReader { proxy in
             NavigationStack {
                 List {
+                    if selecting {
+                        Section {
+                            HStack {
+                                Button("Select all") { selectedEntries = Set(playback.queueEntries.map(\.id)) }
+                                MuzzaBatchSongActions(
+                                    items: playback.queueEntries.filter { selectedEntries.contains($0.id) }.map(\.item),
+                                    playback: playback
+                                ) { selectedEntries.removeAll() }
+                                Button("Remove", role: .destructive) {
+                                    let ids = selectedEntries
+                                    confirmation = MuzzaConfirmationRequest(
+                                        title: "Remove selected tracks?",
+                                        message: Text("The current track will be kept."),
+                                        confirmTitle: "Remove"
+                                    ) {
+                                        for id in ids { playback.removeQueuedEntryUnlessCurrent(id: id) }
+                                        selectedEntries.removeAll()
+                                    }
+                                }
+                                .disabled(!playback.queueEntries.contains {
+                                    selectedEntries.contains($0.id) && $0.index != playback.queueIndex
+                                })
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
                     ForEach(playback.queueEntries) { entry in
+                        MuzzaSelectableSongRow(
+                            title: entry.item.title, selecting: selecting,
+                            selected: selectedEntries.contains(entry.id),
+                            toggle: {
+                                if !selectedEntries.insert(entry.id).inserted { selectedEntries.remove(entry.id) }
+                            }
+                        ) {
                         MuzzaSongRow(
                             item: entry.item, playback: playback, queue: playback.queue,
                             queueIndex: entry.index, usesCurrentQueue: true
                         )
+                        }
+                        .moveDisabled(selecting)
                         .padding(.trailing, entry.index == playback.queueIndex ? 24 : 0)
                         .overlay(alignment: .trailing) {
                             if entry.index == playback.queueIndex {
@@ -714,7 +751,7 @@ private struct MuzzaQueueView: View {
                         }
                         .onAppear { playback.loadMoreRadioIfNeeded(appearingAt: entry.index) }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            if entry.index != playback.queueIndex {
+                            if !selecting && entry.index != playback.queueIndex {
                                 Button(role: .destructive) {
                                     confirmation = MuzzaConfirmationRequest(
                                         title: "Remove from queue?",
@@ -732,7 +769,7 @@ private struct MuzzaQueueView: View {
                             }
                         }
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                            if entry.index != playback.queueIndex && entry.index != playback.queueIndex + 1 {
+                            if !selecting && entry.index != playback.queueIndex && entry.index != playback.queueIndex + 1 {
                                 Button {
                                     playback.promoteQueueEntry(id: entry.id)
                                 } label: {
@@ -758,6 +795,10 @@ private struct MuzzaQueueView: View {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         if !playback.queue.isEmpty {
                             Menu {
+                                Button(LocalizedStringKey(selecting ? "Done" : "Select")) {
+                                    selecting.toggle()
+                                    selectedEntries.removeAll()
+                                }
                                 Button("Remove Played") {
                                     confirmation = MuzzaConfirmationRequest(
                                         title: "Remove played tracks?",
@@ -827,6 +868,7 @@ struct MuzzaSettingsView: View {
     @AppStorage("muzza.autoplayBluetooth") private var autoplayBluetooth = false
     @AppStorage("muzza.autoSkipError") private var autoSkipError = false
     @AppStorage("muzza.pauseListenHistory") private var pauseListenHistory = false
+    @AppStorage("muzza.protectScreenCapture") private var protectScreenCapture = false
     @AppStorage("muzza.pauseSearchHistory") private var pauseSearchHistory = false
     @AppStorage("muzza.cacheMemoryMB") private var cacheMemoryMB = 16
     @AppStorage("muzza.cacheDiskMB") private var cacheDiskMB = 100
@@ -1068,6 +1110,9 @@ struct MuzzaSettingsView: View {
                 NavigationLink {
                     Form {
                     Section("Privacy") {
+                        Toggle("Protect screen sharing", isOn: $protectScreenCapture)
+                        Text("Hides content during screen recording, mirroring, and in the app switcher. Screenshots cannot be blocked on iOS.")
+                            .font(.footnote).foregroundStyle(.secondary)
                         Toggle("Pause listening history", isOn: $pauseListenHistory)
                         Toggle("Pause search history", isOn: $pauseSearchHistory)
                         Button("Clear listening history", role: .destructive) {
@@ -1130,10 +1175,14 @@ struct MuzzaSettingsView: View {
                     Button { showListenTogether = true } label: {
                         Label("Listen Together", systemImage: "person.2.wave.2")
                     }
+                    NavigationLink {
+                        MuzzaDiscordSettingsView()
+                    } label: {
+                        Label("Discord Rich Presence", systemImage: "gamecontroller")
+                    }
                 }
                 Section {
                     LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-                    Link("GitHub", destination: URL(string: "https://github.com/Maloy-Android/Muzza")!)
                     NavigationLink {
                         MuzzaAboutView()
                     } label: {

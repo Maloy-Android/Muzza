@@ -9,22 +9,39 @@ import io.ktor.client.request.header
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readBytes
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import platform.zlib.MAX_WBITS
+import platform.zlib.Z_NO_FLUSH
+import platform.zlib.Z_OK
+import platform.zlib.Z_STREAM_END
+import platform.zlib.inflate
+import platform.zlib.inflateEnd
+import platform.zlib.inflateInit2
+import platform.zlib.z_stream
 import kotlin.math.max
 import kotlin.time.Clock
 
 // Wire-compatible port of Android's Listen Together client (metroproto/listentogether.proto).
 
-private class PbWriter {
+internal class PbWriter {
     private val buf = ArrayList<Byte>()
 
     private fun varint(value: Long) {
@@ -131,6 +148,64 @@ private class PbReader(private val data: ByteArray) {
     fun repeatedStrings(field: Int): List<String> = repeatedBytes(field).map { it.decodeToString() }
 }
 
+@OptIn(ExperimentalForeignApi::class)
+internal fun decodeListenTogetherGzip(input: ByteArray): ByteArray = memScoped {
+    require(input.isNotEmpty()) { "Empty gzip payload" }
+    val stream = alloc<z_stream>()
+    val result = ArrayList<Byte>()
+    val chunk = ByteArray(4096)
+    input.usePinned { source ->
+        chunk.usePinned { output ->
+            var offset = 0
+            while (offset < input.size) {
+                stream.zalloc = null
+                stream.zfree = null
+                stream.opaque = null
+                stream.avail_in = 0u
+                stream.next_in = null
+                val initResult = inflateInit2(stream.ptr, MAX_WBITS + 16)
+                require(initResult == Z_OK) { "Unable to initialize gzip decoder: $initResult" }
+                try {
+                    stream.next_in = source.addressOf(offset).reinterpret()
+                    stream.avail_in = (input.size - offset).toUInt()
+                    var memberComplete = false
+                    while (!memberComplete) {
+                        stream.next_out = output.addressOf(0).reinterpret()
+                        stream.avail_out = chunk.size.toUInt()
+                        val remainingInput = stream.avail_in
+                        val status = inflate(stream.ptr, Z_NO_FLUSH)
+                        val written = chunk.size - stream.avail_out.toInt()
+                        require(result.size + written <= 2 * 1024 * 1024) { "Listen Together payload is too large" }
+                        for (i in 0 until written) result.add(chunk[i])
+                        if (status == Z_STREAM_END) {
+                            val nextOffset = input.size - stream.avail_in.toInt()
+                            require(nextOffset > offset) { "Invalid compressed Listen Together payload" }
+                            offset = nextOffset
+                            memberComplete = true
+                        } else {
+                            require(status == Z_OK && (written > 0 || stream.avail_in < remainingInput)) {
+                                "Invalid compressed Listen Together payload"
+                            }
+                        }
+                    }
+                } finally {
+                    inflateEnd(stream.ptr)
+                }
+            }
+        }
+    }
+    result.toByteArray()
+}
+
+internal fun decodeListenTogetherEnvelope(data: ByteArray): Pair<String, ByteArray> {
+    val envelope = PbReader(data)
+    val payload = envelope.bytes(2) ?: ByteArray(0)
+    return envelope.string(1) to if (envelope.bool(3)) decodeListenTogetherGzip(payload) else payload
+}
+
+internal fun isListenTogetherRevisionStale(revision: Long, lastRevision: Long): Boolean =
+    revision > 0L && revision < lastRevision
+
 @Serializable
 data class LtTrack(
     val id: String = "",
@@ -177,6 +252,8 @@ data class LtSnapshot(
     val message: String? = null,
     val messageSeq: Int = 0,
     val syncSeq: Int = 0,
+    val trackSeq: Int = 0,
+    val reconnectSeq: Int = 0,
     val volume: Float = 1f,
     val kicked: Boolean = false,
 )
@@ -212,6 +289,7 @@ private val ltJson = Json {
 private object IosListenTogether {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val http by lazy { HttpClient(Darwin) { install(WebSockets) } }
+    private val outgoing = Channel<Pair<DefaultClientWebSocketSession, ByteArray>>(64)
 
     private var listener: ((String) -> Unit)? = null
     private var session: DefaultClientWebSocketSession? = null
@@ -240,6 +318,8 @@ private object IosListenTogether {
     private var message: String? = null
     private var messageSeq = 0
     private var syncSeq = 0
+    private var trackSeq = 0
+    private var reconnectSeq = 0
     private var kicked = false
     private var lastRevision = 0L
     private var pending: (() -> Unit)? = null
@@ -252,6 +332,33 @@ private object IosListenTogether {
     private var offsetMs: Double? = null
     private var bestRoundTrip = Long.MAX_VALUE
     private var pingSequence = 0L
+    private var requestSyncAfterClockSync = false
+    private var bufferingTrackId: String? = null
+
+    init {
+        scope.launch {
+            for ((target, envelope) in outgoing) {
+                if (session !== target) continue
+                try {
+                    val sent = withTimeoutOrNull(5_000) {
+                        target.send(Frame.Binary(true, envelope))
+                        true
+                    } ?: false
+                    if (!sent && session === target) {
+                        notice("Unable to send Listen Together message")
+                        emit()
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    if (session === target) {
+                        notice(error.message ?: "Unable to send Listen Together message")
+                        emit()
+                    }
+                }
+            }
+        }
+    }
 
     private fun nowMs() = Clock.System.now().toEpochMilliseconds()
 
@@ -292,6 +399,8 @@ private object IosListenTogether {
             message = message,
             messageSeq = messageSeq,
             syncSeq = syncSeq,
+            trackSeq = trackSeq,
+            reconnectSeq = reconnectSeq,
             volume = volume,
             kicked = kicked,
         )
@@ -300,7 +409,7 @@ private object IosListenTogether {
 
     private fun acceptRevision(revision: Long): Boolean {
         if (revision <= 0L) return true
-        if (revision < lastRevision) return false
+        if (isListenTogetherRevisionStale(revision, lastRevision)) return false
         lastRevision = revision
         return true
     }
@@ -310,11 +419,14 @@ private object IosListenTogether {
         connection = "connecting"
         offsetMs = null
         bestRoundTrip = Long.MAX_VALUE
+        requestSyncAfterClockSync = role == "guest"
         intentionalClose = false
         emit()
         readJob = scope.launch {
+            var connectedSession: DefaultClientWebSocketSession? = null
             try {
                 val s = http.webSocketSession(serverUrl) { header("User-Agent", "Muzza") }
+                connectedSession = s
                 session = s
                 connection = "connected"
                 attempts = 0
@@ -330,27 +442,28 @@ private object IosListenTogether {
                 for (frame in s.incoming) {
                     if (frame is Frame.Binary) handle(frame.readBytes())
                 }
-                onClosed(null)
+                onClosed(s, null)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                onClosed(error)
+                onClosed(connectedSession, error)
             }
         }
     }
 
-    private fun onClosed(error: Throwable?) {
+    private fun onClosed(closedSession: DefaultClientWebSocketSession?, error: Throwable?) {
+        if (closedSession != null && session !== closedSession) return
         pingJob?.cancel()
         session = null
         val inRoom = role != "none" && roomCode != null
         connection = if (error != null && !inRoom) "error" else "disconnected"
         if (error != null && !inRoom) notice(error.message ?: "Connection failed")
         emit()
-        if (inRoom && !intentionalClose && attempts < 6) {
+        if ((inRoom || pending != null) && !intentionalClose && attempts < 15) {
             attempts++
             scope.launch {
-                delay(minOf(30_000L, 1_000L shl attempts))
-                if (!intentionalClose && role != "none") connect()
+                delay(minOf(120_000L, 1_000L shl minOf(attempts - 1, 7)))
+                if (!intentionalClose && (role != "none" || pending != null)) connect()
             }
         }
     }
@@ -391,6 +504,14 @@ private object IosListenTogether {
         val weight = if (network <= bestRoundTrip + 50L) 0.25 else 0.05
         val previous = offsetMs
         offsetMs = previous?.let { it + weight * (sample - it) } ?: sample
+        requestSyncIfClockReady()
+    }
+
+    private fun requestSyncIfClockReady() {
+        if (requestSyncAfterClockSync && role == "guest" && offsetMs != null) {
+            requestSyncAfterClockSync = false
+            send("request_sync", null)
+        }
     }
 
     private fun send(type: String, payload: ByteArray?) {
@@ -399,11 +520,9 @@ private object IosListenTogether {
             it.string(1, type)
             it.bytes(2, payload ?: ByteArray(0))
         }.toByteArray()
-        scope.launch {
-            try {
-                s.send(Frame.Binary(true, envelope))
-            } catch (_: Throwable) {
-            }
+        if (outgoing.trySend(s to envelope).isFailure) {
+            notice("Unable to send Listen Together message")
+            emit()
         }
     }
 
@@ -429,7 +548,7 @@ private object IosListenTogether {
 
     private fun applyRoom(data: ByteArray?) {
         val r = PbReader(data ?: return)
-        roomCode = r.string(1).ifEmpty { roomCode }
+        updateRoomCode(r.string(1))
         hostId = r.string(2)
         users = r.repeatedBytes(3).map(::parseUser)
         currentTrack = r.bytes(4)?.let(::parseTrack)
@@ -439,7 +558,15 @@ private object IosListenTogether {
         volume = r.float(8).takeIf { it > 0f } ?: 1f
         queue = r.repeatedBytes(9).map(::parseTrack)
         lastRevision = r.long(10)
+        bufferingTrackId = null
+        bufferingUsers = emptyList()
         syncSeq++
+    }
+
+    private fun updateRoomCode(value: String) {
+        if (value.isNotEmpty() && value != roomCode) {
+            roomCode = value
+        }
     }
 
     private fun clearRoom(keepCredentials: Boolean = false) {
@@ -453,6 +580,7 @@ private object IosListenTogether {
         pendingJoins = emptyList()
         pendingSuggestions = emptyList()
         bufferingUsers = emptyList()
+        bufferingTrackId = null
         hostId = null
         lastRevision = 0
         if (!keepCredentials) {
@@ -462,17 +590,24 @@ private object IosListenTogether {
     }
 
     private fun handle(data: ByteArray) {
-        val envelope = PbReader(data)
-        val type = envelope.string(1)
-        val r = PbReader(envelope.bytes(2) ?: ByteArray(0))
+        val (type, payload) = try {
+            decodeListenTogetherEnvelope(data)
+        } catch (error: IllegalArgumentException) {
+            notice(error.message ?: "Unable to decode Listen Together message")
+            emit()
+            return
+        }
+        val r = PbReader(payload)
         when (type) {
             "room_created" -> {
                 userId = r.string(2)
-                roomCode = r.string(1)
+                updateRoomCode(r.string(1))
                 sessionToken = r.string(3)
                 hostId = userId
                 role = "host"
                 lastRevision = 0
+                bufferingTrackId = null
+                bufferingUsers = emptyList()
                 users = listOf(LtUser(userId.orEmpty(), username.orEmpty(), isHost = true))
                 currentTrack = null
                 queue = emptyList()
@@ -494,11 +629,13 @@ private object IosListenTogether {
             }
             "join_approved" -> {
                 userId = r.string(2)
-                roomCode = r.string(1)
+                updateRoomCode(r.string(1))
                 sessionToken = r.string(3)
                 role = "guest"
+                requestSyncAfterClockSync = true
                 applyRoom(r.bytes(4))
                 roomCode = r.string(1)
+                requestSyncIfClockReady()
             }
             "join_rejected" -> {
                 notice(r.string(1).ifEmpty { "Join request rejected" })
@@ -524,12 +661,14 @@ private object IosListenTogether {
                 clearRoom()
             }
             "reconnected" -> {
-                roomCode = r.string(1)
+                updateRoomCode(r.string(1))
                 userId = r.string(2)
                 role = if (r.bool(4)) "host" else "guest"
+                reconnectSeq++
+                requestSyncAfterClockSync = role == "guest"
                 applyRoom(r.bytes(3))
-                roomCode = r.string(1)
                 pending = null
+                requestSyncIfClockReady()
             }
             "sync_playback" -> {
                 if (!acceptRevision(r.long(10))) return
@@ -545,8 +684,20 @@ private object IosListenTogether {
                 volume = r.float(6).takeIf { it > 0f } ?: volume
                 syncSeq++
             }
-            "buffer_wait" -> bufferingUsers = r.repeatedStrings(2)
-            "buffer_complete" -> bufferingUsers = emptyList()
+            "buffer_wait" -> {
+                val trackId = r.string(1)
+                if (trackId.isEmpty() || trackId == currentTrack?.id) {
+                    bufferingTrackId = trackId
+                    bufferingUsers = r.repeatedStrings(2)
+                }
+            }
+            "buffer_complete" -> {
+                val trackId = r.string(1)
+                if (trackId.isEmpty() || bufferingTrackId == null || bufferingTrackId == trackId) {
+                    bufferingTrackId = null
+                    bufferingUsers = emptyList()
+                }
+            }
             "pong" -> recordPong(r.long(1), r.long(2), r.long(3))
             "suggestion_received" -> {
                 if (role != "host") return
@@ -557,7 +708,9 @@ private object IosListenTogether {
                 if (autoApproveSuggestions) {
                     send("approve_suggestion", PbWriter().also { it.string(1, s.suggestionId) }.toByteArray())
                 } else {
-                    pendingSuggestions = pendingSuggestions + s
+                    if (pendingSuggestions.none { it.suggestionId == s.suggestionId }) {
+                        pendingSuggestions = pendingSuggestions + s
+                    }
                 }
             }
             "suggestion_approved", "suggestion_rejected" ->
@@ -595,10 +748,13 @@ private object IosListenTogether {
             }
             "change_track" -> {
                 currentTrack = track
+                trackSeq++
                 isPlaying = false
                 position = 0
                 if (serverTime > 0L) lastUpdate = serverTime
                 if (revision > 0L) queue = actionQueue
+                bufferingTrackId = null
+                bufferingUsers = emptyList()
                 r.string(7).takeIf { it.isNotEmpty() }?.let { queueTitle = it }
             }
             "queue_add" -> if (track != null) {
@@ -608,7 +764,11 @@ private object IosListenTogether {
                 queue = if (revision > 0L) actionQueue else queue.filter { it.id != trackId }
             }
             "queue_clear" -> queue = if (revision > 0L) actionQueue else emptyList()
-            "sync_queue" -> queue = actionQueue
+            "sync_queue" -> {
+                if (!acceptRevision(r.long(10))) return
+                queue = actionQueue
+                r.string(7).takeIf { it.isNotEmpty() }?.let { queueTitle = it }
+            }
             "set_volume" -> volume = r.float(8).coerceIn(0f, 1f)
         }
         syncSeq++
@@ -642,7 +802,6 @@ private object IosListenTogether {
     }
 
     private fun leave() {
-        send("leave_room", null)
         intentionalClose = true
         clearRoom()
         pending = null
@@ -650,7 +809,31 @@ private object IosListenTogether {
         session = null
         pingJob?.cancel()
         readJob?.cancel()
-        scope.launch { try { s?.close() } catch (_: Throwable) {} }
+        scope.launch {
+            if (s != null) {
+                try {
+                    val envelope = PbWriter().also {
+                        it.string(1, "leave_room")
+                        it.bytes(2, ByteArray(0))
+                    }.toByteArray()
+                    s.send(Frame.Binary(true, envelope))
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    notice(error.message ?: "Unable to leave Listen Together room")
+                    emit()
+                } finally {
+                    try {
+                        s.close()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        notice(error.message ?: "Unable to close Listen Together connection")
+                        emit()
+                    }
+                }
+            }
+        }
         connection = "disconnected"
         emit()
     }
